@@ -1,0 +1,165 @@
+import { Store } from '../store/repo.ts';
+import { SignalBus } from './bus.ts';
+import { Guard } from './guard.ts';
+import { matchTriggers, coalesce } from './triggers.ts';
+import { renderDigest } from './digest.ts';
+import { wakeChief } from './chief.ts';
+import type { Snapshot } from '../shared/types.ts';
+
+export class Daemon {
+  private store: Store;
+  private bus: SignalBus;
+  private guard: Guard;
+  private tickTimer: NodeJS.Timeout | null = null;
+  private lastWakeTs: Date | null = null;
+
+  constructor(dbPath: string) {
+    this.store = new Store(dbPath);
+    this.bus = new SignalBus();
+    this.guard = new Guard();
+  }
+
+  start(): void {
+    console.log('[daemon] starting');
+    this.scheduleNextTick(1000);
+  }
+
+  stop(): void {
+    console.log('[daemon] stopping');
+    if (this.tickTimer) {
+      clearTimeout(this.tickTimer);
+      this.tickTimer = null;
+    }
+    this.store.close();
+  }
+
+  private scheduleNextTick(delayMs: number): void {
+    this.tickTimer = setTimeout(() => this.tick(), delayMs);
+  }
+
+  private async tick(): Promise<void> {
+    const now = new Date();
+
+    try {
+      // Drain signals from bus
+      const signals = this.bus.drain();
+
+      // Persist signals to store
+      for (const sig of signals) {
+        this.store.insertSignal(sig);
+      }
+
+      // Match triggers
+      const triggers = this.store.listTriggers({ state: 'active' });
+      const matches = matchTriggers(triggers, now, signals);
+
+      if (matches.length === 0) {
+        this.scheduleNextTick(30000);
+        return;
+      }
+
+      // Coalesce by deliver target
+      const batches = coalesce(matches);
+
+      for (const batch of batches) {
+        if (batch.deliver === 'chief') {
+          await this.wakeChiefIfAllowed(batch, signals, now);
+        } else if (batch.deliver.startsWith('goal:')) {
+          // TODO: nudge hand
+          console.log(`[daemon] hand nudge not yet implemented: ${batch.deliver}`);
+        }
+      }
+    } catch (e) {
+      console.error('[daemon] tick error:', e);
+    }
+
+    this.scheduleNextTick(30000);
+  }
+
+  private async wakeChiefIfAllowed(
+    batch: { deliver: string; triggers: string[]; reasons: string[] },
+    signals: any[],
+    now: Date
+  ): Promise<void> {
+    // Build snapshot
+    const snapshot = this.buildSnapshot();
+
+    // Build guard context
+    const attention = snapshot.attention[0]?.state ?? 'away';
+    const guardCtx = {
+      now,
+      attention,
+      wakesThisHour: 0, // TODO: calculate from wakes table
+      urgentWakesToday: 0,
+      candidatesToday: 0,
+      nudgesToday: { 3: 0, 4: 0 },
+      dayTokensUsed: 0,
+      monthTokensUsed: 0,
+      urgent: signals.some(s => s.salience === 3),
+    };
+
+    const verdict = this.guard.check(guardCtx);
+
+    if (verdict.kind === 'drop') {
+      console.log(`[daemon] wake dropped: ${verdict.why}`);
+      return;
+    }
+
+    if (verdict.kind === 'defer') {
+      console.log(`[daemon] wake deferred until ${verdict.until}: ${verdict.why}`);
+      return;
+    }
+
+    // Wake chief
+    const wakeId = `wake-${Date.now()}`;
+    const triggerInfos = batch.triggers.map((id, i) => ({
+      id,
+      why: batch.reasons[i] ?? 'unknown',
+    }));
+
+    const digest = renderDigest(
+      wakeId,
+      now,
+      this.lastWakeTs,
+      triggerInfos,
+      signals,
+      snapshot,
+      guardCtx.urgent,
+      false
+    );
+
+    console.log(`[daemon] waking chief: ${wakeId}`);
+    await wakeChief(this.store, digest);
+
+    this.lastWakeTs = now;
+
+    // Update trigger fire counts
+    const allTriggers = this.store.listTriggers({ state: 'active' });
+    for (const tid of batch.triggers) {
+      const t = allTriggers.find(tr => tr.id === tid);
+      if (t) {
+        this.store.updateTrigger(tid, {
+          fires: t.fires + 1,
+          lastFiredAt: now.toISOString(),
+        });
+      }
+    }
+  }
+
+  private buildSnapshot(): Snapshot {
+    return {
+      goals: this.store.listGoals(),
+      triggers: this.store.listTriggers({ state: 'active' }),
+      items: this.store.listItems({ status: ['pending', 'published', 'held'] }),
+      hands: [],
+      reports: {},
+      attention: this.store.listAttention(20),
+      guard: this.guard.getValues(),
+      workspace: { roots: [], excludedApps: [], provider: 'modelbest' },
+    };
+  }
+
+  getBus(): SignalBus {
+    return this.bus;
+  }
+}

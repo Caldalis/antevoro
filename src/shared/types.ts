@@ -72,6 +72,8 @@ export interface Goal {
   budgetTokens: number;
   authority: Record<Capability, Level>;
   record: GoalRecord;
+  threadId: string | null;          // Codex thread ID
+  worktree: string | null;          // worktree 路径
   createdAt: string;
   trialUntil: string | null;
   lastReportAt: string | null;

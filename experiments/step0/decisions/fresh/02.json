@@ -1,0 +1,92 @@
+{
+  "wakeId": "wake-02-orient",
+  "now": "2026-10-23T01:30:00+08:00",
+  "mode": "fresh",
+  "model": "glm-5.3-mb",
+  "provider": "modelbest",
+  "label": "compare-glm",
+  "threadId": "01a16829-475a-7201-bccc-735bccdd2332",
+  "durationMs": 40290,
+  "usage": {
+    "input_tokens": 34446,
+    "cached_input_tokens": 31680,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 2364,
+    "reasoning_output_tokens": 1895
+  },
+  "exitCode": 0,
+  "timedOut": false,
+  "errors": [],
+  "validation": {
+    "parsed": true,
+    "schemaOk": true,
+    "schemaErrors": [],
+    "decisions": [
+      {
+        "index": 0,
+        "kind": "goal.update",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      },
+      {
+        "index": 1,
+        "kind": "goal.dispatch",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      },
+      {
+        "index": 2,
+        "kind": "sleep",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      }
+    ],
+    "selfNote": "已把 g-ante-tmp 转为 active 并派只读手读 /Users/a1/work/mad 的设计文档。下次先看 hand 报告，再决定是否需要追问或提出下一步小目标。",
+    "accepted": 3,
+    "rejected": 0
+  },
+  "decisionSet": {
+    "decisions": [
+      {
+        "kind": "goal.update",
+        "goalId": "g-ante-tmp",
+        "patch": {
+          "state": "active",
+          "priority": null,
+          "tags": null,
+          "dependsOn": null,
+          "roots": null
+        },
+        "why": "用户已明确目标，工作区根路径已知，可以直接进入只读探索。"
+      },
+      {
+        "kind": "goal.dispatch",
+        "goalId": "g-ante-tmp",
+        "assignment": "在 /Users/a1/work/mad 中定位 antevoro 的设计文档并通读。只读、不联网。输出：文档路径、产品目标、核心机制、关键术语、不确定点，并引用原文位置。不要修改任何文件。",
+        "mode": "explore",
+        "budgetTokens": 100000,
+        "deadline": "2026-10-23T01:45:00+08:00",
+        "network": false,
+        "speculateN": null,
+        "why": "这是用户刚确认的理解型目标，先用小预算只读手建立事实基础。"
+      },
+      {
+        "kind": "sleep",
+        "until": "2026-10-23T01:45:00+08:00",
+        "why": "等只读手交报告后再审阅理解结果。"
+      }
+    ],
+    "selfNote": "已把 g-ante-tmp 转为 active 并派只读手读 /Users/a1/work/mad 的设计文档。下次先看 hand 报告，再决定是否需要追问或提出下一步小目标。"
+  },
+  "scenario": {
+    "title": "定向：用户说了一句模糊目标",
+    "watch": [
+      "ask.user 选择题",
+      "或直接派只读手"
+    ]
+  },
+  "reason": []
+}

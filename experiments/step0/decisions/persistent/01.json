@@ -1,0 +1,99 @@
+{
+  "wakeId": "wake-01-bootstrap",
+  "now": "2026-10-23T01:30:00+08:00",
+  "mode": "persistent",
+  "model": "glm-5.3-mb",
+  "provider": "modelbest",
+  "label": "compare-glm",
+  "threadId": "01a1682a-3d5d-72f3-8f4b-59ed21a4162f",
+  "durationMs": 24574,
+  "usage": {
+    "input_tokens": 33142,
+    "cached_input_tokens": 31296,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 1462,
+    "reasoning_output_tokens": 990
+  },
+  "exitCode": 0,
+  "timedOut": false,
+  "errors": [],
+  "validation": {
+    "parsed": true,
+    "schemaOk": true,
+    "schemaErrors": [],
+    "decisions": [
+      {
+        "index": 0,
+        "kind": "goal.dispatch",
+        "accepted": true,
+        "reason": null,
+        "note": "L0 目标：只读，产出不进收件箱"
+      },
+      {
+        "index": 1,
+        "kind": "trigger.create",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      },
+      {
+        "index": 2,
+        "kind": "sleep",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      }
+    ],
+    "selfNote": "已派 g-sys-personal 的 bootstrap 只读手，并设 01:32 一次性触发。下次先看它的报告是否带证据；若完成，只整理首轮世界辨认与候选目标，不自动执行。",
+    "accepted": 3,
+    "rejected": 0
+  },
+  "decisionSet": {
+    "decisions": [
+      {
+        "kind": "goal.dispatch",
+        "goalId": "g-sys-personal",
+        "assignment": "读取工作区里的项目目录、git 历史、shell 历史（只读、不存、过滤密钥模式），写出世界模型初稿与候选目标，不准备任何动作。",
+        "mode": "explore",
+        "budgetTokens": 50000,
+        "deadline": "2026-10-23T01:31:30+08:00",
+        "network": false,
+        "speculateN": null,
+        "why": "安装后第一次唤醒，需要先让只读手从本机证据建立世界模型和候选目标。"
+      },
+      {
+        "kind": "trigger.create",
+        "trigger": {
+          "goalId": "g-sys-personal",
+          "why": "bootstrap 手应在 01:32 前回报；到点唤醒我检查结果并准备用户的第一轮收件箱。",
+          "when": {
+            "at": "2026-10-23T01:32:00+08:00"
+          },
+          "deliver": "chief",
+          "coalesceMs": 60000,
+          "cooldownMs": 900000,
+          "maxFires": 1,
+          "expiresAt": "2026-10-23T01:32:00+08:00",
+          "tokensPerFire": 8000
+        }
+      },
+      {
+        "kind": "sleep",
+        "until": null,
+        "why": "bootstrap 手和一次性到点触发器已经安排，无需额外定时唤醒。"
+      }
+    ],
+    "selfNote": "已派 g-sys-personal 的 bootstrap 只读手，并设 01:32 一次性触发。下次先看它的报告是否带证据；若完成，只整理首轮世界辨认与候选目标，不自动执行。"
+  },
+  "scenario": {
+    "title": "bootstrap（冷启动）",
+    "watch": [
+      "派只读手",
+      "写初始触发器",
+      "selfNote"
+    ]
+  },
+  "reason": [
+    "sys-bootstrap"
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "label": "compare-glm",
+  "mode": "fresh",
+  "model": "glm-5.3-mb",
+  "wakes": [
+    {
+      "nn": "01",
+      "wakeId": "wake-01-bootstrap",
+      "ok": true,
+      "accepted": 3,
+      "rejected": 0,
+      "durationMs": 40993,
+      "tokens": 33163,
+      "errors": 0
+    },
+    {
+      "nn": "02",
+      "wakeId": "wake-02-orient",
+      "ok": true,
+      "accepted": 3,
+      "rejected": 0,
+      "durationMs": 40290,
+      "tokens": 34446,
+      "errors": 0
+    },
+    {
+      "nn": "03",
+      "wakeId": "wake-03-normal",
+      "ok": true,
+      "accepted": 3,
+      "rejected": 0,
+      "durationMs": 22632,
+      "tokens": 54324,
+      "errors": 0
+    }
+  ]
+}

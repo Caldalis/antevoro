@@ -1,9 +1,10 @@
 node_modules/
-*.key
-.env
-.DS_Store
-codex-key.md
-experiments/step0/runs/
-experiments/step0/decisions/
-experiments/step0/scores/
+dist/
 *.log
+.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+.antevoro/
+experiments/step0/runs/
+src/codex/protocol/

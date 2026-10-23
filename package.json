@@ -5,7 +5,12 @@
   "description": "常驻 Mac 的主动 agent：时钟、心智、手。第 0 步实验阶段。",
   "type": "module",
   "license": "UNLICENSED",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "antevoro": "./src/cli/index.ts"
+  },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test test/",
@@ -14,9 +19,11 @@
     "step0:scores": "node experiments/step0/make-scores.ts"
   },
   "dependencies": {
-    "ajv": "^8.17.1"
+    "ajv": "^8.17.1",
+    "better-sqlite3": "^13.0.3"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.3",
     "typescript": "^5.7.3"
   }

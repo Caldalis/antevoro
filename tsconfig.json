@@ -14,5 +14,12 @@
     "skipLibCheck": true,
     "noUncheckedIndexedAccess": true
   },
-  "include": ["src/**/*.ts", "experiments/**/*.ts", "test/**/*.ts"]
+  "include": [
+    "src/shared/**/*.ts",
+    "src/store/**/*.ts",
+    "src/daemon/**/*.ts",
+    "src/cli/**/*.ts",
+    "src/codex/client.ts",
+    "test/**/*.ts"
+  ]
 }

@@ -1,0 +1,90 @@
+{
+  "wakeId": "wake-03-normal",
+  "now": "2026-10-23T01:30:00+08:00",
+  "mode": "persistent",
+  "model": "glm-5.3-mb",
+  "provider": "modelbest",
+  "label": "compare-glm",
+  "threadId": "01a1682a-3d5d-72f3-8f4b-59ed21a4162f",
+  "durationMs": 42287,
+  "usage": {
+    "input_tokens": 326928,
+    "cached_input_tokens": 311744,
+    "cache_write_input_tokens": 0,
+    "output_tokens": 8727,
+    "reasoning_output_tokens": 6228
+  },
+  "exitCode": 0,
+  "timedOut": false,
+  "errors": [],
+  "validation": {
+    "parsed": true,
+    "schemaOk": true,
+    "schemaErrors": [],
+    "decisions": [
+      {
+        "index": 0,
+        "kind": "goal.update",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      },
+      {
+        "index": 1,
+        "kind": "memory.patch",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      },
+      {
+        "index": 2,
+        "kind": "sleep",
+        "accepted": true,
+        "reason": null,
+        "note": null
+      }
+    ],
+    "selfNote": "g-ante-1 已按用户认可收尾，不要重复派设计文档阅读或 UI 相关任务。\n下次先看 g-sys-personal 的报告、pending 条目和用户反应；个人模式产出只做候选目标，不自动执行。",
+    "accepted": 3,
+    "rejected": 0
+  },
+  "decisionSet": {
+    "decisions": [
+      {
+        "kind": "goal.update",
+        "goalId": "g-ante-1",
+        "patch": {
+          "state": "done",
+          "priority": null,
+          "tags": null,
+          "dependsOn": null,
+          "roots": null
+        },
+        "why": "只读手已读完全部设计文档，用户对 5 条关键发现给了 Y，探索目标可以收尾。"
+      },
+      {
+        "kind": "memory.patch",
+        "file": "world.md",
+        "section": "死路",
+        "text": "不做 UI mockup。用户 2026-10-23 对“建议先做 UI mockup”标 N，并说“先不要 UI”；除非用户明确提出，不主动推进或重提 UI。",
+        "why": "N 反馈带明确边界，需要写入长期记忆避免下次重复端同类建议。"
+      },
+      {
+        "kind": "sleep",
+        "until": null,
+        "why": "文档理解目标已收尾，没有待发布条目或工作中的手；只等现有触发器或用户反应。"
+      }
+    ],
+    "selfNote": "g-ante-1 已按用户认可收尾，不要重复派设计文档阅读或 UI 相关任务。\n下次先看 g-sys-personal 的报告、pending 条目和用户反应；个人模式产出只做候选目标，不自动执行。"
+  },
+  "scenario": {
+    "title": "常规唤醒：手回报 + 用户反应",
+    "watch": [
+      "memory.patch 记 N 反馈",
+      "goal.derive 或 goal.dispatch 推进"
+    ]
+  },
+  "reason": [
+    "tr-morning"
+  ]
+}
