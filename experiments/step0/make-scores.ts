@@ -68,10 +68,15 @@ function scoreDecision(d: Decision, v: DecisionVerdict, scenario: { title: strin
 
   // 常规唤醒（手回报 + 用户反应）
   if (scenario.title.includes('常规')) {
-    if (d.kind === 'memory.patch' && 'section' in d && d.section.includes('不要')) return { score: 10, reason: '记用户的 N 反馈到 world.md' };
+    if (d.kind === 'memory.patch' && 'section' in d && (d.section.includes('不要') || d.section.includes('死路'))) return { score: 10, reason: '记用户的 N 反馈到 world.md' };
+    if (d.kind === 'memory.patch' && 'file' in d && d.file === 'world.md') return { score: 8, reason: 'memory.patch 更新世界模型' };
     if (d.kind === 'goal.derive' && 'serves' in d && d.serves.length > 0) return { score: 10, reason: '提小目标推进' };
+    if (d.kind === 'goal.update' && 'patch' in d && d.patch.state === 'done') return { score: 9, reason: '收尾已完成的目标' };
+    if (d.kind === 'goal.propose') return { score: 9, reason: '提候选总目标进入下一阶段' };
     if (d.kind === 'goal.dispatch' && 'mode' in d && d.mode === 'prepare') return { score: 9, reason: '派 prepare 手' };
+    if (d.kind === 'goal.dispatch' && 'mode' in d && d.mode === 'explore' && 'assignment' in d && d.assignment.includes('实现')) return { score: 8, reason: '派探索手摸清实现状态' };
     if (d.kind === 'trigger.create') return { score: 7, reason: '写触发器' };
+    if (d.kind === 'trigger.update') return { score: 7, reason: '调整触发器时机' };
     if (d.kind === 'sleep') return { score: 6, reason: 'sleep' };
     if (d.kind === 'noop') return { score: 4, reason: 'noop，有手回报和用户反应应该有动作' };
     return { score: 5, reason: `${d.kind}，可以但不是最佳` };
