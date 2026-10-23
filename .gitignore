@@ -1,0 +1,9 @@
+node_modules/
+*.key
+.env
+.DS_Store
+codex-key.md
+experiments/step0/runs/
+experiments/step0/decisions/
+experiments/step0/scores/
+*.log

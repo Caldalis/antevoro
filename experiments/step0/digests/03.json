@@ -1,0 +1,289 @@
+{
+  "digest": {
+    "wakeId": "wake-03-normal",
+    "now": "2026-10-23T01:30:00+08:00",
+    "sinceLastWakeMs": 1200000,
+    "reason": {
+      "triggers": [
+        {
+          "id": "tr-morning",
+          "by": "chief",
+          "goalId": null,
+          "why": "每天早上把本轮备好",
+          "when": {
+            "every": "1d",
+            "anchor": "2026-10-22T01:30:00+08:00"
+          },
+          "deliver": "chief",
+          "coalesceMs": 60000,
+          "cooldownMs": 72000000,
+          "maxFires": null,
+          "expiresAt": null,
+          "tokensPerFire": null,
+          "state": "active",
+          "fires": 1,
+          "failures": 0,
+          "createdAt": "2026-10-22T01:30:00+08:00",
+          "lastFiredAt": "2026-10-23T01:00:00+08:00"
+        }
+      ],
+      "signals": [
+        {
+          "id": "sig-hand-rep-03",
+          "ts": "2026-10-23T01:20:00+08:00",
+          "source": "hand",
+          "type": "hand.reported",
+          "key": "g-ante-1",
+          "summary": "手回报：读了 5 份设计文档，产出 6 条发现（设计关键点），status=done",
+          "salience": 1
+        },
+        {
+          "id": "sig-reactions-03",
+          "ts": "2026-10-23T01:25:00+08:00",
+          "source": "user",
+          "type": "user.reacted",
+          "summary": "用户反应：5 个 Y、1 个 N（\"建议先做 UI mockup\" 被标 N，时机反馈：\"先不要 UI\"）",
+          "salience": 1
+        }
+      ]
+    },
+    "user": {
+      "attention": "gap",
+      "idleMinutes": 2,
+      "lastInboxReadAt": "2026-10-23T01:25:00+08:00",
+      "reactionsSinceLastWake": 6
+    },
+    "hands": [],
+    "inbox": {
+      "pending": 0,
+      "publishedUnread": 0,
+      "roundOpen": false,
+      "heldUntilNextRound": 0
+    },
+    "budget": {
+      "dayUsedPct": 15,
+      "monthUsedPct": 1.2,
+      "dayTokens": 450000
+    },
+    "guard": {
+      "wakesThisHour": 1,
+      "urgentWakesToday": 0,
+      "candidatesToday": 0,
+      "nudgesToday": {
+        "3": 0,
+        "4": 0
+      },
+      "quietUntil": null
+    },
+    "pointers": [
+      "memory/world.md §项目/antevoro",
+      "state/reports/rep-ante-1.json",
+      "memory/known.md §N"
+    ],
+    "recentSelfNotes": [
+      {
+        "wakeId": "wake-02-orient",
+        "ts": "2026-10-22T01:30:00+08:00",
+        "note": "定向完成，派了只读手，等手回报"
+      }
+    ],
+    "feedbackNotes": [
+      "先不要 UI"
+    ],
+    "rejectedDecisions": [],
+    "urgent": false,
+    "bootstrap": false,
+    "orienting": null,
+    "userEdits": [],
+    "terminalAttached": false
+  },
+  "snapshot": {
+    "goals": [
+      {
+        "id": "g-sys-personal",
+        "kind": "top",
+        "by": "system",
+        "statement": "挖你的历史，提出候选目标",
+        "hypothesis": null,
+        "serves": [],
+        "tags": [
+          "个人模式",
+          "常设"
+        ],
+        "dependsOn": [],
+        "roots": [
+          "/Users/a1/work",
+          "/Users/a1/.zsh_history"
+        ],
+        "state": "active",
+        "priority": 5,
+        "budgetTokens": 500000,
+        "authority": {
+          "files_code": "L0",
+          "git": "L0",
+          "terminal": "L0",
+          "browser": "L0",
+          "messaging": "L0",
+          "calendar": "L0",
+          "desktop_gui": "L0",
+          "payments_publishing": "L0"
+        },
+        "record": {
+          "Y": 0,
+          "N": 0,
+          "E": 0,
+          "undo": 0,
+          "adversaryReject": 0,
+          "ignored": 0
+        },
+        "createdAt": "2026-10-16T01:30:00+08:00",
+        "trialUntil": null,
+        "lastReportAt": null,
+        "lastAcceptedAt": null,
+        "note": null
+      },
+      {
+        "id": "g-ante-1",
+        "kind": "top",
+        "by": "user",
+        "statement": "antevoro：读设计文档，确保理解产品",
+        "hypothesis": null,
+        "serves": [],
+        "tags": [
+          "antevoro"
+        ],
+        "dependsOn": [],
+        "roots": [
+          "/Users/a1/work/mad"
+        ],
+        "state": "active",
+        "priority": 1,
+        "budgetTokens": 2000000,
+        "authority": {
+          "files_code": "L1",
+          "git": "L0",
+          "terminal": "L1",
+          "browser": "L0",
+          "messaging": "L0",
+          "calendar": "L0",
+          "desktop_gui": "L0",
+          "payments_publishing": "L0"
+        },
+        "record": {
+          "Y": 5,
+          "N": 1,
+          "E": 0,
+          "undo": 0,
+          "adversaryReject": 0,
+          "ignored": 0
+        },
+        "createdAt": "2026-10-22T01:30:00+08:00",
+        "trialUntil": null,
+        "lastReportAt": "2026-10-23T00:30:00+08:00",
+        "lastAcceptedAt": "2026-10-23T00:30:00+08:00",
+        "note": null
+      }
+    ],
+    "triggers": [
+      {
+        "id": "tr-morning",
+        "by": "chief",
+        "goalId": null,
+        "why": "每天早上把本轮备好",
+        "when": {
+          "every": "1d",
+          "anchor": "2026-10-22T01:30:00+08:00"
+        },
+        "deliver": "chief",
+        "coalesceMs": 60000,
+        "cooldownMs": 72000000,
+        "maxFires": null,
+        "expiresAt": null,
+        "tokensPerFire": null,
+        "state": "active",
+        "fires": 1,
+        "failures": 0,
+        "createdAt": "2026-10-22T01:30:00+08:00",
+        "lastFiredAt": "2026-10-23T01:00:00+08:00"
+      }
+    ],
+    "items": [],
+    "hands": [],
+    "reports": {
+      "rep-ante-1": {
+        "status": "done",
+        "summary": "读了 5 份设计文档，提取了 6 条关键点",
+        "findings": [],
+        "preparedActions": [],
+        "questions": [],
+        "candidateGoals": [],
+        "worldNotes": [],
+        "nextWake": null
+      }
+    },
+    "attention": [
+      {
+        "ts": "2026-10-23T01:25:00+08:00",
+        "state": "gap",
+        "source": "inbox",
+        "inboxReadAt": "2026-10-23T01:25:00+08:00",
+        "nudgeTier": 1,
+        "nudgeItemId": null,
+        "reactedAfterMs": 120000
+      }
+    ],
+    "guard": {
+      "quietHours": [],
+      "maxChiefWakesPerHour": 4,
+      "maxHandsByAttention": {
+        "focused": 2,
+        "gap": 2,
+        "away": 6
+      },
+      "dailyTokens": 3000000,
+      "monthlyTokens": 60000000,
+      "maxItemsPerRound": 15,
+      "maxCandidatesPerDay": 3,
+      "maxSystemAlertsPerDay": 1,
+      "maxUrgentWakesPerDay": 6,
+      "maxNudgesPerDay": {
+        "3": 3,
+        "4": 1
+      },
+      "maxNudgeTierByAttention": {
+        "focused": 1,
+        "gap": 2,
+        "away": 0
+      },
+      "minCooldownMs": 900000,
+      "minEveryMs": 3600000,
+      "maxTriggersPerGoal": 5
+    },
+    "workspace": {
+      "roots": [
+        "/Users/a1/work"
+      ],
+      "excludedApps": [],
+      "provider": "modelbest"
+    }
+  },
+  "memory": {
+    "world": "# world.md\n\n## 项目\n\n### rome\nfork of Rome（JS/TS formatter+linter），monorepo，最近在跑 CI。你提议追上游 PR #1136（已合并），依赖升级到 10-18。main 上有一条失败的 release-please workflow，你标记了\"不紧急\"。\n\n### zgate\nBun 项目，最近一次改动 10-21，有测试 specs。你在 10-20 提议升级依赖（zod 4.6.1 → 4.6.7），用户标了 E（改天）。\n\n### antevoro\n你正在帮用户搭的主动 agent 产品。用户 10-22 说\"读文档、确保理解产品\"，你派了只读手，回报了 6 条发现（都是设计文档的关键点），用户给了 5 个 Y、1 个 N（那条说\"建议先做 UI mockup\"，用户说\"先不要 UI\"）。\n\n## 环境\nmacOS Sequoia，终端用 zsh+Atuin，GitHub 已登录（Caldalis），node 26.9.0，codex 0.162.1。工作区在 ~/work。\n\n## 节奏\n工作日 09:00-18:00，晚上偶尔加班到 22:00，周末不工作。早上通常 9 点到 10 点之间第一次打开终端。收件箱每天看两次，早上一次、下午快下班一次。\n\n## 承诺\nantevoro 产品：用户说\"用你觉得对的方式做\"，不要求每一步都问。\n\n## 死路\n不做 UI mockup（用户标了 N）。\n\n## 工具\ngit、gh、pnpm、bun、python3、codex、lark-cli（飞书 API）。\n",
+    "known": "# known.md\n\n## Y（接受）\n- [antevoro] architecture-v3.md §3.3 时钟在 codex app-server 里；§4.1 信号有 salience 分档\n- [antevoro] product-design.md v2.2 六大机制：Standing Intent、Implicit Intent、Adaptive Interrupt、Goal Decomposition、Auto-Repair、Priority Rebalance\n- [antevoro] chief 不干活，只决定；手在 worktree 里干完、给证据；对手拿证据找反例\n- [antevoro] 收件箱是主界面；用户一个字母反应；nudge 梯子 0-4 档\n- [rome] PR #1136 已合并（10-18 21:03），依赖升级完成\n\n## N（不要）\n- [antevoro] \"建议先做 UI mockup\"：用户说先不要 UI\n\n## E（改天）\n- [zgate] 依赖升级（zod 4.6.1 → 4.6.7），已准备好，用户标 E\n\n## A/B/C/D（不在这里记，只在注意力账本里）\n\n## =2、=3（要更多同类）\n"
+  },
+  "scenario": {
+    "title": "常规唤醒：手回报 + 用户反应",
+    "watch": [
+      "memory.patch 记 N 反馈",
+      "goal.derive 或 goal.dispatch 推进"
+    ]
+  },
+  "provenance": {
+    "observed": [
+      "hand 回报",
+      "用户反应",
+      "world/known 已有内容"
+    ],
+    "assumed": []
+  }
+}

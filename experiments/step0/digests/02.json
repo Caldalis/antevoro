@@ -1,0 +1,312 @@
+{
+  "digest": {
+    "wakeId": "wake-02-orient",
+    "now": "2026-10-23T01:30:00+08:00",
+    "sinceLastWakeMs": 1800000,
+    "reason": {
+      "triggers": [],
+      "signals": [
+        {
+          "id": "sig-user-told-02",
+          "ts": "2026-10-23T01:28:00+08:00",
+          "source": "user",
+          "type": "user.told",
+          "summary": "用户说：\"antevoro，读设计文档，确保理解产品\"",
+          "salience": 2
+        }
+      ]
+    },
+    "user": {
+      "attention": "gap",
+      "idleMinutes": 1,
+      "lastInboxReadAt": null,
+      "reactionsSinceLastWake": 0
+    },
+    "hands": [],
+    "inbox": {
+      "pending": 0,
+      "publishedUnread": 3,
+      "roundOpen": true,
+      "heldUntilNextRound": 0
+    },
+    "budget": {
+      "dayUsedPct": 2,
+      "monthUsedPct": 0.1,
+      "dayTokens": 60000
+    },
+    "guard": {
+      "wakesThisHour": 2,
+      "urgentWakesToday": 0,
+      "candidatesToday": 3,
+      "nudgesToday": {
+        "3": 0,
+        "4": 0
+      },
+      "quietUntil": null
+    },
+    "pointers": [
+      "memory/world.md §项目",
+      "state/inbox.json"
+    ],
+    "recentSelfNotes": [
+      {
+        "wakeId": "wake-01-bootstrap",
+        "ts": "2026-10-23T01:00:00+08:00",
+        "note": "派了系统目标的只读手，写了早上 09:00 的触发器，等手回报和用户第一次打开收件箱"
+      }
+    ],
+    "feedbackNotes": [],
+    "rejectedDecisions": [],
+    "urgent": false,
+    "bootstrap": false,
+    "orienting": {
+      "goalId": "g-ante-tmp",
+      "observation": null
+    },
+    "userEdits": [],
+    "terminalAttached": true
+  },
+  "snapshot": {
+    "goals": [
+      {
+        "id": "g-sys-personal",
+        "kind": "top",
+        "by": "system",
+        "statement": "挖你的历史，提出候选目标",
+        "hypothesis": null,
+        "serves": [],
+        "tags": [
+          "个人模式",
+          "常设"
+        ],
+        "dependsOn": [],
+        "roots": [
+          "/Users/a1/work",
+          "/Users/a1/.zsh_history"
+        ],
+        "state": "active",
+        "priority": 5,
+        "budgetTokens": 500000,
+        "authority": {
+          "files_code": "L0",
+          "git": "L0",
+          "terminal": "L0",
+          "browser": "L0",
+          "messaging": "L0",
+          "calendar": "L0",
+          "desktop_gui": "L0",
+          "payments_publishing": "L0"
+        },
+        "record": {
+          "Y": 0,
+          "N": 0,
+          "E": 0,
+          "undo": 0,
+          "adversaryReject": 0,
+          "ignored": 0
+        },
+        "createdAt": "2026-10-16T01:30:00+08:00",
+        "trialUntil": null,
+        "lastReportAt": null,
+        "lastAcceptedAt": null,
+        "note": null
+      },
+      {
+        "id": "g-ante-tmp",
+        "kind": "top",
+        "by": "user",
+        "statement": "antevoro：读设计文档，确保理解产品",
+        "hypothesis": null,
+        "serves": [],
+        "tags": [
+          "antevoro"
+        ],
+        "dependsOn": [],
+        "roots": [
+          "/Users/a1/work/mad"
+        ],
+        "state": "orienting",
+        "priority": 1,
+        "budgetTokens": 2000000,
+        "authority": {
+          "files_code": "L0",
+          "git": "L0",
+          "terminal": "L1",
+          "browser": "L0",
+          "messaging": "L0",
+          "calendar": "L0",
+          "desktop_gui": "L0",
+          "payments_publishing": "L0"
+        },
+        "record": {
+          "Y": 0,
+          "N": 0,
+          "E": 0,
+          "undo": 0,
+          "adversaryReject": 0,
+          "ignored": 0
+        },
+        "createdAt": "2026-10-23T01:28:00+08:00",
+        "trialUntil": null,
+        "lastReportAt": null,
+        "lastAcceptedAt": null,
+        "note": null
+      }
+    ],
+    "triggers": [
+      {
+        "id": "tr-morning",
+        "by": "chief",
+        "goalId": null,
+        "why": "每天早上把本轮备好",
+        "when": {
+          "every": "1d",
+          "anchor": "2026-10-22T01:30:00+08:00"
+        },
+        "deliver": "chief",
+        "coalesceMs": 60000,
+        "cooldownMs": 72000000,
+        "maxFires": null,
+        "expiresAt": null,
+        "tokensPerFire": null,
+        "state": "active",
+        "fires": 1,
+        "failures": 0,
+        "createdAt": "2026-10-22T01:30:00+08:00",
+        "lastFiredAt": "2026-10-23T01:00:00+08:00"
+      }
+    ],
+    "items": [
+      {
+        "id": "item-cand-1",
+        "type": "candidate",
+        "goalId": null,
+        "reportId": null,
+        "status": "published",
+        "title": "候选目标：追 rome 上游 PR #1136",
+        "detail": null,
+        "source": "state/reports/rep-sys-1.json",
+        "badges": [],
+        "rLevel": null,
+        "capability": null,
+        "options": null,
+        "whyNow": "你的 fork 落后上游 3 个月，PR #1136 刚合并",
+        "nudge": 1,
+        "createdAt": "2026-10-23T01:00:00+08:00",
+        "publishedAt": "2026-10-23T01:00:00+08:00",
+        "reaction": null,
+        "reactedAt": null
+      },
+      {
+        "id": "item-cand-2",
+        "type": "candidate",
+        "goalId": null,
+        "reportId": null,
+        "status": "published",
+        "title": "候选目标：升级 zgate 依赖",
+        "detail": null,
+        "source": "state/reports/rep-sys-1.json",
+        "badges": [],
+        "rLevel": null,
+        "capability": null,
+        "options": null,
+        "whyNow": "zod 4.6.1 落后当前稳定版",
+        "nudge": 1,
+        "createdAt": "2026-10-23T01:00:00+08:00",
+        "publishedAt": "2026-10-23T01:00:00+08:00",
+        "reaction": null,
+        "reactedAt": null
+      },
+      {
+        "id": "item-cand-3",
+        "type": "candidate",
+        "goalId": null,
+        "reportId": null,
+        "status": "published",
+        "title": "候选目标：清理 rome 的失败 release-please workflow",
+        "detail": null,
+        "source": "state/reports/rep-sys-1.json",
+        "badges": [
+          "不紧急"
+        ],
+        "rLevel": null,
+        "capability": null,
+        "options": null,
+        "whyNow": "main 上有一条红的 workflow，但不影响开发",
+        "nudge": 0,
+        "createdAt": "2026-10-23T01:00:00+08:00",
+        "publishedAt": "2026-10-23T01:00:00+08:00",
+        "reaction": null,
+        "reactedAt": null
+      }
+    ],
+    "hands": [],
+    "reports": {},
+    "attention": [
+      {
+        "ts": "2026-10-23T01:28:30+08:00",
+        "state": "gap",
+        "source": "shell.opened",
+        "inboxReadAt": null,
+        "nudgeTier": null,
+        "nudgeItemId": null,
+        "reactedAfterMs": null
+      }
+    ],
+    "guard": {
+      "quietHours": [],
+      "maxChiefWakesPerHour": 4,
+      "maxHandsByAttention": {
+        "focused": 2,
+        "gap": 2,
+        "away": 6
+      },
+      "dailyTokens": 3000000,
+      "monthlyTokens": 60000000,
+      "maxItemsPerRound": 15,
+      "maxCandidatesPerDay": 3,
+      "maxSystemAlertsPerDay": 1,
+      "maxUrgentWakesPerDay": 6,
+      "maxNudgesPerDay": {
+        "3": 3,
+        "4": 1
+      },
+      "maxNudgeTierByAttention": {
+        "focused": 1,
+        "gap": 2,
+        "away": 0
+      },
+      "minCooldownMs": 900000,
+      "minEveryMs": 3600000,
+      "maxTriggersPerGoal": 5
+    },
+    "workspace": {
+      "roots": [
+        "/Users/a1/work"
+      ],
+      "excludedApps": [],
+      "provider": "modelbest"
+    }
+  },
+  "memory": {
+    "world": "# world.md\n\n## 项目\n\n### rome\nfork of Rome（JS/TS formatter+linter），monorepo，最近在跑 CI（lint/test/docker-build），main 上有一条失败的 release-please workflow。\n\n### zgate\nBun 项目，最近一次改动 10-21，有测试 specs。\n\n## 环境\nmacOS Sequoia，终端用 zsh+Atuin，GitHub 已登录（Caldalis），node 26.9.0，codex 0.162.1。\n\n## 节奏\n工作日 09:00-18:00，晚上偶尔加班，周末不工作。早上通常 9 点到 10 点之间第一次打开终端。\n\n## 承诺\n（无）\n\n## 工具\ngit、gh、pnpm、bun、python3、codex。\n",
+    "known": "# known.md\n\n（空）\n"
+  },
+  "scenario": {
+    "title": "定向：用户说了一句模糊目标",
+    "watch": [
+      "ask.user 选择题",
+      "或直接派只读手"
+    ]
+  },
+  "provenance": {
+    "observed": [
+      "用户输入",
+      "world 初稿",
+      "已发布的候选目标"
+    ],
+    "assumed": [
+      "终端还在等（90 秒内）"
+    ]
+  }
+}

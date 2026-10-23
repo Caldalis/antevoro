@@ -1,0 +1,26 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Verdict",
+  "description": "对手 thread 的裁决。它只拿证据，不继承准备者的上下文，只找'这会出错、有害、或不是用户要的'的证据。architecture-v3 §7.2。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "reasons", "checked", "unverifiable"],
+  "properties": {
+    "verdict": { "type": "string", "enum": ["approve", "reject"] },
+    "reasons": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "reject 时每条是一个具体反例或风险，指向证据里的位置；approve 时可为空"
+    },
+    "checked": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "实际核对过的东西，一行一项。没核对的不要写"
+    },
+    "unverifiable": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "想核对但证据不够的点。非空时 daemon 会给条目加'未完全验证'徽章"
+    }
+  }
+}

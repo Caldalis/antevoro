@@ -1,0 +1,23 @@
+{
+  "name": "antevoro",
+  "version": "0.0.0",
+  "private": true,
+  "description": "常驻 Mac 的主动 agent：时钟、心智、手。第 0 步实验阶段。",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/",
+    "step0:dataset": "node experiments/step0/dataset/build.ts",
+    "step0:run": "experiments/step0/run.sh",
+    "step0:scores": "node experiments/step0/make-scores.ts"
+  },
+  "dependencies": {
+    "ajv": "^8.17.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.3",
+    "typescript": "^5.7.3"
+  }
+}

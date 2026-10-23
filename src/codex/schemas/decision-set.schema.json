@@ -1,0 +1,368 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "DecisionSet",
+  "description": "chief 一次唤醒的全部输出。architecture-v3 §5.3。所有可选字段必须显式写 null（严格结构化输出要求每个属性都出现）。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decisions", "selfNote"],
+  "properties": {
+    "decisions": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Decision" }
+    },
+    "selfNote": {
+      "type": "string",
+      "description": "留给下次唤醒的自己的话，几行以内：在等什么、为什么没做什么、下次先看什么。"
+    }
+  },
+  "$defs": {
+    "Why": { "type": "string", "description": "一句话，给人看，进审计与收件箱。必填。" },
+    "StringList": { "type": "array", "items": { "type": "string" } },
+    "NullableStringList": { "anyOf": [{ "$ref": "#/$defs/StringList" }, { "type": "null" }] },
+    "NullableString": { "type": ["string", "null"] },
+    "NullableInteger": { "type": ["integer", "null"] },
+    "Capability": {
+      "type": "string",
+      "enum": ["files_code", "git", "terminal", "browser", "messaging", "calendar", "desktop_gui", "payments_publishing"]
+    },
+    "Level": { "type": "string", "enum": ["L0", "L1", "L2", "L3", "L4"] },
+    "Nudge": { "type": "integer", "enum": [0, 1, 2, 3, 4] },
+    "GoalState": { "type": "string", "enum": ["orienting", "active", "trial", "paused", "archived", "done"] },
+    "DispatchMode": { "type": "string", "enum": ["explore", "prepare", "verify", "speculate", "sidecar"] },
+    "GuardKey": {
+      "type": "string",
+      "enum": ["quietHours", "maxChiefWakesPerHour", "maxHandsByAttention", "dailyTokens", "monthlyTokens", "backoff", "maxItemsPerRound", "maxCandidatesPerDay", "maxSystemAlertsPerDay", "maxUrgentWakesPerDay", "maxNudgesPerDay", "maxNudgeTierByAttention"]
+    },
+    "SignalFilter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "op", "value"],
+      "properties": {
+        "path": { "type": "string", "description": "payload 里的字段路径，如 path、workflow、number" },
+        "op": { "type": "string", "enum": ["equals", "startsWith", "endsWith", "contains"] },
+        "value": { "type": "string" }
+      }
+    },
+    "When": {
+      "description": "触发器何时命中。六种之一。",
+      "anyOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["at"],
+          "properties": { "at": { "type": "string", "description": "ISO 8601 本地时间，一次性" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["every", "anchor"],
+          "properties": {
+            "every": { "type": "string", "description": "如 '7d'、'6h'、'1d'" },
+            "anchor": { "type": ["string", "null"], "description": "ISO 8601，周期的锚点；null 表示从现在起算" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["cron", "tz"],
+          "properties": { "cron": { "type": "string" }, "tz": { "type": "string" } }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["signal"],
+          "properties": {
+            "signal": {
+              "type": "object", "additionalProperties": false, "required": ["source", "type", "filter", "minSalience"],
+              "properties": {
+                "source": { "type": ["string", "null"] },
+                "type": { "type": "string", "description": "如 fs.userEdited、ci.failed、pr.updated、user.reacted" },
+                "filter": { "anyOf": [{ "type": "array", "items": { "$ref": "#/$defs/SignalFilter" } }, { "type": "null" }] },
+                "minSalience": { "type": ["integer", "null"] }
+              }
+            }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["state"],
+          "properties": {
+            "state": {
+              "type": "object", "additionalProperties": false, "required": ["query", "expect"],
+              "properties": {
+                "query": { "type": "string", "description": "对 state/*.json 的 JSONPath" },
+                "expect": { "type": "string", "description": "期望值的 JSON 文本" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["script"],
+          "properties": {
+            "script": {
+              "type": "object", "additionalProperties": false, "required": ["path", "every"],
+              "properties": { "path": { "type": "string" }, "every": { "type": "string" } }
+            }
+          }
+        }
+      ]
+    },
+    "TriggerSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["goalId", "why", "when", "deliver", "coalesceMs", "cooldownMs", "maxFires", "expiresAt", "tokensPerFire"],
+      "properties": {
+        "goalId": { "type": ["string", "null"], "description": "挂在哪个目标上；目标归档则触发器随之禁用" },
+        "why": { "$ref": "#/$defs/Why" },
+        "when": { "$ref": "#/$defs/When" },
+        "deliver": { "type": "string", "description": "'chief' 或 'goal:<goalId>'（预授权：直接续手，不叫我）" },
+        "coalesceMs": { "type": "integer", "description": "同窗口多次命中合并为一次，默认 60000" },
+        "cooldownMs": { "type": "integer", "description": "两次触发最小间隔，不低于全局下限 900000" },
+        "maxFires": { "type": ["integer", "null"] },
+        "expiresAt": { "type": ["string", "null"], "description": "ISO 8601。expiresAt、maxFires、goalId 三者至少一个非空" },
+        "tokensPerFire": { "type": ["integer", "null"] }
+      }
+    },
+    "TriggerPatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["why", "when", "deliver", "coalesceMs", "cooldownMs", "maxFires", "expiresAt", "state"],
+      "properties": {
+        "why": { "type": ["string", "null"] },
+        "when": { "anyOf": [{ "$ref": "#/$defs/When" }, { "type": "null" }] },
+        "deliver": { "type": ["string", "null"] },
+        "coalesceMs": { "type": ["integer", "null"] },
+        "cooldownMs": { "type": ["integer", "null"] },
+        "maxFires": { "type": ["integer", "null"] },
+        "expiresAt": { "type": ["string", "null"] },
+        "state": { "anyOf": [{ "type": "string", "enum": ["active", "disabled"] }, { "type": "null" }] }
+      }
+    },
+    "GoalPatch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "priority", "tags", "dependsOn", "roots"],
+      "properties": {
+        "state": { "anyOf": [{ "$ref": "#/$defs/GoalState" }, { "type": "null" }] },
+        "priority": { "type": ["integer", "null"], "description": "1 最高，5 最低" },
+        "tags": { "$ref": "#/$defs/NullableStringList" },
+        "dependsOn": { "$ref": "#/$defs/NullableStringList" },
+        "roots": { "$ref": "#/$defs/NullableStringList" }
+      }
+    },
+    "Decision": {
+      "anyOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "statement", "tags", "dependsOn", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.propose"] },
+            "statement": { "type": "string" },
+            "tags": { "$ref": "#/$defs/StringList" },
+            "dependsOn": { "$ref": "#/$defs/NullableStringList" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "serves", "statement", "hypothesis", "tags", "roots", "dependsOn", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.derive"] },
+            "serves": { "$ref": "#/$defs/StringList", "description": "它服务的总目标 id，至少一个" },
+            "statement": { "type": "string" },
+            "hypothesis": { "type": "string", "description": "为什么做这件事能推进总目标" },
+            "tags": { "$ref": "#/$defs/StringList" },
+            "roots": { "$ref": "#/$defs/NullableStringList", "description": "必须是所服务总目标 roots 的子集；null 继承" },
+            "dependsOn": { "$ref": "#/$defs/NullableStringList" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "goalId", "serves", "statement", "hypothesis", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.retarget"] },
+            "goalId": { "type": "string" },
+            "serves": { "$ref": "#/$defs/NullableStringList" },
+            "statement": { "type": ["string", "null"] },
+            "hypothesis": { "type": ["string", "null"] },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "into", "from", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.merge"] },
+            "into": { "type": "string" },
+            "from": { "$ref": "#/$defs/StringList" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "goalId", "assignment", "mode", "budgetTokens", "deadline", "network", "speculateN", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.dispatch"] },
+            "goalId": { "type": "string" },
+            "assignment": { "type": "string", "description": "给手的任务书：做什么、边界、交什么。sidecar 模式必须是固定模板" },
+            "mode": { "$ref": "#/$defs/DispatchMode" },
+            "budgetTokens": { "type": "integer" },
+            "deadline": { "type": ["string", "null"] },
+            "network": { "type": "boolean", "description": "手是否可联网" },
+            "speculateN": { "type": ["integer", "null"], "description": "speculate 模式的并行路数" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "goalId", "patch", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.update"] },
+            "goalId": { "type": "string" },
+            "patch": { "$ref": "#/$defs/GoalPatch" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "goalId", "message", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.steer"] },
+            "goalId": { "type": "string" },
+            "message": { "type": "string" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "goalId", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["goal.stop"] },
+            "goalId": { "type": "string" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "trigger"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["trigger.create"] },
+            "trigger": { "$ref": "#/$defs/TriggerSpec" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "id", "patch", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["trigger.update"] },
+            "id": { "type": "string" },
+            "patch": { "$ref": "#/$defs/TriggerPatch" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "id", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["trigger.delete"] },
+            "id": { "type": "string" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "itemId", "whyNow", "round", "nudge"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["inbox.publish"] },
+            "itemId": { "type": "string" },
+            "whyNow": { "type": "string", "description": "一句为什么现在，用户会看到并据此纠正你的时机" },
+            "round": { "type": "string", "enum": ["now", "next"] },
+            "nudge": { "$ref": "#/$defs/Nudge" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "itemId", "until", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["inbox.hold"] },
+            "itemId": { "type": "string" },
+            "until": { "type": "string", "description": "ISO 8601" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "itemId", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["inbox.drop"] },
+            "itemId": { "type": "string" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "itemId", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["inbox.alert"] },
+            "itemId": { "type": "string" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "file", "section", "text", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["memory.patch"] },
+            "file": { "type": "string", "enum": ["world.md"] },
+            "section": { "type": "string", "description": "world.md 的小节标题，如 项目/rome、承诺、死路、不要的方向" },
+            "text": { "type": "string", "description": "替换该小节的全文，或追加的段落（以 '+ ' 开头表示追加）" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "goalId", "question", "options", "blocking", "deliver", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["ask.user"] },
+            "goalId": { "type": ["string", "null"], "description": "定向场景填正在定向的目标 id" },
+            "question": { "type": "string" },
+            "options": { "$ref": "#/$defs/StringList", "description": "来自你看到的机器上的东西，非空；时钟会自动追加'都不对'和'我自己说'" },
+            "blocking": { "type": "boolean" },
+            "deliver": { "type": "string", "enum": ["terminal", "inbox"] },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "goalId", "capability", "to", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["authority.propose"] },
+            "goalId": { "type": "string" },
+            "capability": { "$ref": "#/$defs/Capability" },
+            "to": { "$ref": "#/$defs/Level" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "key", "value", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["guard.request"] },
+            "key": { "$ref": "#/$defs/GuardKey" },
+            "value": { "type": "string", "description": "新值的 JSON 文本" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "until", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["sleep"] },
+            "until": { "type": ["string", "null"], "description": "ISO 8601；null 表示只等触发器" },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "why"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["noop"] },
+            "why": { "$ref": "#/$defs/Why" }
+          }
+        }
+      ]
+    }
+  }
+}

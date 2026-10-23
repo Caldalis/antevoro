@@ -1,0 +1,233 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "HandReport",
+  "description": "一只手一个 turn 结束时交的报告，也是它的检查点。architecture-v3 §6.2、§7.3。可选字段显式写 null。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "summary", "findings", "preparedActions", "questions", "candidateGoals", "worldNotes", "nextWake"],
+  "properties": {
+    "status": { "type": "string", "enum": ["progressing", "blocked", "done", "failed"] },
+    "summary": { "type": "string", "description": "三句话以内：做了什么、结果、还差什么" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["title", "summary", "source", "confidence", "category"],
+        "properties": {
+          "title": { "type": "string", "description": "一行" },
+          "summary": { "type": "string", "description": "一句为什么值得看" },
+          "source": { "type": "string", "description": "一跳可达的来源：文件路径、URL、命令输出摘要" },
+          "confidence": { "type": "number", "description": "0 到 1" },
+          "category": { "type": "string" }
+        }
+      }
+    },
+    "preparedActions": {
+      "type": "array",
+      "description": "准备好、等用户一个字母的动作。sidecar 与 explore 模式必须为空。",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "description", "capability", "rLevel", "artifacts", "evidence", "landing", "undo"],
+        "properties": {
+          "id": { "type": "string" },
+          "description": { "type": "string" },
+          "capability": { "$ref": "#/$defs/Capability" },
+          "rLevel": { "type": "string", "enum": ["R1", "R2", "R3"], "description": "只能往上调不能往下调；没有 undo 的 R1/R2 按 R3 处理" },
+          "artifacts": {
+            "type": "object", "additionalProperties": false,
+            "required": ["worktree", "branch", "draft", "files"],
+            "properties": {
+              "worktree": { "type": ["string", "null"] },
+              "branch": { "type": ["string", "null"] },
+              "draft": { "type": ["string", "null"] },
+              "files": { "anyOf": [{ "type": "array", "items": { "type": "string" } }, { "type": "null" }] }
+            }
+          },
+          "evidence": {
+            "type": "object", "additionalProperties": false,
+            "required": ["diffStat", "tests", "postconditions"],
+            "properties": {
+              "diffStat": { "type": ["string", "null"] },
+              "tests": {
+                "anyOf": [
+                  {
+                    "type": "object", "additionalProperties": false,
+                    "required": ["cmd", "passed", "output"],
+                    "properties": {
+                      "cmd": { "type": "string" },
+                      "passed": { "type": "boolean" },
+                      "output": { "type": "string", "description": "尾部摘要，不超过 20 行" }
+                    }
+                  },
+                  { "type": "null" }
+                ]
+              },
+              "postconditions": { "type": "array", "items": { "$ref": "#/$defs/Postcondition" } }
+            }
+          },
+          "landing": { "$ref": "#/$defs/Recipe" },
+          "undo": { "anyOf": [{ "$ref": "#/$defs/Recipe" }, { "type": "null" }] }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["text", "why", "blocking", "options"],
+        "properties": {
+          "text": { "type": "string" },
+          "why": { "type": "string" },
+          "blocking": { "type": "boolean", "description": "只有假设会导致白做时才 true" },
+          "options": { "type": "array", "items": { "type": "string" }, "description": "来自你已经看到的东西，非空；时钟追加'都不对'和'我自己说'" }
+        }
+      }
+    },
+    "candidateGoals": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["statement", "tags", "why"],
+        "properties": {
+          "statement": { "type": "string" },
+          "tags": { "type": "array", "items": { "type": "string" } },
+          "why": { "type": "string" }
+        }
+      }
+    },
+    "worldNotes": {
+      "type": "array",
+      "description": "对世界模型的建议补充；不直接写入，由 chief 决定采纳",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["section", "text"],
+        "properties": { "section": { "type": "string" }, "text": { "type": "string" } }
+      }
+    },
+    "nextWake": {
+      "anyOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["when", "why"],
+          "properties": { "when": { "type": "string", "description": "ISO 8601 或 '6h' 这样的相对量" }, "why": { "type": "string" } }
+        },
+        { "type": "null" }
+      ]
+    }
+  },
+  "$defs": {
+    "Capability": {
+      "type": "string",
+      "enum": ["files_code", "git", "terminal", "browser", "messaging", "calendar", "desktop_gui", "payments_publishing"]
+    },
+    "Recipe": {
+      "description": "落地或撤销配方，七种原语之一，由时钟确定性执行。手造不出第八种。",
+      "anyOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "worktree", "branch", "into", "ff"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["git.merge"] },
+            "worktree": { "type": "string" }, "branch": { "type": "string" },
+            "into": { "type": "string", "description": "工作区内仓库的分支，且不是用户当前 checkout 的分支" },
+            "ff": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "cwd", "remote", "branch", "force"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["git.push"] },
+            "cwd": { "type": "string" }, "remote": { "type": "string" }, "branch": { "type": "string" },
+            "force": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "from", "to", "files"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["fs.apply"] },
+            "from": { "type": "string", "description": "worktree 路径" },
+            "to": { "type": "string", "description": "主工作区路径，必须在工作区内" },
+            "files": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "cmd", "cwd", "sandbox"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["shell"] },
+            "cmd": { "type": "string" }, "cwd": { "type": "string" },
+            "sandbox": { "type": "string", "enum": ["read-only", "workspace-write"] }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "method", "url", "body"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["http"] },
+            "method": { "type": "string" }, "url": { "type": "string" },
+            "body": { "type": ["string", "null"], "description": "请求体的 JSON 文本" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "chatId", "draft"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["lark.send"] },
+            "chatId": { "type": "string" }, "draft": { "type": "string", "description": "草稿文件路径" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "instructions", "capabilities", "writableRoots", "network"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["agent"] },
+            "instructions": { "type": "string" },
+            "capabilities": { "type": "array", "items": { "$ref": "#/$defs/Capability" } },
+            "writableRoots": { "type": "array", "items": { "type": "string" } },
+            "network": { "type": "boolean" }
+          }
+        }
+      ]
+    },
+    "Postcondition": {
+      "anyOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "cmd", "cwd", "expectExit", "expectStdout"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["shell"] },
+            "cmd": { "type": "string" }, "cwd": { "type": "string" },
+            "expectExit": { "type": ["integer", "null"] }, "expectStdout": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "repo", "workflow", "ref", "expect", "timeoutMs"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["ci"] },
+            "repo": { "type": "string" }, "workflow": { "type": "string" }, "ref": { "type": "string" },
+            "expect": { "type": "string", "enum": ["green"] }, "timeoutMs": { "type": "integer" }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "path", "exists", "sha256"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["file"] },
+            "path": { "type": "string" }, "exists": { "type": "boolean" }, "sha256": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "method", "url", "expectStatus"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["http"] },
+            "method": { "type": "string" }, "url": { "type": "string" }, "expectStatus": { "type": "integer" }
+          }
+        }
+      ]
+    }
+  }
+}
