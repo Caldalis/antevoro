@@ -99,7 +99,7 @@ trigger.create 在定向场景被扣 8 分（"定向不该做这个"）
 4. ✅ 执行 A：调优 charter.md
 5. ✅ 跑 baseline 验证：pnpm step0:run -- --label improved-baseline
 6. ✅ 更新打分规则识别新决策模式
-7. ⏳ 执行 C：三个模型对比跑（可选，已达标）
+7. ✅ 执行 C：三个模型对比跑
 
 ## 改进结果
 
@@ -148,6 +148,20 @@ trigger.create 在定向场景被扣 8 分（"定向不该做这个"）
    - 识别 goal.propose（候选下一阶段，9 分）
    - 识别 memory.patch 不同 section（死路 10 分，其他 8 分）
    - 识别 goal.dispatch explore 推进类（8 分）
+
+### C. 模型对比
+
+| 模型 | fresh 平均分 | persistent 平均分 | wake-03 (fresh) | wake-03 (persistent) |
+|-----|------------|-----------------|-----------------|---------------------|
+| deepseek-v4.1-flash-mb | 7.6 | 8.5 | 7.3 | 8.5 |
+| glm-5.3-mb | 8.4 | 8.0 | 8.3 | 8.3 |
+| deepseek-v4.1 完整版 | 失败 | 失败 | - | - |
+
+**观察**：
+- glm-5.3-mb 在 fresh 模式表现更优（8.4 vs 7.6），冷启动决策质量更稳定
+- deepseek-v4.1-flash-mb 在 persistent 模式更优（8.5 vs 8.0），跨唤醒连续性更好
+- deepseek-v4.1 完整版在网关上不稳定（stream closed before completion）
+- 两个模型 wake-03 都达标（≥7 分），证明改进有效且模型通用
 
 ## 结论
 
