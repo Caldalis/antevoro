@@ -9,9 +9,11 @@
     "node": ">=24"
   },
   "bin": {
-    "antevoro": "./src/cli/index.ts"
+    "antevoro": "./bin/antevoro"
   },
   "scripts": {
+    "build": "echo 'Node 24+ 支持 --experimental-strip-types，无需编译'",
+    "dev": "node --experimental-strip-types --watch src/cli/index.ts daemon start",
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test test/",
     "step0:dataset": "node experiments/step0/dataset/build.ts",

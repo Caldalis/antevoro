@@ -10,7 +10,8 @@ export async function wakeChief(store: Store, digest: Digest): Promise<void> {
   const charter = readFileSync(`${process.env.HOME}/.antevoro/memory/charter.md`, 'utf8');
 
   // Create codex client
-  const client = createClient(`${process.env.HOME}/.antevoro/codex.sock`);
+  const codexHome = `${process.env.HOME}/.antevoro/codex`;
+  const client = createClient(codexHome);
 
   try {
     // Start thread

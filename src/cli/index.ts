@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { startDaemon } from '../daemon/index.ts';
+import { ensureInitialized } from '../daemon/init.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,9 +10,16 @@ const DB_PATH = join(ANTEVORO_HOME, 'store.sqlite');
 const command = process.argv[2];
 
 switch (command) {
-  case 'start':
-    console.log('antevoro daemon starting...');
-    startDaemon(DB_PATH);
+  case 'daemon':
+    const subcommand = process.argv[3];
+    if (subcommand === 'start') {
+      ensureInitialized();
+      console.log('antevoro daemon starting...');
+      startDaemon(DB_PATH);
+    } else {
+      console.log('用法：antevoro daemon start');
+      process.exit(1);
+    }
     break;
 
   case 'status':
@@ -22,7 +30,7 @@ switch (command) {
     console.log('antevoro CLI');
     console.log('');
     console.log('Commands:');
-    console.log('  start    Start the daemon');
-    console.log('  status   Show daemon status');
+    console.log('  daemon start    Start the daemon');
+    console.log('  status          Show daemon status');
     process.exit(1);
 }

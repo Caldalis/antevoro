@@ -6,13 +6,13 @@ export interface CodexClient {
   close(): void;
 }
 
-export function createClient(socketPath: string): CodexClient {
+export function createClient(codexHome: string): CodexClient {
   let nextId = 1;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
-  const proc = spawn('codex', ['app-server', 'stdio'], {
+  const proc = spawn('codex', ['app-server', 'daemon', 'start'], {
     stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, CODEX_SOCKET: socketPath },
+    env: { ...process.env, CODEX_HOME: codexHome },
   });
 
   const rl = createInterface({ input: proc.stdout });

@@ -1,92 +1,121 @@
 # antevoro
 
-常驻 Mac 的主动 agent。在你开口之前把事准备好。
+常驻 Mac 的主动 agent：时钟、心智、手。第 0 步实验阶段。
 
-## 状态
+## 安装
 
-**阶段 1：时钟与心智骨架**
+```bash
+pnpm install
+```
 
-已完成第 0 步实验验证（通过率 100%），正在搭建 daemon。
+## 本地冷启动测试（阶段 1）
 
-### 已实现
+```bash
+# 启动 daemon（前台运行）
+node --experimental-strip-types src/cli/index.ts daemon start
 
-- ✅ 数据库 schema (SQLite + WAL)
-- ✅ Store 数据访问层
-- ✅ Codex client facade
-- ✅ 信号总线
-- ✅ 触发器匹配器
-- ✅ 硬约束检查器
-- ✅ 摘要渲染器
-- ✅ Chief 唤醒与决策执行器（骨架）
-- ✅ Daemon 主循环（骨架）
-- ✅ CLI 入口（骨架）
-- ✅ 三份章程初稿（chief/hand/adversary）
+# 或使用包装器
+./bin/antevoro daemon start
+```
 
-### 待完成（阶段 1）
+首次启动会自动初始化 `~/.antevoro/` 目录结构：
 
-- 决策执行器完整实现（26 种决定类型）
-- 手的 5 种模式（explore/prepare/verify/speculate/sidecar）
-- 冷启动流程
-- Worktree 管理
-- 配方执行器（7 种原语）
-- Unix socket API
-- Metrics 与 replay
-- 第一个端到端场景：`goal add "依赖升级保持绿色"`
+```
+~/.antevoro/
+  config.toml       # 模型配置、工作区、守卫参数
+  store.sqlite      # 状态数据库（7 张表）
+  codex/            # CODEX_HOME，隔离的 codex 环境
+  memory/
+    charter.md      # chief 章程
+    world.md        # 世界模型
+    known.md        # 已知模型（Y/N/E 评分）
+  state/            # 每次唤醒前渲染的快照
+  worktrees/        # 手的工作目录
+  drafts/           # 非代码目标的草稿
+  rounds/           # 收件箱轮次
+  wakes/            # 唤醒审计日志
+```
+
+## 当前状态（2026-10-24）
+
+**已完成（阶段 1 骨架）：**
+
+- ✅ Store 层：SQLite schema + Repository（7 张表，1393 行代码）
+- ✅ SignalBus：信号发射和监听
+- ✅ TriggerMatcher：6 种触发器（at/every/cron/signal/state/script）
+- ✅ Guard：硬约束检查（预算、注意力、频次）
+- ✅ DigestRenderer：渲染 15 行态势摘要
+- ✅ Chief：调用 Codex，返回结构化决定
+- ✅ Codex Client：stdio 协议封装
+- ✅ Daemon 主循环：每 30 秒一拍，信号→触发→guard→唤醒
+- ✅ CLI 入口：`daemon start` 命令
+- ✅ 初始化：自动创建配置和 memory 模板
+
+**验证重点：**
+
+1. **SQLite 初始化**：启动后 `store.sqlite` 应存在，包含 7 张表
+2. **触发器匹配**：目前无触发器，不会唤醒 chief
+3. **Chief 唤醒**：需要手动插入触发器或信号测试
+4. **决策存储**：决定执行逻辑只有占位符
+
+**下一步（按优先级）：**
+
+A. **本地冷启动测试**（当前）
+   - 验证：数据库初始化、触发器匹配、chief 唤醒
+   - 插入测试触发器，触发一次完整唤醒
+   - 检查 wakes 表记录
+
+B. **补充执行器**
+   - 实现 `executeDecisions`：memory.patch、state.update、trigger.create
+   - 非副作用决定可直接执行
+
+C. **实现 Hand 调度**
+   - Hand 工作在 worktree 中
+   - 5 种模式：explore/prepare/verify/speculate/sidecar
+
+D. **补充信号源**
+   - fs watcher：chokidar 监听工作区
+   - git hooks：commit、push 信号
+   - 定时信号：at/every 触发器
 
 ## 开发
 
 ```bash
-# 安装依赖
-pnpm install
-
 # 类型检查
 pnpm typecheck
 
-# 测试
+# 运行测试
 pnpm test
 
-# 启动 daemon（阶段 1 完成后）
-antevoro start
+# 第 0 步实验（chief 合规性）
+pnpm step0:dataset  # 生成实验数据
+pnpm step0:run      # 运行实验
+pnpm step0:scores   # 打分
 ```
 
-## 架构
+## 架构要点
 
-```
-时钟（daemon）      确定性调度，不调用模型
-  ├─ 信号总线        归一化所有事件源
-  ├─ 触发器匹配      纯函数，可重放
-  ├─ 硬约束守卫      token/时间/注意力预算
-  └─ 摘要渲染        每次唤醒的态势
+详见 `/Users/a1/work/mad/architecture-v3.md` 和 `/Users/a1/work/mad/product-design.md`：
 
-心智（chief）       唯一思考的地方
-  └─ 决定集          26 种结构化决定
+- **单写者原则**：只有 daemon 写库和记忆文件
+- **时钟不思考**：trigger 求值、guard 检查都是确定性的
+- **心智只决定**：chief 在 read-only 沙箱，输出结构化决定
+- **手干重活**：每个目标一个 Codex thread，在 worktree 里执行
+- **对手验证**：拿证据找反例，跨模型家族
 
-手（goals）         每个目标一个长任务 thread
-  ├─ explore         只读探索
-  ├─ prepare         准备但不落地
-  ├─ verify          找反例
-  ├─ speculate       多假设并行
-  └─ sidecar         旁路准备
+## 依赖
 
-记忆                 四本账
-  ├─ world.md        世界模型
-  ├─ known.md        已知模型
-  ├─ goals           目标图（图不是树）
-  └─ triggers        触发器即数据
+- Node.js 24+（原生 TS 支持 `--experimental-strip-types`）
+- better-sqlite3 13.0.3（WAL 模式）
+- codex-cli 0.162.1（Codex app-server stdio 协议）
+- TypeScript 5.7.3（类型检查）
 
-呈现                 收件箱
-  └─ inbox.md        按轮读，一个字母反应
-```
+## 非协商约束（设计文档 §D2、D25、D30-D46）
 
-## 第 0 步实验结果
+- D2：时钟永不调模型
+- D25：chief 只读沙箱，不能写文件
+- D30-D46：产品核心判断（见 product-design.md）
 
-| 模型 | fresh 平均分 | persistent 平均分 | 通过率 |
-|-----|------------|-----------------|-------|
-| deepseek-v4.1-flash-mb | 7.6 | 8.5 | 100% |
-| glm-5.3-mb | 8.4 | 8.0 | 100% |
+## License
 
-证明 chief 能在真实 LLM 引擎上按章程输出合规决策。
-
-## 许可
-
-待定
+UNLICENSED（私有项目）
