@@ -7,23 +7,48 @@ export interface CodexClient {
 
 type NotificationHandler = (method: string, params: any) => void;
 
-export function createClient(socketPath: string, onNotification?: NotificationHandler): CodexClient {
-  let nextId = 1;
-  const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
+export function createClient(socketPath: string, onNotification?: NotificationHandler): Promise<CodexClient> {
+  return new Promise((resolveClient, rejectClient) => {
+    let nextId = 1;
+    const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
-  const socket = new Socket();
-  let buf = '';
-  let connected = false;
+    const socket = new Socket();
+    let buf = '';
+    let connected = false;
 
-  socket.connect(socketPath);
+    const client: CodexClient = {
+      request(method: string, params: any): Promise<any> {
+        if (!connected) {
+          return Promise.reject(new Error('Socket not connected'));
+        }
 
-  socket.on('connect', () => {
-    console.log('[codex-client] connected to app-server');
-    connected = true;
-  });
+        return new Promise((resolve, reject) => {
+          const id = nextId++;
+          pending.set(id, { resolve, reject });
+          const req = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+          socket.write(req, (err) => {
+            if (err) {
+              pending.delete(id);
+              reject(err);
+            }
+          });
+        });
+      },
 
-  socket.on('data', (chunk) => {
-    buf += chunk.toString();
+      close() {
+        socket.end();
+      },
+    };
+
+    socket.connect(socketPath);
+
+    socket.on('connect', () => {
+      connected = true;
+      resolveClient(client);
+    });
+
+    socket.on('data', (chunk) => {
+      buf += chunk.toString();
     let nl: number;
     while ((nl = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, nl);
@@ -61,6 +86,9 @@ export function createClient(socketPath: string, onNotification?: NotificationHa
 
   socket.on('error', (err) => {
     console.error('[codex-client] socket error:', err);
+    if (!connected) {
+      rejectClient(err);
+    }
     for (const p of pending.values()) {
       p.reject(err);
     }
@@ -68,34 +96,10 @@ export function createClient(socketPath: string, onNotification?: NotificationHa
   });
 
   socket.on('close', () => {
-    console.log('[codex-client] socket closed');
     for (const p of pending.values()) {
       p.reject(new Error('Socket closed'));
     }
     pending.clear();
   });
-
-  return {
-    request(method: string, params: any): Promise<any> {
-      if (!connected) {
-        return Promise.reject(new Error('Socket not connected'));
-      }
-
-      return new Promise((resolve, reject) => {
-        const id = nextId++;
-        pending.set(id, { resolve, reject });
-        const req = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
-        socket.write(req, (err) => {
-          if (err) {
-            pending.delete(id);
-            reject(err);
-          }
-        });
-      });
-    },
-
-    close() {
-      socket.end();
-    },
-  };
+  });
 }

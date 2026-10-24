@@ -1,53 +1,47 @@
-import { createClient } from '../codex/client.ts';
+import { execCodex } from '../codex/exec.ts';
 import { Store } from '../store/repo.ts';
 import { readFileSync } from 'node:fs';
 import { executeDecisions } from './executor.ts';
 import type { Digest, DecisionSet } from '../shared/types.ts';
 
-export async function wakeChief(store: Store, digest: Digest, socketPath: string, memoryDir: string): Promise<void> {
+export async function wakeChief(store: Store, digest: Digest, codexHome: string, memoryDir: string): Promise<void> {
   const startMs = Date.now();
 
   // Load charter
-  const charter = readFileSync(`${process.env.HOME}/.antevoro/memory/charter.md`, 'utf8');
+  const charter = readFileSync(`${memoryDir}/charter.md`, 'utf8');
 
-  // Create codex client
-  const client = createClient(socketPath);
+  // Compose prompt with schema
+  const schemaPath = `${process.env.HOME}/.antevoro/memory/decision-set.schema.json`;
+  const schema = readFileSync(schemaPath, 'utf8');
+  const fullCharter = `${charter}\n\n## 附录 A：DecisionSet JSON Schema\n\n最终回复必须是严格符合下面 schema 的一个 JSON 对象。\n\n\`\`\`json\n${schema}\n\`\`\`\n`;
+
+  const prompt = renderDigestText(digest);
 
   try {
-    // Start thread
-    const thread = await client.request('thread/start', {
-      ephemeral: true,
+    // Execute codex
+    const result = await execCodex(prompt, {
       model: 'deepseek-v4.1-flash-mb',
       modelProvider: 'modelbest',
-      cwd: `${process.env.HOME}/.antevoro/memory`,
+      cwd: memoryDir,
       sandbox: 'read-only',
       approvalPolicy: 'never',
-      developerInstructions: charter,
+      developerInstructions: fullCharter,
+      codexHome,
     });
 
-    console.log(`[chief] thread started: ${thread.threadId}`);
+    console.log(`[chief] codex completed, errors: ${result.errors.length}`);
 
-    // Start turn with digest
-    const turn = await client.request('turn/start', {
-      threadId: thread.threadId,
-      input: [{ type: 'text', text: renderDigestText(digest) }],
-      outputSchema: {
-        type: 'object',
-        properties: {
-          decisions: { type: 'array', items: { type: 'object' } },
-          selfNote: { type: 'string' },
-        },
-        required: ['decisions', 'selfNote'],
-      },
-    });
-
-    console.log(`[chief] turn completed: ${turn.turnId}`);
-
-    // Parse decisions
-    const decisionSet = turn.output as DecisionSet;
+    // Parse decision set
+    let decisionSet: DecisionSet;
+    try {
+      const cleaned = result.output.trim().replace(/^```(?:json)?/, '').replace(/```$/, '');
+      decisionSet = JSON.parse(cleaned);
+    } catch (e) {
+      throw new Error(`Failed to parse decision set: ${e}\nOutput: ${result.output.slice(0, 500)}`);
+    }
 
     // Execute decisions
-    const result = await executeDecisions(store, decisionSet, memoryDir);
+    const execResult = await executeDecisions(store, decisionSet, memoryDir);
 
     // Record wake
     const durationMs = Date.now() - startMs;
@@ -59,14 +53,27 @@ export async function wakeChief(store: Store, digest: Digest, socketPath: string
       digestHash: hashDigest(digest),
       decisions: decisionSet.decisions,
       selfNote: decisionSet.selfNote,
-      tokens: turn.usage?.totalTokens ?? null,
+      tokens: result.usage?.totalTokens ?? null,
       durationMs,
-      outcome: `executed ${result.executed.length}, rejected ${result.rejected.length}`,
+      outcome: `executed ${execResult.executed.length}, rejected ${execResult.rejected.length}`,
     });
 
-    console.log(`[chief] wake ${digest.wakeId} completed: ${result.executed.length} executed, ${result.rejected.length} rejected`);
-  } finally {
-    client.close();
+    console.log(`[chief] wake ${digest.wakeId} completed: ${execResult.executed.length} executed, ${execResult.rejected.length} rejected`);
+  } catch (err) {
+    const durationMs = Date.now() - startMs;
+    store.insertWake({
+      id: digest.wakeId,
+      ts: digest.now,
+      reason: digest.reason,
+      urgent: digest.urgent,
+      digestHash: hashDigest(digest),
+      decisions: [],
+      selfNote: '',
+      tokens: null,
+      durationMs,
+      outcome: `failed: ${err instanceof Error ? err.message : String(err)}`,
+    });
+    throw err;
   }
 }
 

@@ -4,7 +4,7 @@ import { Guard } from './guard.ts';
 import { matchTriggers, coalesce } from './triggers.ts';
 import { renderDigest } from './digest.ts';
 import { wakeChief } from './chief.ts';
-import { CodexManager } from './codex-manager.ts';
+import { ClockSource } from './sources/clock.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -13,27 +13,26 @@ export class Daemon {
   private store: Store;
   private bus: SignalBus;
   private guard: Guard;
-  private codexManager: CodexManager;
+  private clockSource: ClockSource;
   private tickTimer: NodeJS.Timeout | null = null;
   private lastWakeTs: Date | null = null;
+  private codexHome: string;
+  private memoryDir: string;
 
   constructor(dbPath: string) {
     this.store = new Store(dbPath);
     this.bus = new SignalBus();
     this.guard = new Guard();
-    this.codexManager = new CodexManager(join(homedir(), '.antevoro', 'codex'));
+    this.clockSource = new ClockSource(this.bus);
+    this.codexHome = join(homedir(), '.antevoro', 'codex');
+    this.memoryDir = join(homedir(), '.antevoro', 'memory');
   }
 
   async start(): Promise<void> {
     console.log('[daemon] starting');
 
-    // 启动 codex app-server
-    try {
-      await this.codexManager.start();
-    } catch (e) {
-      console.error('[daemon] failed to start codex app-server:', e);
-      throw e;
-    }
+    // 启动 clock 信号源
+    this.clockSource.start();
 
     this.scheduleNextTick(1000);
   }
@@ -44,12 +43,8 @@ export class Daemon {
       clearTimeout(this.tickTimer);
       this.tickTimer = null;
     }
-    this.codexManager.stop();
+    this.clockSource.stop();
     this.store.close();
-  }
-
-  getCodexSocketPath(): string {
-    return this.codexManager.getSocketPath();
   }
 
   private scheduleNextTick(delayMs: number): void {
@@ -148,8 +143,7 @@ export class Daemon {
     );
 
     console.log(`[daemon] waking chief: ${wakeId}`);
-    const memoryDir = join(homedir(), '.antevoro', 'memory');
-    await wakeChief(this.store, digest, this.getCodexSocketPath(), memoryDir);
+    await wakeChief(this.store, digest, this.codexHome, this.memoryDir);
 
     this.lastWakeTs = now;
 
