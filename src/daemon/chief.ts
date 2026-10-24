@@ -1,9 +1,10 @@
 import { createClient } from '../codex/client.ts';
 import { Store } from '../store/repo.ts';
 import { readFileSync } from 'node:fs';
+import { executeDecisions } from './executor.ts';
 import type { Digest, DecisionSet } from '../shared/types.ts';
 
-export async function wakeChief(store: Store, digest: Digest, socketPath: string): Promise<void> {
+export async function wakeChief(store: Store, digest: Digest, socketPath: string, memoryDir: string): Promise<void> {
   const startMs = Date.now();
 
   // Load charter
@@ -46,7 +47,7 @@ export async function wakeChief(store: Store, digest: Digest, socketPath: string
     const decisionSet = turn.output as DecisionSet;
 
     // Execute decisions
-    const executed = await executeDecisions(store, decisionSet);
+    const result = await executeDecisions(store, decisionSet, memoryDir);
 
     // Record wake
     const durationMs = Date.now() - startMs;
@@ -60,10 +61,10 @@ export async function wakeChief(store: Store, digest: Digest, socketPath: string
       selfNote: decisionSet.selfNote,
       tokens: turn.usage?.totalTokens ?? null,
       durationMs,
-      outcome: `executed ${executed.length} decisions`,
+      outcome: `executed ${result.executed.length}, rejected ${result.rejected.length}`,
     });
 
-    console.log(`[chief] wake ${digest.wakeId} completed in ${durationMs}ms`);
+    console.log(`[chief] wake ${digest.wakeId} completed: ${result.executed.length} executed, ${result.rejected.length} rejected`);
   } finally {
     client.close();
   }
@@ -88,45 +89,6 @@ function renderDigestText(digest: Digest): string {
   lines.push('');
   lines.push('请输出决定集。');
   return lines.join('\n');
-}
-
-async function executeDecisions(store: Store, decisionSet: DecisionSet): Promise<string[]> {
-  const executed: string[] = [];
-
-  for (const dec of decisionSet.decisions) {
-    try {
-      switch (dec.kind) {
-        case 'sleep':
-          console.log(`[decision] sleep: ${dec.why}`);
-          executed.push(dec.kind);
-          break;
-
-        case 'noop':
-          console.log(`[decision] noop: ${dec.why}`);
-          executed.push(dec.kind);
-          break;
-
-        case 'trigger.create':
-          console.log(`[decision] trigger.create: ${dec.trigger.why}`);
-          // TODO: validate and insert trigger
-          executed.push(dec.kind);
-          break;
-
-        case 'goal.propose':
-          console.log(`[decision] goal.propose: ${dec.statement}`);
-          // TODO: create goal
-          executed.push(dec.kind);
-          break;
-
-        default:
-          console.log(`[decision] not yet implemented: ${dec.kind}`);
-      }
-    } catch (e) {
-      console.error(`[decision] failed to execute ${dec.kind}:`, e);
-    }
-  }
-
-  return executed;
 }
 
 function hashDigest(digest: Digest): string {

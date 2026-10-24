@@ -65,25 +65,32 @@ $ pnpm typecheck
 # 无输出 = 通过
 ```
 
-## ⚠️ 待修复：Codex 启动方式
+## ✅ 已修复：完整 Socket RPC 客户端（commit 0a456ed）
 
-**当前实现**：
-```typescript
-spawn('codex', ['app-server', 'daemon', 'start'], {
-  env: { CODEX_HOME: codexHome }
-})
+**实现**：
+- `src/daemon/codex-manager.ts`：管理 daemon 生命周期
+  - 启动 `codex app-server daemon start`
+  - 解析 JSON 输出获取 socketPath
+  - 等待 socket 可连接（200ms 重试，最多 10 秒）
+  
+- `src/codex/client.ts`：Socket 替代 spawn
+  - 基于 `node:net.Socket` 实现 JSON-RPC 2.0
+  - 支持 notification（server-initiated events）
+  - 连接状态和错误处理
+
+**验证通过**：
+```
+[codex] starting app-server daemon
+[codex] daemon started, socket: /Users/a1/.antevoro/codex/app-server-control/app-server-control.sock
+[codex] waiting for socket to accept connections...
+[codex] socket ready after 200ms
 ```
 
-**问题**：
-- `codex app-server daemon` 启动后台服务，需要 socket 通信
-- 但代码里按 stdio 方式读取 JSON-RPC 响应
-- 与实验中的 `codex exec` 方式不一致
-
-**解决方案（见 NEXT.md）**：
-1. 改用 `codex exec -` 方式（stdin/stdout，与实验一致）
-2. 或实现完整的 socket 客户端（符合架构文档）
-
-推荐先用方案 1，简单可靠。
+**理由**：
+- 7×24 常驻架构，持久连接优于一次性 exec
+- chief + 多个 hand + adversary 共享 app-server
+- 事件订阅机制（turn 完成、审批请求）
+- Hand/Adversary 将复用同一套 RPC 客户端
 
 ## 📚 核心理解验证
 

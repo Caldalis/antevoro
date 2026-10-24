@@ -148,7 +148,8 @@ export class Daemon {
     );
 
     console.log(`[daemon] waking chief: ${wakeId}`);
-    await wakeChief(this.store, digest, this.getCodexSocketPath());
+    const memoryDir = join(homedir(), '.antevoro', 'memory');
+    await wakeChief(this.store, digest, this.getCodexSocketPath(), memoryDir);
 
     this.lastWakeTs = now;
 
