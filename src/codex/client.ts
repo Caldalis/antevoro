@@ -1,58 +1,91 @@
-import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
+import { Socket } from 'node:net';
 
 export interface CodexClient {
   request(method: string, params: any): Promise<any>;
   close(): void;
 }
 
-export function createClient(codexHome: string): CodexClient {
+type NotificationHandler = (method: string, params: any) => void;
+
+export function createClient(socketPath: string, onNotification?: NotificationHandler): CodexClient {
   let nextId = 1;
   const pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
 
-  const proc = spawn('codex', ['app-server', 'daemon', 'start'], {
-    stdio: ['pipe', 'pipe', 'inherit'],
-    env: { ...process.env, CODEX_HOME: codexHome },
+  const socket = new Socket();
+  let buf = '';
+  let connected = false;
+
+  socket.connect(socketPath);
+
+  socket.on('connect', () => {
+    console.log('[codex-client] connected to app-server');
+    connected = true;
   });
 
-  const rl = createInterface({ input: proc.stdout });
+  socket.on('data', (chunk) => {
+    buf += chunk.toString();
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (!line.trim()) continue;
 
-  rl.on('line', (line) => {
-    try {
-      const msg = JSON.parse(line);
-      if ('id' in msg && typeof msg.id === 'number') {
-        const p = pending.get(msg.id);
-        if (p) {
-          pending.delete(msg.id);
-          if ('error' in msg) {
-            p.reject(new Error(msg.error.message ?? 'RPC error'));
-          } else {
-            p.resolve(msg.result);
+      try {
+        const msg = JSON.parse(line);
+
+        // Response to a request
+        if ('id' in msg && typeof msg.id === 'number') {
+          const p = pending.get(msg.id);
+          if (p) {
+            pending.delete(msg.id);
+            if ('error' in msg) {
+              p.reject(new Error(msg.error.message ?? 'RPC error'));
+            } else {
+              p.resolve(msg.result);
+            }
           }
         }
-      } else if (msg.method) {
-        // Notification - handle separately if needed
+        // Notification (server-initiated event)
+        else if (msg.method) {
+          if (onNotification) {
+            onNotification(msg.method, msg.params ?? {});
+          } else {
+            console.log('[codex-client] notification:', msg.method);
+          }
+        }
+      } catch (e) {
+        console.error('[codex-client] failed to parse line:', line, e);
       }
-    } catch (e) {
-      console.error('Failed to parse Codex response:', line, e);
     }
   });
 
-  proc.on('exit', (code) => {
-    console.error(`Codex app-server exited with code ${code}`);
+  socket.on('error', (err) => {
+    console.error('[codex-client] socket error:', err);
     for (const p of pending.values()) {
-      p.reject(new Error('Codex process exited'));
+      p.reject(err);
+    }
+    pending.clear();
+  });
+
+  socket.on('close', () => {
+    console.log('[codex-client] socket closed');
+    for (const p of pending.values()) {
+      p.reject(new Error('Socket closed'));
     }
     pending.clear();
   });
 
   return {
     request(method: string, params: any): Promise<any> {
+      if (!connected) {
+        return Promise.reject(new Error('Socket not connected'));
+      }
+
       return new Promise((resolve, reject) => {
         const id = nextId++;
         pending.set(id, { resolve, reject });
         const req = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
-        proc.stdin.write(req, (err) => {
+        socket.write(req, (err) => {
           if (err) {
             pending.delete(id);
             reject(err);
@@ -60,8 +93,9 @@ export function createClient(codexHome: string): CodexClient {
         });
       });
     },
+
     close() {
-      proc.kill();
+      socket.end();
     },
   };
 }

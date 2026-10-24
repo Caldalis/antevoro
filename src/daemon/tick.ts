@@ -4,12 +4,16 @@ import { Guard } from './guard.ts';
 import { matchTriggers, coalesce } from './triggers.ts';
 import { renderDigest } from './digest.ts';
 import { wakeChief } from './chief.ts';
+import { CodexManager } from './codex-manager.ts';
 import type { Snapshot } from '../shared/types.ts';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 export class Daemon {
   private store: Store;
   private bus: SignalBus;
   private guard: Guard;
+  private codexManager: CodexManager;
   private tickTimer: NodeJS.Timeout | null = null;
   private lastWakeTs: Date | null = null;
 
@@ -17,10 +21,20 @@ export class Daemon {
     this.store = new Store(dbPath);
     this.bus = new SignalBus();
     this.guard = new Guard();
+    this.codexManager = new CodexManager(join(homedir(), '.antevoro', 'codex'));
   }
 
-  start(): void {
+  async start(): Promise<void> {
     console.log('[daemon] starting');
+
+    // 启动 codex app-server
+    try {
+      await this.codexManager.start();
+    } catch (e) {
+      console.error('[daemon] failed to start codex app-server:', e);
+      throw e;
+    }
+
     this.scheduleNextTick(1000);
   }
 
@@ -30,7 +44,12 @@ export class Daemon {
       clearTimeout(this.tickTimer);
       this.tickTimer = null;
     }
+    this.codexManager.stop();
     this.store.close();
+  }
+
+  getCodexSocketPath(): string {
+    return this.codexManager.getSocketPath();
   }
 
   private scheduleNextTick(delayMs: number): void {
@@ -129,7 +148,7 @@ export class Daemon {
     );
 
     console.log(`[daemon] waking chief: ${wakeId}`);
-    await wakeChief(this.store, digest);
+    await wakeChief(this.store, digest, this.getCodexSocketPath());
 
     this.lastWakeTs = now;
 

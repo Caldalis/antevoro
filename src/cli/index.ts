@@ -15,7 +15,7 @@ switch (command) {
     if (subcommand === 'start') {
       ensureInitialized();
       console.log('antevoro daemon starting...');
-      startDaemon(DB_PATH);
+      await startDaemon(DB_PATH);
     } else {
       console.log('用法：antevoro daemon start');
       process.exit(1);

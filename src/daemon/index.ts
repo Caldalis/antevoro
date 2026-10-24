@@ -1,8 +1,8 @@
 import { Daemon } from './tick.ts';
 
-export function startDaemon(dbPath: string): Daemon {
+export async function startDaemon(dbPath: string): Promise<Daemon> {
   const daemon = new Daemon(dbPath);
-  daemon.start();
+  await daemon.start();
 
   process.on('SIGINT', () => {
     console.log('[daemon] received SIGINT');

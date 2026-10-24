@@ -3,15 +3,14 @@ import { Store } from '../store/repo.ts';
 import { readFileSync } from 'node:fs';
 import type { Digest, DecisionSet } from '../shared/types.ts';
 
-export async function wakeChief(store: Store, digest: Digest): Promise<void> {
+export async function wakeChief(store: Store, digest: Digest, socketPath: string): Promise<void> {
   const startMs = Date.now();
 
   // Load charter
   const charter = readFileSync(`${process.env.HOME}/.antevoro/memory/charter.md`, 'utf8');
 
   // Create codex client
-  const codexHome = `${process.env.HOME}/.antevoro/codex`;
-  const client = createClient(codexHome);
+  const client = createClient(socketPath);
 
   try {
     // Start thread
