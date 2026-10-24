@@ -74,7 +74,7 @@ export async function execCodex(prompt: string, opts: ExecOptions): Promise<Exec
           if (ev.type === 'error' && ev.message) {
             errors.push(ev.message);
           }
-          if (ev.item?.type === 'error' && ev.item.message) {
+          if (ev.item?.type === 'error' && ev.item.message && !/Model metadata/.test(ev.item.message)) {
             errors.push(ev.item.message);
           }
         } catch (e) {
