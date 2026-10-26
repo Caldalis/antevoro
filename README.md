@@ -19,6 +19,11 @@ node --experimental-strip-types src/cli/index.ts daemon start
 
 # 告诉 daemon 一句话（显著度 3，下一拍唤醒 chief）
 ./bin/antevoro tell "看看依赖有没有过期"
+
+# 看收件箱，打一串字母
+./bin/antevoro inbox
+./bin/antevoro inbox show 1
+./bin/antevoro react "1Y 2A 准备得对但太早"
 ```
 
 首次启动会自动初始化 `~/.antevoro/` 目录结构：
@@ -53,17 +58,19 @@ node --experimental-strip-types src/cli/index.ts daemon start
 1. 零显著度 clock tick：chief 选择 sleep，不派手
 2. `tell` 一句真实指令：chief 派手进 worktree，手自己核对依赖、跑类型检查和测试，没有可升级项就不改动，结果作为 finding 进收件箱，worktree 自动清理
 
-**已知缺口：**
+**2026-10-26 补齐的缺口：**
 
-- 手的沙箱默认没有网络，`pnpm outdated` 访问不了 registry
-- 新建的 worktree 没有 `node_modules`，手只能借用主工作区的依赖
-- 收件箱还没有 `react`：用户点 Y 时合并 worktree 分支、点 N 时删除，这一步还没接上
+- **手的联网**：chief 在意图里写 `network`，daemon 只放开包管理和代码托管的白名单（npm、PyPI、GitHub），白名单之外一律断（研究笔记 D48）
+- **手的隔离**：worktree 可写；`.git` 只放开对象库、自己的 worktree 元数据和 `work/` 分支；凭据目录禁读，带 key 和 token 的环境变量剔除
+- **worktree 依赖**：daemon 在手开工前按 `pnpm-lock.yaml` 装好 `node_modules`
+- **收件箱与落地**：`inbox`、`inbox show`、`react`。Y 把工作分支快进合并回出发分支，N 删 worktree 和分支（D49）
+- 旧的 DecisionSet 执行器（`chief.ts`、`executor.ts`）和 socket 客户端已删除。schema 只留给第 0 步实验
 
 **下一步：**
 
-A. **`react` 与落地**：Y 合并分支，N 删除分支并记一笔战绩
-B. **手的环境**：按意图放开网络，worktree 里自动装依赖
-C. **补充信号源**：fs watcher、git hooks，让 daemon 不只靠 clock tick 和 `tell` 醒
+A. **补充信号源**：fs watcher、git hooks，让 daemon 不只靠 clock tick 和 `tell` 醒
+B. **撤销**：Y 落地时已记下合并前的 sha，还没有命令把它用起来
+C. **手的并发**：现在一次唤醒只跑一只手，要并发时回到 app-server
 
 ## 开发
 

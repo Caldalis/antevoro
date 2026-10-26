@@ -1,6 +1,12 @@
-import { mkdirSync, existsSync, writeFileSync, copyFileSync } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+// 不依赖启动时的 cwd：章程永远从代码仓库里取
+const SOURCE_CHARTER = fileURLToPath(new URL('../../charter/charter-v2.md', import.meta.url));
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 const ANTEVORO_HOME = join(homedir(), '.antevoro');
 
@@ -128,19 +134,36 @@ git、gh、node、pnpm、codex。
     writeFileSync(knownPath, known);
   }
 
-  const charterPath = join(memoryDir, 'charter.md');
-  if (!existsSync(charterPath)) {
-    console.log('[init] 创建 memory/charter.md');
-    // 从项目中复制 charter
-    const projectRoot = process.cwd();
-    const sourceCharter = join(projectRoot, 'charter', 'charter-v2.md');
-    if (existsSync(sourceCharter)) {
-      copyFileSync(sourceCharter, charterPath);
-    } else {
-      console.warn('[init] 警告：找不到 charter/charter.md，创建占位符');
-      writeFileSync(charterPath, '# Chief 章程\n\n（待填充）\n');
-    }
-  }
+  syncCharter(memoryDir);
 
   console.log('[init] ✓ 初始化完成');
+}
+
+// memory/charter.md 跟着仓库里的章程走。没被手改过才覆盖：.charter-installed 记着上次装进去的版本
+function syncCharter(memoryDir: string): void {
+  const target = join(memoryDir, 'charter.md');
+  const stamp = join(memoryDir, '.charter-installed');
+  if (!existsSync(SOURCE_CHARTER)) {
+    console.warn(`[init] 警告：找不到 ${SOURCE_CHARTER}`);
+    if (!existsSync(target)) writeFileSync(target, '# Chief 章程\n\n（待填充）\n');
+    return;
+  }
+  const source = readFileSync(SOURCE_CHARTER, 'utf8');
+  if (!existsSync(target)) {
+    console.log('[init] 创建 memory/charter.md');
+  } else {
+    const current = readFileSync(target, 'utf8');
+    if (current === source) {
+      writeFileSync(stamp, sha(source));
+      return;
+    }
+    const installed = existsSync(stamp) ? readFileSync(stamp, 'utf8').trim() : null;
+    if (installed !== sha(current)) {
+      console.warn('[init] memory/charter.md 被手动改过，没有覆盖。仓库里的章程更新了，需要的话自己合并');
+      return;
+    }
+    console.log('[init] 更新 memory/charter.md 到仓库里的新版本');
+  }
+  writeFileSync(target, source);
+  writeFileSync(stamp, sha(source));
 }

@@ -12,7 +12,12 @@ const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
 export class Store {
   private db: Database.Database;
 
-  constructor(dbPath: string) {
+  // readonly：给 CLI 读收件箱用。单写者原则下只有 daemon 以读写方式打开库。
+  constructor(dbPath: string, opts: { readonly?: boolean } = {}) {
+    if (opts.readonly) {
+      this.db = new Database(dbPath, { readonly: true, fileMustExist: true });
+      return;
+    }
     this.db = new Database(dbPath);
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
@@ -156,9 +161,14 @@ export class Store {
       item.id, item.type, item.goalId ?? null, item.reportId ?? null, item.status,
       item.title, item.detail ?? null, item.source ?? null, JSON.stringify(item.badges),
       item.rLevel ?? null, item.capability ?? null, item.options ? JSON.stringify(item.options) : null,
-      item.whyNow ?? null, item.nudge ?? null, null, null,
+      item.whyNow ?? null, item.nudge ?? null, item.landing ?? null, item.undo ?? null,
       item.reaction ?? null, item.reactedAt ?? null, null, item.createdAt, item.publishedAt ?? null
     );
+  }
+
+  getItem(id: string): InboxItem | null {
+    const row = this.db.prepare('SELECT * FROM items WHERE id = ?').get(id) as any;
+    return row ? this.rowToItem(row) : null;
   }
 
   listItems(filter?: { status?: string[] }): InboxItem[] {
@@ -299,6 +309,8 @@ export class Store {
       options: r.options ? JSON.parse(r.options) : null,
       whyNow: r.why_now,
       nudge: r.nudge,
+      landing: r.landing,
+      undo: r.undo,
       createdAt: r.created_at,
       publishedAt: r.published_at,
       reaction: r.reaction,

@@ -28,6 +28,9 @@ export interface WorkIntent {
   estimatedTokens: number;         // 预估消耗
   needsIsolation: boolean;         // 是否需要 worktree
   safetyLevel: 'read-only' | 'reversible' | 'needs-confirmation';
+  // 任务是否需要联网（装依赖、查 registry、拉代码）。默认 false。
+  // daemon 按一份固定的包管理/代码托管白名单放开，chief 可另给 domains 收窄或补充。
+  network?: { enabled: boolean; domains?: string[] };
 }
 
 export interface UserQuestion {

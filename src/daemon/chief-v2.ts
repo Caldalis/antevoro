@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { WorktreeManager } from './worktree.ts';
 import { assessRisk } from './risk-assessor.ts';
-import type { Goal, ItemType, Nudge } from '../shared/types.ts';
+import type { Goal, InboxItem, ItemType, Nudge } from '../shared/types.ts';
 import type { Digest, ChiefThinking, WorkIntent } from '../shared/types-v2.ts';
 
 const HAND_CHARTER = fileURLToPath(new URL('../../charter/hand-charter-v2.md', import.meta.url));
@@ -24,7 +24,8 @@ export async function wakeChief(
   const notes = store.listWakes(5)
     .map((w: { self_note: string | null }) => w.self_note)
     .filter((n): n is string => !!n);
-  const prompt = renderDigestText(digest, goals, notes, worktreeManager.getWorkspaceRoot());
+  const reacted = store.listItems({ status: ['reacted'] }).slice(0, 8);
+  const prompt = renderDigestText(digest, goals, notes, worktreeManager.getWorkspaceRoot(), reacted);
   let tokens: number | null = null;
 
   try {
@@ -76,9 +77,10 @@ async function handleWork(store: Store, intent: WorkIntent, wm: WorktreeManager,
     return `read-only ${r.status}`;
   }
 
-  const ctx = await wm.create(intent.goalId ?? 'adhoc', 'main');
+  const ctx = await wm.create(intent.goalId ?? 'adhoc');
   try {
-    const r = await wm.runWork(ctx, intent, charter, codexHome);
+    const depsNote = await wm.prepareDeps(ctx, codexHome);
+    const r = await wm.runWork(ctx, intent, charter, codexHome, depsNote);
     const changes = wm.analyzeChanges(ctx);
     const risk = assessRisk(changes, r);
     const touched = changes.commits.length + changes.modified.length + changes.created.length + changes.deleted.length;
@@ -96,10 +98,18 @@ async function handleWork(store: Store, intent: WorkIntent, wm: WorktreeManager,
       });
       return 'no changes';
     }
+    // 用户看到的 diff 必须就是落地的东西：手没提交的部分由 daemon 补一个提交
+    const leftover = wm.commitLeftovers(ctx);
+    const leftoverNote = leftover === 'committed'
+      ? '\n（手没提交的改动已由 daemon 补成一个提交）'
+      : leftover === 'refused'
+        ? '\n（worktree 里有依赖目录之类不该提交的东西，daemon 没有补提交；Y 会被拒绝，用 E 接手或 N 丢弃）'
+        : '';
     insertItem(store, {
       type: 'decide', goalId: intent.goalId, title: `已准备：${intent.what.slice(0, 60)}`,
-      detail: `${r.summary}\n\n${formatChanges(changes)}\n\nworktree: ${ctx.path}\nbranch: ${ctx.workBranch}\n风险：${risk.explanation}`,
-      options: ['Y', 'N'], nudge: 2, whyNow: intent.why,
+      detail: `${r.summary}\n\n${formatChanges(changes)}${leftoverNote}\n\nworktree: ${ctx.path}\nbranch: ${ctx.workBranch} → ${ctx.baseBranch}\n风险：${risk.explanation}`,
+      options: null, nudge: 2, whyNow: intent.why,
+      landing: JSON.stringify({ kind: 'git.merge', repo: wm.getWorkspaceRoot(), worktree: ctx.path, branch: ctx.workBranch, into: ctx.baseBranch }),
     });
     return `prepared on ${ctx.workBranch}`;
   } catch (e) {
@@ -116,7 +126,7 @@ function parseThinking(raw: string): ChiefThinking {
   return t;
 }
 
-function renderDigestText(digest: Digest, goals: Goal[], notes: string[], workspaceRoot: string): string {
+function renderDigestText(digest: Digest, goals: Goal[], notes: string[], workspaceRoot: string, reacted: InboxItem[]): string {
   const L: string[] = [];
   L.push(`# 唤醒 ${digest.wakeId}`);
   L.push(`现在：${digest.now}。距上次唤醒 ${Math.round(digest.sinceLastWakeMs / 60000)} 分钟。${digest.bootstrap ? '这是安装后第一次唤醒。' : ''}`);
@@ -133,6 +143,10 @@ function renderDigestText(digest: Digest, goals: Goal[], notes: string[], worksp
   L.push('## 用户与收件箱');
   L.push(`注意力 ${digest.user.attention}，空闲 ${digest.user.idleMinutes} 分钟。收件箱待处理 ${digest.inbox.pending} 条，已发布未读 ${digest.inbox.publishedUnread} 条。`);
   L.push('');
+  L.push('## 用户最近的反应');
+  if (!reacted.length) L.push('（无）');
+  for (const i of reacted) L.push(`- ${i.reactedAt?.slice(0, 16) ?? ''} ${i.reaction}「${i.title.slice(0, 60)}」`);
+  L.push('');
   L.push('## 你最近留给自己的话');
   if (!notes.length) L.push('（无）');
   for (const n of notes) L.push(`- ${n}`);
@@ -143,15 +157,18 @@ function renderDigestText(digest: Digest, goals: Goal[], notes: string[], worksp
 
 interface ItemDraft {
   type: ItemType; goalId: string | null; title: string; detail: string | null;
-  options: string[] | null; nudge: Nudge; whyNow: string;
+  options: string[] | null; nudge: Nudge; whyNow: string; landing?: string;
 }
 
 function insertItem(store: Store, d: ItemDraft): void {
+  // goalId 来自模型：不在库里就置空，免得外键失败把整次唤醒弄丢
+  const goalId = d.goalId && store.getGoal(d.goalId) ? d.goalId : null;
   store.insertItem({
     id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    type: d.type, goalId: d.goalId, reportId: null, status: 'pending',
+    type: d.type, goalId, reportId: null, status: 'pending',
     title: d.title, detail: d.detail, source: 'hand', badges: [],
     rLevel: null, capability: null, options: d.options, whyNow: d.whyNow, nudge: d.nudge,
+    landing: d.landing ?? null, undo: null,
     createdAt: new Date().toISOString(), publishedAt: null, reaction: null, reactedAt: null,
   });
 }
@@ -170,8 +187,9 @@ function recordWake(
 function formatChanges(c: { modified: string[]; created: string[]; deleted: string[]; commits: Array<{ hash: string; message: string }> }): string {
   const L: string[] = [];
   if (c.commits.length) L.push(`提交：\n${c.commits.map(x => `  ${x.hash.slice(0, 7)} ${x.message}`).join('\n')}`);
-  if (c.modified.length) L.push(`未提交修改：${c.modified.join('、')}`);
-  if (c.created.length) L.push(`未提交新增：${c.created.join('、')}`);
-  if (c.deleted.length) L.push(`未提交删除：${c.deleted.join('、')}`);
+  // analyzeChanges 是相对出发分支的全部改动（已提交加未提交）
+  if (c.modified.length) L.push(`改动的文件：${c.modified.join('、')}`);
+  if (c.created.length) L.push(`新增的文件：${c.created.join('、')}`);
+  if (c.deleted.length) L.push(`删除的文件：${c.deleted.join('、')}`);
   return L.join('\n');
 }

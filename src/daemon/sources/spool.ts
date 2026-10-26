@@ -12,24 +12,52 @@ const SOURCES: ReadonlyArray<Signal['source']> = [
 
 export type SpoolSignal = Pick<Signal, 'source' | 'type' | 'summary' | 'salience'> & { key?: string };
 
+// 用户对收件箱条目的反应。CLI 只负责把序号换成条目 id；校验和执行全在 daemon。
+export interface ReactRequest {
+  kind: 'react';
+  id: string;
+  picks: Array<{ itemId: string; reaction: string; text?: string }>;
+  note: string;
+}
+
+// 先写临时文件再改名，读的一方不会读到半截
+export function writeAtomic(path: string, body: string): void {
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, body);
+  renameSync(tmp, path);
+}
+
+function spoolName(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 export function writeSpool(dir: string, s: SpoolSignal): string {
   mkdirSync(dir, { recursive: true });
-  const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const tmp = join(dir, `${name}.tmp`);
-  writeFileSync(tmp, JSON.stringify(s));
-  // 先写临时文件再改名，daemon 不会读到半截
-  renameSync(tmp, join(dir, `${name}.json`));
+  const name = spoolName();
+  writeAtomic(join(dir, `${name}.json`), JSON.stringify(s));
   return name;
 }
+
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id' | 'kind'>): string {
+  mkdirSync(dir, { recursive: true });
+  const id = spoolName();
+  writeAtomic(join(dir, `${id}.json`), JSON.stringify({ kind: 'react', id, ...req }));
+  return id;
+}
+
+// daemon 对请求的回执放这里，CLI 读完即删
+export const repliesDir = (spoolDir: string): string => join(spoolDir, 'replies');
 
 export class SpoolSource {
   private dir: string;
   private bus: SignalBus;
+  private onRequest: ((r: ReactRequest) => void) | null;
 
-  constructor(dir: string, bus: SignalBus) {
+  constructor(dir: string, bus: SignalBus, onRequest: ((r: ReactRequest) => void) | null = null) {
     this.dir = dir;
     this.bus = bus;
-    mkdirSync(dir, { recursive: true });
+    this.onRequest = onRequest;
+    mkdirSync(repliesDir(dir), { recursive: true });
   }
 
   poll(): number {
@@ -37,7 +65,15 @@ export class SpoolSource {
     for (const f of readdirSync(this.dir).filter(f => f.endsWith('.json')).sort()) {
       const path = join(this.dir, f);
       try {
-        const sig = toSignal(JSON.parse(readFileSync(path, 'utf8')), f);
+        const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+        if (raw && raw.kind === 'react') {
+          const req = toReactRequest(raw);
+          if (req && this.onRequest) this.onRequest(req);
+          else console.warn(`[spool] 丢弃无法处理的请求 ${f}`);
+          n++;
+          continue;
+        }
+        const sig = toSignal(raw, f);
         if (sig) {
           this.bus.emit(sig);
           n++;
@@ -52,6 +88,21 @@ export class SpoolSource {
     }
     return n;
   }
+}
+
+function toReactRequest(r: Record<string, unknown>): ReactRequest | null {
+  if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || !Array.isArray(r.picks)) return null;
+  const picks: ReactRequest['picks'] = [];
+  for (const p of r.picks as unknown[]) {
+    const x = p as Record<string, unknown>;
+    if (!x || typeof x.itemId !== 'string' || typeof x.reaction !== 'string') return null;
+    picks.push({
+      itemId: x.itemId,
+      reaction: x.reaction.slice(0, 8),
+      ...(typeof x.text === 'string' ? { text: x.text.slice(0, 2000) } : {}),
+    });
+  }
+  return { kind: 'react', id: r.id, picks, note: typeof r.note === 'string' ? r.note.slice(0, 2000) : '' };
 }
 
 function toSignal(raw: unknown, file: string): Signal | null {

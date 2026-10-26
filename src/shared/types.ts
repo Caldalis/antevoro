@@ -99,6 +99,8 @@ export interface InboxItem {
   options: string[] | null;         // question 类
   whyNow: string | null;            // 发布时 chief 给的
   nudge: Nudge | null;
+  landing?: string | null;          // 'decide' 条目的落地说明（JSON，见 src/daemon/landing.ts），react Y 时 daemon 据此合并
+  undo?: string | null;             // 落地之后记下的撤销说明（JSON）
   createdAt: string;
   publishedAt: string | null;
   reaction: string | null;          // 'Y' | 'N' | 'E' | 'L' | 'A' | 'B' | 'C' | 'D' | '=2' | '=0:…'

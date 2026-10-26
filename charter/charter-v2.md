@@ -46,7 +46,8 @@
     "why": "package.json 一周没动，该检查了",
     "estimatedTokens": 500000,
     "needsIsolation": true,
-    "safetyLevel": "reversible"
+    "safetyLevel": "reversible",
+    "network": { "enabled": true }
   }
 }
 ```
@@ -59,6 +60,13 @@
 **needsIsolation**：
 - `true`：在 worktree 中执行（改代码、跑测试）
 - `false`：不需要隔离（更新 world.md、创建触发器）
+
+**network**（可选，不写就是断网）：
+- `{"enabled": true}`：可以访问包管理和代码托管的白名单（npm、PyPI、GitHub）
+- `{"enabled": true, "domains": ["registry.npmjs.org"]}`：只开其中几个。白名单之外的域名 daemon 会忽略
+- 只在任务真的需要时打开，比如查过期依赖、装新版本
+
+worktree 里的依赖由 daemon 按锁文件先装好，你不用在 what 里写安装步骤。
 
 ### nextMove = ask
 

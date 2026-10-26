@@ -6,10 +6,14 @@ import { renderDigest } from './digest.ts';
 import { wakeChief } from './chief-v2.ts';
 import { WorktreeManager } from './worktree.ts';
 import { ClockSource } from './sources/clock.ts';
-import { SpoolSource } from './sources/spool.ts';
+import { SpoolSource, repliesDir, writeAtomic, type ReactRequest } from './sources/spool.ts';
+import { applyReactions } from './reactions.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+
+// 收 spool 的间隔。用户的反应要快，不等 30 秒一拍
+const SPOOL_POLL_MS = 2000;
 
 export class Daemon {
   private store: Store;
@@ -19,6 +23,8 @@ export class Daemon {
   private spool: SpoolSource;
   private worktreeManager: WorktreeManager;
   private tickTimer: NodeJS.Timeout | null = null;
+  private spoolTimer: NodeJS.Timeout | null = null;
+  private spoolDir: string;
   private lastWakeTs: Date | null = null;
   private codexHome: string;
   private memoryDir: string;
@@ -29,10 +35,11 @@ export class Daemon {
     this.bus = new SignalBus();
     this.guard = new Guard();
     this.clockSource = new ClockSource(this.bus);
-    this.spool = new SpoolSource(join(homedir(), '.antevoro', 'spool'), this.bus);
     this.workspaceRoot = workspaceRoot;
     this.codexHome = join(homedir(), '.antevoro', 'codex');
     this.memoryDir = join(homedir(), '.antevoro', 'memory');
+    this.spoolDir = join(homedir(), '.antevoro', 'spool');
+    this.spool = new SpoolSource(this.spoolDir, this.bus, (r) => this.handleReact(r));
     this.worktreeManager = new WorktreeManager(
       workspaceRoot,
       join(homedir(), '.antevoro', 'worktrees')
@@ -45,6 +52,10 @@ export class Daemon {
     // 启动 clock 信号源
     this.clockSource.start();
 
+    // spool 单独快速轮询：信号进总线等下一拍，反应当场执行
+    this.pollSpool();
+    this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
+
     this.scheduleNextTick(1000);
   }
 
@@ -54,8 +65,32 @@ export class Daemon {
       clearTimeout(this.tickTimer);
       this.tickTimer = null;
     }
+    if (this.spoolTimer) {
+      clearInterval(this.spoolTimer);
+      this.spoolTimer = null;
+    }
     this.clockSource.stop();
     this.store.close();
+  }
+
+  private pollSpool(): void {
+    try {
+      this.spool.poll();
+    } catch (e) {
+      console.error('[daemon] spool poll error:', e);
+    }
+  }
+
+  // 执行一批反应，并把每条的结果写回执给 CLI
+  private handleReact(req: ReactRequest): void {
+    let outcomes;
+    try {
+      outcomes = applyReactions(this.store, this.bus, this.memoryDir, req);
+    } catch (e) {
+      outcomes = [{ itemId: '', title: '', reaction: '', ok: false, detail: `daemon 出错：${e instanceof Error ? e.message : String(e)}` }];
+    }
+    for (const o of outcomes) console.log(`[react] ${o.reaction} ${o.itemId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
+    writeAtomic(join(repliesDir(this.spoolDir), `${req.id}.json`), JSON.stringify(outcomes));
   }
 
   private scheduleNextTick(delayMs: number): void {
@@ -66,8 +101,7 @@ export class Daemon {
     const now = new Date();
 
     try {
-      // 先收外部进程投递的信号，再统一从总线取
-      this.spool.poll();
+      // spool 由 pollSpool 定时收进总线，这里统一取
       const signals = this.bus.drain();
 
       // Persist signals to store

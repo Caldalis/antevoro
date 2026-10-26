@@ -19,7 +19,6 @@
     "src/store/**/*.ts",
     "src/daemon/**/*.ts",
     "src/cli/**/*.ts",
-    "src/codex/client.ts",
     "test/**/*.ts"
   ]
 }
