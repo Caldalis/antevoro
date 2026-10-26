@@ -6,6 +6,7 @@ import { renderDigest } from './digest.ts';
 import { wakeChief } from './chief-v2.ts';
 import { WorktreeManager } from './worktree.ts';
 import { ClockSource } from './sources/clock.ts';
+import { SpoolSource } from './sources/spool.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +16,7 @@ export class Daemon {
   private bus: SignalBus;
   private guard: Guard;
   private clockSource: ClockSource;
+  private spool: SpoolSource;
   private worktreeManager: WorktreeManager;
   private tickTimer: NodeJS.Timeout | null = null;
   private lastWakeTs: Date | null = null;
@@ -27,6 +29,7 @@ export class Daemon {
     this.bus = new SignalBus();
     this.guard = new Guard();
     this.clockSource = new ClockSource(this.bus);
+    this.spool = new SpoolSource(join(homedir(), '.antevoro', 'spool'), this.bus);
     this.workspaceRoot = workspaceRoot;
     this.codexHome = join(homedir(), '.antevoro', 'codex');
     this.memoryDir = join(homedir(), '.antevoro', 'memory');
@@ -63,7 +66,8 @@ export class Daemon {
     const now = new Date();
 
     try {
-      // Drain signals from bus
+      // 先收外部进程投递的信号，再统一从总线取
+      this.spool.poll();
       const signals = this.bus.drain();
 
       // Persist signals to store
