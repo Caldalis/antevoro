@@ -1,20 +1,16 @@
 import { execCodex } from '../codex/exec.ts';
 import { Store } from '../store/repo.ts';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { WorktreeManager } from './worktree.ts';
 import { assessRisk } from './risk-assessor.ts';
+import type { Goal, ItemType, Nudge } from '../shared/types.ts';
 import type { Digest, ChiefThinking, WorkIntent } from '../shared/types-v2.ts';
 
-/**
- * Chief 唤醒：开放式架构
- *
- * 不再强制固定的决定类型，而是：
- * 1. Chief 理解状况，判断优先级
- * 2. 决定 sleep/work/ask
- * 3. 如果 work，描述意图（自然语言）
- * 4. Daemon 创建 worktree，执行任务
- * 5. 分析结果，评估风险
- */
+const HAND_CHARTER = fileURLToPath(new URL('../../charter/hand-charter-v2.md', import.meta.url));
+const MODEL = { model: 'deepseek-v4.1-flash-mb', modelProvider: 'modelbest' };
+
+// chief 只描述意图；daemon 负责隔离执行和风险把关
 export async function wakeChief(
   store: Store,
   digest: Digest,
@@ -23,261 +19,159 @@ export async function wakeChief(
   worktreeManager: WorktreeManager
 ): Promise<void> {
   const startMs = Date.now();
-
-  // 加载 charter（简化版，不再列举固定决定类型）
-  const charter = readFileSync(`${memoryDir}/charter-v2.md`, 'utf8');
-
-  const prompt = renderDigestText(digest, charter);
+  const charter = readFileSync(`${memoryDir}/charter.md`, 'utf8');
+  const goals = store.listGoals();
+  const notes = store.listWakes(5)
+    .map((w: { self_note: string | null }) => w.self_note)
+    .filter((n): n is string => !!n);
+  const prompt = renderDigestText(digest, goals, notes, worktreeManager.getWorkspaceRoot());
+  let tokens: number | null = null;
 
   try {
-    // 执行 codex
     const result = await execCodex(prompt, {
-      model: 'deepseek-v4.1-flash-mb',
-      modelProvider: 'modelbest',
+      ...MODEL,
       cwd: memoryDir,
       sandbox: 'read-only',
       approvalPolicy: 'never',
       developerInstructions: charter,
       codexHome,
     });
+    tokens = result.usage?.totalTokens ?? null;
+    const thinking = parseThinking(result.output);
+    console.log(`[chief] understanding: ${thinking.understanding}`);
+    console.log(`[chief] nextMove: ${thinking.nextMove}`);
 
-    console.log(`[chief] codex completed, errors: ${result.errors.length}`);
-
-    // 解析 thinking
-    let thinking: ChiefThinking;
-    try {
-      const cleaned = result.output.trim().replace(/^```(?:json)?/, '').replace(/```$/, '');
-      thinking = JSON.parse(cleaned);
-    } catch (e) {
-      throw new Error(`Failed to parse chief thinking: ${e}\nOutput: ${result.output.slice(0, 500)}`);
-    }
-
-    // 根据 nextMove 处理
-    let outcome = '';
-
-    if (thinking.nextMove === 'sleep') {
-      outcome = `sleep: ${thinking.sleepWhy}`;
-      console.log(`[chief] decided to sleep: ${thinking.sleepWhy}`);
-
-    } else if (thinking.nextMove === 'work' && thinking.workIntent) {
-      outcome = await handleWork(
-        store,
-        thinking.workIntent,
-        worktreeManager,
-        codexHome,
-        memoryDir
-      );
-
+    let outcome: string;
+    if (thinking.nextMove === 'work' && thinking.workIntent) {
+      outcome = await handleWork(store, thinking.workIntent, worktreeManager, codexHome);
     } else if (thinking.nextMove === 'ask' && thinking.question) {
-      // 生成收件箱条目
-      store.insertItem({
-        id: `item-${Date.now()}`,
-        type: 'question',
-        goalId: null,
-        reportId: null,
-        status: 'pending',
-        title: thinking.question.text,
-        detail: thinking.question.context,
-        source: null,
-        badges: [],
-        rLevel: null,
-        capability: null,
-        options: thinking.question.options ?? null,
-        whyNow: 'chief asked',
-        nudge: thinking.question.blocking ? 3 : 1,
-        createdAt: new Date().toISOString(),
-        publishedAt: null,
-        reaction: null,
-        reactedAt: null,
+      const q = thinking.question;
+      insertItem(store, {
+        type: 'question', goalId: null, title: q.text, detail: q.context,
+        options: q.options ?? null, nudge: q.blocking ? 3 : 1, whyNow: 'chief asked',
       });
-      outcome = `asked: ${thinking.question.text}`;
-    }
-
-    // 记录 wake
-    const durationMs = Date.now() - startMs;
-    store.insertWake({
-      id: digest.wakeId,
-      ts: digest.now,
-      reason: digest.reason,
-      urgent: digest.urgent,
-      digestHash: hashDigest(digest),
-      decisions: [thinking], // 存储完整 thinking
-      selfNote: thinking.understanding, // 用 understanding 作为 selfNote
-      tokens: result.usage?.totalTokens ?? null,
-      durationMs,
-      outcome,
-    });
-
-    console.log(`[chief] wake ${digest.wakeId} completed: ${outcome}`);
-
-  } catch (err) {
-    const durationMs = Date.now() - startMs;
-    store.insertWake({
-      id: digest.wakeId,
-      ts: digest.now,
-      reason: digest.reason,
-      urgent: digest.urgent,
-      digestHash: hashDigest(digest),
-      decisions: [],
-      selfNote: '',
-      tokens: null,
-      durationMs,
-      outcome: `failed: ${err instanceof Error ? err.message : String(err)}`,
-    });
-    throw err;
-  }
-}
-
-async function handleWork(
-  store: Store,
-  intent: WorkIntent,
-  worktreeManager: WorktreeManager,
-  codexHome: string,
-  memoryDir: string
-): Promise<string> {
-  console.log(`[chief] starting work: ${intent.what}`);
-
-  // 是否需要 worktree
-  if (!intent.needsIsolation) {
-    // 不需要隔离，直接在 memory 目录执行（例如更新 world.md）
-    // TODO: 实现简单的内存更新逻辑
-    return 'completed simple task (no worktree)';
-  }
-
-  // 创建 worktree
-  const context = await worktreeManager.create(
-    intent.goalId ?? `temp-${Date.now()}`,
-    'main'
-  );
-
-  try {
-    // 加载 hand charter
-    const handCharter = readFileSync(`${memoryDir}/../charter/hand-charter-v2.md`, 'utf8');
-
-    // 在 worktree 中执行
-    const workResult = await worktreeManager.runWork(
-      context,
-      intent,
-      handCharter,
-      codexHome
-    );
-
-    console.log(`[chief] work completed: ${workResult.status}`);
-
-    // 分析变更
-    const changes = worktreeManager.analyzeChanges(context);
-
-    // 评估风险
-    const risk = assessRisk(changes, workResult);
-
-    console.log(`[chief] risk level: ${risk.level}, decision: ${risk.decision}`);
-
-    // 根据风险决定
-    if (risk.decision === 'execute') {
-      // 安全，直接 merge
-      // TODO: 实现 merge 逻辑
-      await worktreeManager.cleanup(context);
-      return `executed: ${workResult.summary}`;
-
-    } else if (risk.decision === 'ask-user') {
-      // 生成收件箱条目
-      store.insertItem({
-        id: `item-${Date.now()}`,
-        type: 'decide',
-        goalId: intent.goalId,
-        reportId: null,
-        status: 'pending',
-        title: `Work ready: ${intent.what.slice(0, 60)}`,
-        detail: `${workResult.summary}\n\nChanges:\n${formatChanges(changes)}\n\nRisk: ${risk.explanation}`,
-        source: null,
-        badges: [risk.level],
-        rLevel: null,
-        capability: null,
-        options: ['Y', 'N'],
-        whyNow: 'prepared action needs confirmation',
-        nudge: 2,
-        createdAt: new Date().toISOString(),
-        publishedAt: null,
-        reaction: null,
-        reactedAt: null,
-      });
-
-      return `prepared, waiting for user confirmation (worktree: ${context.path})`;
-
+      outcome = `asked: ${q.text}`;
     } else {
-      // 拒绝
-      await worktreeManager.cleanup(context);
-      return `rejected: ${risk.explanation}`;
+      outcome = `${thinking.nextMove}: ${thinking.sleepWhy ?? thinking.reasoning ?? ''}`;
     }
 
+    recordWake(store, digest, startMs, [thinking], thinking.understanding, tokens, outcome);
+    console.log(`[chief] wake ${digest.wakeId} completed: ${outcome}`);
   } catch (err) {
-    // 清理 worktree
-    await worktreeManager.cleanup(context);
+    recordWake(store, digest, startMs, [], '', tokens, `failed: ${err instanceof Error ? err.message : String(err)}`);
     throw err;
   }
 }
+// 有改动一律留在 worktree 等用户点头：合并到 main 属于落地，不能自动做
+async function handleWork(store: Store, intent: WorkIntent, wm: WorktreeManager, codexHome: string): Promise<string> {
+  const charter = readFileSync(HAND_CHARTER, 'utf8');
+  console.log(`[hand] ${intent.safetyLevel}: ${intent.what}`);
 
-function renderDigestText(digest: Digest, charter: string): string {
-  const lines: string[] = [];
-
-  lines.push('# 当前状况');
-  lines.push('');
-  lines.push(`**时间**：${digest.now}`);
-  lines.push(`**距上次唤醒**：${Math.floor(digest.sinceLastWakeMs / 1000)}s`);
-  lines.push('');
-
-  lines.push('## 唤醒原因');
-  for (const t of digest.reason.triggers) {
-    lines.push(`- ${t.why}`);
+  if (intent.safetyLevel === 'read-only' || !intent.needsIsolation) {
+    const r = await wm.runReadOnly({ ...intent, safetyLevel: 'read-only' }, charter, codexHome);
+    insertItem(store, {
+      type: 'finding', goalId: intent.goalId, title: intent.what.slice(0, 80),
+      detail: r.summary, options: null, nudge: 1, whyNow: intent.why,
+    });
+    return `read-only ${r.status}`;
   }
-  lines.push('');
 
-  lines.push('## 用户');
-  lines.push(`注意力：${digest.user.attention}，空闲 ${digest.user.idleMinutes} 分钟`);
-  lines.push('');
+  const ctx = await wm.create(intent.goalId ?? 'adhoc', 'main');
+  try {
+    const r = await wm.runWork(ctx, intent, charter, codexHome);
+    const changes = wm.analyzeChanges(ctx);
+    const risk = assessRisk(changes, r);
+    const touched = changes.commits.length + changes.modified.length + changes.created.length + changes.deleted.length;
+    console.log(`[hand] ${r.status}, ${touched} changes, risk ${risk.level} -> ${risk.decision}`);
 
-  lines.push('## 收件箱');
-  lines.push(`待处理 ${digest.inbox.pending} 条`);
-  lines.push('');
-
-  lines.push('---');
-  lines.push('');
-  lines.push('请输出你的思考：');
-  lines.push('');
-  lines.push('```json');
-  lines.push('{');
-  lines.push('  "understanding": "对当前状况的理解",');
-  lines.push('  "priority": "现在最重要的事",');
-  lines.push('  "nextMove": "sleep | work | ask",');
-  lines.push('  "reasoning": "推理过程"');
-  lines.push('}');
-  lines.push('```');
-
-  return lines.join('\n');
-}
-
-function hashDigest(digest: Digest): string {
-  return `${digest.now}-${digest.reason.triggers.length}`;
-}
-
-function formatChanges(changes: { modified: string[]; created: string[]; deleted: string[]; commits: Array<{ hash: string; message: string }> }): string {
-  const lines: string[] = [];
-
-  if (changes.modified.length > 0) {
-    lines.push(`Modified: ${changes.modified.join(', ')}`);
-  }
-  if (changes.created.length > 0) {
-    lines.push(`Created: ${changes.created.join(', ')}`);
-  }
-  if (changes.deleted.length > 0) {
-    lines.push(`Deleted: ${changes.deleted.join(', ')}`);
-  }
-  if (changes.commits.length > 0) {
-    lines.push(`Commits: ${changes.commits.length}`);
-    for (const c of changes.commits) {
-      lines.push(`  - ${c.message}`);
+    if (r.status === 'failed' || risk.decision === 'reject') {
+      await wm.cleanup(ctx);
+      return `rejected: ${r.status === 'failed' ? 'hand failed' : risk.explanation}`;
     }
+    if (touched === 0) {
+      await wm.cleanup(ctx);
+      insertItem(store, {
+        type: 'finding', goalId: intent.goalId, title: intent.what.slice(0, 80),
+        detail: r.summary, options: null, nudge: 1, whyNow: intent.why,
+      });
+      return 'no changes';
+    }
+    insertItem(store, {
+      type: 'decide', goalId: intent.goalId, title: `已准备：${intent.what.slice(0, 60)}`,
+      detail: `${r.summary}\n\n${formatChanges(changes)}\n\nworktree: ${ctx.path}\nbranch: ${ctx.workBranch}\n风险：${risk.explanation}`,
+      options: ['Y', 'N'], nudge: 2, whyNow: intent.why,
+    });
+    return `prepared on ${ctx.workBranch}`;
+  } catch (e) {
+    await wm.cleanup(ctx);
+    throw e;
   }
+}
+function parseThinking(raw: string): ChiefThinking {
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error(`chief 没有输出 JSON：${raw.slice(0, 300)}`);
+  const t = JSON.parse(raw.slice(start, end + 1)) as ChiefThinking;
+  if (!['sleep', 'work', 'ask'].includes(t.nextMove)) throw new Error(`未知 nextMove：${t.nextMove}`);
+  return t;
+}
 
-  return lines.join('\n');
+function renderDigestText(digest: Digest, goals: Goal[], notes: string[], workspaceRoot: string): string {
+  const L: string[] = [];
+  L.push(`# 唤醒 ${digest.wakeId}`);
+  L.push(`现在：${digest.now}。距上次唤醒 ${Math.round(digest.sinceLastWakeMs / 60000)} 分钟。${digest.bootstrap ? '这是安装后第一次唤醒。' : ''}`);
+  L.push(`工作区：${workspaceRoot}`);
+  L.push('');
+  L.push('## 为什么醒');
+  for (const t of digest.reason.triggers) L.push(`- 触发器 ${t.id}：${t.why}`);
+  for (const s of digest.reason.signals) L.push(`- 信号 ${s.source}/${s.type} [显著度 ${s.salience}]：${s.summary}`);
+  L.push('');
+  L.push('## 目标');
+  if (!goals.length) L.push('（没有目标）');
+  for (const g of goals) L.push(`- ${g.id} [${g.state}] ${g.statement}${g.roots.length ? `（目录：${g.roots.join('、')}）` : ''}`);
+  L.push('');
+  L.push('## 用户与收件箱');
+  L.push(`注意力 ${digest.user.attention}，空闲 ${digest.user.idleMinutes} 分钟。收件箱待处理 ${digest.inbox.pending} 条，已发布未读 ${digest.inbox.publishedUnread} 条。`);
+  L.push('');
+  L.push('## 你最近留给自己的话');
+  if (!notes.length) L.push('（无）');
+  for (const n of notes) L.push(`- ${n}`);
+  L.push('');
+  L.push('按章程输出一个 JSON 对象，不要 markdown 代码块，不要解释。workIntent.goalId 必须取自上面的目标 id 或为 null。');
+  return L.join('\n');
+}
+
+interface ItemDraft {
+  type: ItemType; goalId: string | null; title: string; detail: string | null;
+  options: string[] | null; nudge: Nudge; whyNow: string;
+}
+
+function insertItem(store: Store, d: ItemDraft): void {
+  store.insertItem({
+    id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    type: d.type, goalId: d.goalId, reportId: null, status: 'pending',
+    title: d.title, detail: d.detail, source: 'hand', badges: [],
+    rLevel: null, capability: null, options: d.options, whyNow: d.whyNow, nudge: d.nudge,
+    createdAt: new Date().toISOString(), publishedAt: null, reaction: null, reactedAt: null,
+  });
+}
+
+function recordWake(
+  store: Store, digest: Digest, startMs: number, decisions: unknown[],
+  selfNote: string, tokens: number | null, outcome: string
+): void {
+  store.insertWake({
+    id: digest.wakeId, ts: digest.now, reason: digest.reason, urgent: digest.urgent,
+    digestHash: `${digest.now}-${digest.reason.triggers.length}`,
+    decisions, selfNote, tokens, durationMs: Date.now() - startMs, outcome,
+  });
+}
+
+function formatChanges(c: { modified: string[]; created: string[]; deleted: string[]; commits: Array<{ hash: string; message: string }> }): string {
+  const L: string[] = [];
+  if (c.commits.length) L.push(`提交：\n${c.commits.map(x => `  ${x.hash.slice(0, 7)} ${x.message}`).join('\n')}`);
+  if (c.modified.length) L.push(`未提交修改：${c.modified.join('、')}`);
+  if (c.created.length) L.push(`未提交新增：${c.created.join('、')}`);
+  if (c.deleted.length) L.push(`未提交删除：${c.deleted.join('、')}`);
+  return L.join('\n');
 }

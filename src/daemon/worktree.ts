@@ -1,6 +1,7 @@
-import { execSync, spawn } from 'node:child_process';
+import { execSync } from 'node:child_process';
+import { execCodex } from '../codex/exec.ts';
 import { existsSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type { WorktreeContext, WorkIntent, WorkResult } from '../shared/types-v2.ts';
 
 /**
@@ -49,59 +50,29 @@ export class WorktreeManager {
     };
   }
 
-  /**
-   * 在 worktree 中执行任务
-   *
-   * 启动 codex thread，传入 intent，等待完成
-   */
-  async runWork(
-    context: WorktreeContext,
-    intent: WorkIntent,
-    charter: string,
-    codexHome: string
-  ): Promise<WorkResult> {
-    const prompt = buildWorkPrompt(intent, charter);
+  getWorkspaceRoot(): string {
+    return this.workspaceRoot;
+  }
 
-    // 启动 codex exec
-    const proc = spawn('codex', [
-      'exec', '-',
-      '--json',
-      '--ephemeral',
-      '-C', context.path,
-    ], {
-      env: { ...process.env, CODEX_HOME: codexHome },
-      cwd: context.path,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+  // 非只读任务给写权限，并放开仓库的 .git，否则 worktree 里 commit 不了
+  async runWork(context: WorktreeContext, intent: WorkIntent, charter: string, codexHome: string): Promise<WorkResult> {
+    const readOnly = intent.safetyLevel === 'read-only';
+    const gitDir = resolve(
+      context.path,
+      execSync('git rev-parse --git-common-dir', { cwd: context.path, encoding: 'utf8' }).trim()
+    );
+    return runHand(
+      buildWorkPrompt(intent, charter),
+      context.path,
+      readOnly ? 'read-only' : 'workspace-write',
+      readOnly ? [] : [gitDir],
+      codexHome
+    );
+  }
 
-    return new Promise((resolve, reject) => {
-      let stdout = '';
-      let stderr = '';
-
-      proc.stdout?.on('data', (chunk) => { stdout += chunk; });
-      proc.stderr?.on('data', (chunk) => { stderr += chunk; });
-
-      proc.on('close', (code) => {
-        if (code !== 0) {
-          reject(new Error(`codex exec failed with code ${code}\nstderr: ${stderr}`));
-          return;
-        }
-
-        try {
-          // 解析 codex 的 JSONL 输出，找最后一个 turn 完成事件
-          const result = parseCodexOutput(stdout);
-          resolve(result);
-        } catch (e) {
-          reject(new Error(`failed to parse codex output: ${e}`));
-        }
-      });
-
-      // 发送 prompt
-      if (proc.stdin) {
-        proc.stdin.write(prompt);
-        proc.stdin.end();
-      }
-    });
+  // 只读任务直接在工作区跑，不建 worktree
+  async runReadOnly(intent: WorkIntent, charter: string, codexHome: string): Promise<WorkResult> {
+    return runHand(buildWorkPrompt(intent, charter), this.workspaceRoot, 'read-only', [], codexHome);
   }
 
   /**
@@ -245,37 +216,26 @@ ${intent.what}
 `;
 }
 
-function parseCodexOutput(stdout: string): WorkResult {
-  // 解析 codex exec 的 JSONL 输出
-  // 每行是一个事件：turn/start、turn/progress、turn/complete
-
-  const lines = stdout.trim().split('\n');
-  let finalOutput = '';
-  let totalTokens = 0;
-
-  for (const line of lines) {
-    if (!line.trim()) continue;
-
-    try {
-      const event = JSON.parse(line);
-
-      if (event.type === 'turn/complete') {
-        finalOutput = event.output || '';
-        totalTokens = event.usage?.totalTokens || 0;
-      }
-    } catch (e) {
-      // 忽略非 JSON 行
-    }
-  }
-
-  // AI 的输出是自然语言，我们尽力解析
-  // 但不强制 schema，保持开放性
-
+async function runHand(
+  prompt: string,
+  cwd: string,
+  sandbox: 'read-only' | 'workspace-write',
+  addDirs: string[],
+  codexHome: string
+): Promise<WorkResult> {
+  const result = await execCodex(prompt, {
+    model: 'deepseek-v4.1-flash-mb',
+    modelProvider: 'modelbest',
+    cwd,
+    sandbox,
+    addDirs,
+    approvalPolicy: 'never',
+    developerInstructions: '',
+    codexHome,
+  });
   return {
-    status: 'completed',
-    summary: finalOutput.slice(0, 500), // 前 500 字符作为摘要
-    operations: [],                      // TODO: 从输出中提取操作
-    findings: [],                        // TODO: 从输出中提取发现
-    suggestions: [],                     // TODO: 从输出中提取建议
+    status: result.errors.length > 0 ? 'failed' : 'completed',
+    summary: result.output.trim(),
+    operations: [],
   };
 }

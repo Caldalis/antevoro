@@ -133,7 +133,7 @@ git、gh、node、pnpm、codex。
     console.log('[init] 创建 memory/charter.md');
     // 从项目中复制 charter
     const projectRoot = process.cwd();
-    const sourceCharter = join(projectRoot, 'charter', 'charter.md');
+    const sourceCharter = join(projectRoot, 'charter', 'charter-v2.md');
     if (existsSync(sourceCharter)) {
       copyFileSync(sourceCharter, charterPath);
     } else {

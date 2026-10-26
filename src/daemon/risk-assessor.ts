@@ -61,7 +61,7 @@ export function assessRisk(
   let decision: 'execute' | 'ask-user' | 'reject' = 'execute';
 
   // 规则 1：只读操作
-  if (changes.modified.length === 0 && changes.created.length === 0 && changes.deleted.length === 0) {
+  if (changes.modified.length === 0 && changes.created.length === 0 && changes.deleted.length === 0 && changes.commits.length === 0) {
     reasons.push('只读操作，无文件变更');
     level = 'safe';
     decision = 'execute';

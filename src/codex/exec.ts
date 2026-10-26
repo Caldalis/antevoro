@@ -6,7 +6,8 @@ export interface ExecOptions {
   model: string;
   modelProvider: string;
   cwd: string;
-  sandbox: 'read-only' | 'none';
+  sandbox: 'read-only' | 'workspace-write';
+  addDirs?: string[];
   approvalPolicy: 'never' | 'ask';
   developerInstructions: string;
   codexHome: string;
@@ -34,6 +35,8 @@ export async function execCodex(prompt: string, opts: ExecOptions): Promise<Exec
       '-o', outPath,
       '--ephemeral',
       '-C', opts.cwd,
+      '-s', opts.sandbox,
+      ...(opts.addDirs ?? []).flatMap(d => ['--add-dir', d]),
     ];
 
     const env = {
