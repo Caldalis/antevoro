@@ -3,7 +3,8 @@ import { SignalBus } from './bus.ts';
 import { Guard } from './guard.ts';
 import { matchTriggers, coalesce } from './triggers.ts';
 import { renderDigest } from './digest.ts';
-import { wakeChief } from './chief.ts';
+import { wakeChief } from './chief-v2.ts';
+import { WorktreeManager } from './worktree.ts';
 import { ClockSource } from './sources/clock.ts';
 import type { Snapshot } from '../shared/types.ts';
 import { homedir } from 'node:os';
@@ -14,18 +15,25 @@ export class Daemon {
   private bus: SignalBus;
   private guard: Guard;
   private clockSource: ClockSource;
+  private worktreeManager: WorktreeManager;
   private tickTimer: NodeJS.Timeout | null = null;
   private lastWakeTs: Date | null = null;
   private codexHome: string;
   private memoryDir: string;
+  private workspaceRoot: string;
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, workspaceRoot: string) {
     this.store = new Store(dbPath);
     this.bus = new SignalBus();
     this.guard = new Guard();
     this.clockSource = new ClockSource(this.bus);
+    this.workspaceRoot = workspaceRoot;
     this.codexHome = join(homedir(), '.antevoro', 'codex');
     this.memoryDir = join(homedir(), '.antevoro', 'memory');
+    this.worktreeManager = new WorktreeManager(
+      workspaceRoot,
+      join(homedir(), '.antevoro', 'worktrees')
+    );
   }
 
   async start(): Promise<void> {
@@ -143,7 +151,7 @@ export class Daemon {
     );
 
     console.log(`[daemon] waking chief: ${wakeId}`);
-    await wakeChief(this.store, digest, this.codexHome, this.memoryDir);
+    await wakeChief(this.store, digest, this.codexHome, this.memoryDir, this.worktreeManager);
 
     this.lastWakeTs = now;
 
