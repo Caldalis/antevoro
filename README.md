@@ -36,18 +36,9 @@ node --experimental-strip-types src/cli/index.ts daemon start
   wakes/            # 唤醒审计日志
 ```
 
-## 当前状态（2026-10-24）
+## 当前状态
 
-**已完成（阶段 1 骨架）：**
-
-- ✅ Store 层：SQLite schema + Repository（7 张表，1393 行代码）
-- ✅ SignalBus：信号发射和监听
-- ✅ TriggerMatcher：6 种触发器（at/every/cron/signal/state/script）
-- ✅ Guard：硬约束检查（预算、注意力、频次）
-- ✅ DigestRenderer：渲染 15 行态势摘要
-- ✅ Chief：调用 Codex，返回结构化决定
-- ✅ Codex Client：stdio 协议封装
-- ✅ Daemon 主循环：每 30 秒一拍，信号→触发→guard→唤醒
+**阶段 1 已完成**：daemon 本地冷启动，首次唤醒成功。详见 `milestones/stage-1-complete.md`。
 - ✅ CLI 入口：`daemon start` 命令
 - ✅ 初始化：自动创建配置和 memory 模板
 
