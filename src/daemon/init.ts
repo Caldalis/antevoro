@@ -112,8 +112,9 @@ export function ensureStoreDefaults(store: Store, guard: Guard, now: Date): { fi
   }
   const triggers = store.listTriggers();
   if (!triggers.some((t) => t.id === BOOTSTRAP_TRIGGER_ID)) {
+    const delayMin = Number(process.env.ANTEVORO_BOOTSTRAP_DELAY_MIN ?? 20);   // 实验里可以缩短
     store.insertTrigger({
-      id: BOOTSTRAP_TRIGGER_ID, by: 'system', goalId: null, why: '安装后第一次正式唤醒：了解这个用户的世界', when: { at: new Date(now.getTime() + 20 * 60_000).toISOString() },
+      id: BOOTSTRAP_TRIGGER_ID, by: 'system', goalId: null, why: '安装后第一次正式唤醒：了解这个用户的世界', when: { at: new Date(now.getTime() + delayMin * 60_000).toISOString() },
       deliver: 'chief', coalesceMs: 0, cooldownMs: 0, maxFires: 1, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     });
   }
