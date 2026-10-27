@@ -3,8 +3,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import type {
-  Goal, Trigger, Signal, HandReport, InboxItem, AttentionEntry, GuardValues
+  Goal, Trigger, Signal, InboxItem, AttentionEntry, MemoryEntry, MemoryLayer, Episode, EpisodeKind,
+  ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
+
+const SCHEMA_VERSION = 2;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -25,8 +28,40 @@ export class Store {
   }
 
   private init() {
+    this.migrate();
     this.db.exec(SCHEMA_SQL);
+    this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }
+
+  // v1（10-24 到 10-26 的库）升到 v2：给旧表补列。新表由 SCHEMA_SQL 的 IF NOT EXISTS 建。
+  private migrate(): void {
+    const version = this.db.pragma('user_version', { simple: true }) as number;
+    if (version >= SCHEMA_VERSION) return;
+    const has = (table: string) => !!this.db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).get(table);
+    const cols = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+    const add = (table: string, col: string, decl: string) => { if (has(table) && !cols(table).includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`); };
+    add('goals', 'history', "TEXT NOT NULL DEFAULT '[]'");
+    add('items', 'hand_id', 'TEXT');
+    add('wakes', 'flags', "TEXT NOT NULL DEFAULT '{}'");
+    add('wakes', 'tool_call_count', 'INTEGER NOT NULL DEFAULT 0');
+    add('wakes', 'ended_with', 'TEXT');
+    add('wakes', 'sleep_until', 'TEXT');
+    add('ledger', 'ref', 'TEXT');
+    if (has('reports') && !cols('reports').includes('goal_id')) { /* 旧表已有 */ }
+    if (has('reports')) {
+      // v1 的 reports.goal_id NOT NULL 且外键到 goals；v2 允许空。重建一次。
+      const info = this.db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='reports'`).get() as { sql: string };
+      if (/goal_id TEXT NOT NULL/.test(info.sql)) {
+        this.db.exec(`ALTER TABLE reports RENAME TO reports_v1`);
+        this.db.exec(`CREATE TABLE reports (id TEXT PRIMARY KEY, goal_id TEXT, thread_id TEXT NOT NULL, turn_id TEXT, ts TEXT NOT NULL, body TEXT NOT NULL)`);
+        this.db.exec(`INSERT INTO reports SELECT id, goal_id, thread_id, turn_id, ts, body FROM reports_v1`);
+        this.db.exec(`DROP TABLE reports_v1`);
+      }
+    }
+  }
+
+  // 给测试和 CLI 的只读查询
+  raw(): Database.Database { return this.db; }
 
   // ---- Goals ----
 
@@ -34,15 +69,15 @@ export class Store {
     this.db.prepare(`
       INSERT INTO goals (
         id, kind, by, statement, hypothesis, serves, tags, depends_on, roots,
-        state, priority, budget_tokens, authority, record, thread_id, worktree,
+        state, priority, budget_tokens, authority, record, history,
         created_at, trial_until, last_report_at, last_accepted_at, note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       goal.id, goal.kind, goal.by, goal.statement, goal.hypothesis,
       JSON.stringify(goal.serves), JSON.stringify(goal.tags), JSON.stringify(goal.dependsOn),
       JSON.stringify(goal.roots), goal.state, goal.priority, goal.budgetTokens,
-      JSON.stringify(goal.authority), JSON.stringify(goal.record),
-      goal.threadId ?? null, goal.worktree ?? null, goal.createdAt,
+      JSON.stringify(goal.authority), JSON.stringify(goal.record), JSON.stringify(goal.history ?? []),
+      goal.createdAt,
       goal.trialUntil ?? null, goal.lastReportAt ?? null, goal.lastAcceptedAt ?? null,
       goal.note ?? null
     );
@@ -135,17 +170,14 @@ export class Store {
 
   // ---- Reports ----
 
-  insertReport(id: string, goalId: string, threadId: string, turnId: string | null, ts: string, body: HandReport): void {
-    this.db.prepare(`
-      INSERT INTO reports (id, goal_id, thread_id, turn_id, ts, body)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, goalId, threadId, turnId ?? null, ts, JSON.stringify(body));
+  insertReport(id: string, goalId: string | null, threadId: string, turnId: string | null, ts: string, body: string): void {
+    this.db.prepare(`INSERT INTO reports (id, goal_id, thread_id, turn_id, ts, body) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(id, goalId, threadId, turnId ?? null, ts, body);
   }
 
-  getReport(id: string): { id: string; goalId: string; body: HandReport } | null {
+  getReport(id: string): { id: string; goalId: string | null; ts: string; body: string } | null {
     const row = this.db.prepare('SELECT * FROM reports WHERE id = ?').get(id) as any;
-    if (!row) return null;
-    return { id: row.id, goalId: row.goal_id, body: JSON.parse(row.body) };
+    return row ? { id: row.id, goalId: row.goal_id, ts: row.ts, body: row.body } : null;
   }
 
   // ---- Items ----
@@ -153,12 +185,12 @@ export class Store {
   insertItem(item: InboxItem): void {
     this.db.prepare(`
       INSERT INTO items (
-        id, type, goal_id, report_id, status, title, detail, source, badges,
+        id, type, goal_id, report_id, hand_id, status, title, detail, source, badges,
         r_level, capability, options, why_now, nudge, landing, undo,
         reaction, reacted_at, round_id, created_at, published_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
-      item.id, item.type, item.goalId ?? null, item.reportId ?? null, item.status,
+      item.id, item.type, item.goalId ?? null, item.reportId ?? null, item.handId ?? null, item.status,
       item.title, item.detail ?? null, item.source ?? null, JSON.stringify(item.badges),
       item.rLevel ?? null, item.capability ?? null, item.options ? JSON.stringify(item.options) : null,
       item.whyNow ?? null, item.nudge ?? null, item.landing ?? null, item.undo ?? null,
@@ -196,19 +228,212 @@ export class Store {
 
   // ---- Wakes ----
 
-  insertWake(wake: { id: string; ts: string; reason: any; urgent: boolean; digestHash: string; decisions: any; selfNote: string | null; tokens: number | null; durationMs: number | null; outcome: string | null }): void {
+  insertWake(wake: { id: string; ts: string; reason: unknown; urgent: boolean; digestHash: string; flags: WakeRecord['flags'] }): void {
     this.db.prepare(`
-      INSERT INTO wakes (id, ts, reason, urgent, digest_hash, decisions, self_note, tokens, duration_ms, outcome)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      wake.id, wake.ts, JSON.stringify(wake.reason), wake.urgent ? 1 : 0, wake.digestHash,
-      JSON.stringify(wake.decisions), wake.selfNote ?? null, wake.tokens ?? null, wake.durationMs ?? null,
-      wake.outcome ?? null
-    );
+      INSERT INTO wakes (id, ts, reason, urgent, digest_hash, decisions, flags)
+      VALUES (?, ?, ?, ?, ?, '[]', ?)
+    `).run(wake.id, wake.ts, JSON.stringify(wake.reason), wake.urgent ? 1 : 0, wake.digestHash, JSON.stringify(wake.flags));
   }
 
-  listWakes(limit: number): any[] {
-    return this.db.prepare('SELECT * FROM wakes ORDER BY ts DESC LIMIT ?').all(limit) as any[];
+  finishWake(id: string, patch: { selfNote: string | null; tokens: number | null; durationMs: number; outcome: string; toolCallCount: number; endedWith: WakeRecord['endedWith']; sleepUntil: string | null }): void {
+    this.db.prepare(`UPDATE wakes SET self_note = ?, tokens = ?, duration_ms = ?, outcome = ?, tool_call_count = ?, ended_with = ?, sleep_until = ? WHERE id = ?`)
+      .run(patch.selfNote, patch.tokens, patch.durationMs, patch.outcome, patch.toolCallCount, patch.endedWith, patch.sleepUntil, id);
+  }
+
+  getWake(id: string): WakeRecord | null {
+    const r = this.db.prepare('SELECT * FROM wakes WHERE id = ?').get(id) as any;
+    return r ? this.rowToWake(r) : null;
+  }
+
+  listWakes(limit: number): WakeRecord[] {
+    return (this.db.prepare('SELECT * FROM wakes ORDER BY ts DESC LIMIT ?').all(limit) as any[]).map((r) => this.rowToWake(r));
+  }
+
+  countWakesSince(ts: string, onlyUrgent = false): number {
+    const r = this.db.prepare(`SELECT COUNT(*) c FROM wakes WHERE ts >= ?${onlyUrgent ? ' AND urgent = 1' : ''}`).get(ts) as { c: number };
+    return r.c;
+  }
+
+  lastWakeTs(): string | null {
+    const r = this.db.prepare('SELECT ts FROM wakes ORDER BY ts DESC LIMIT 1').get() as { ts: string } | undefined;
+    return r?.ts ?? null;
+  }
+
+  // ---- Memory：事实与经验（§3.1）----
+
+  insertMemory(m: MemoryEntry): void {
+    this.db.prepare(`
+      INSERT INTO memory (id, layer, text, source_type, source_ref, confidence, by, goal_id, tags, status, supersedes, superseded_by, created_at, archived_at, archived_why, recall_count, last_recalled_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(m.id, m.layer, m.text, m.sourceType, m.sourceRef, m.confidence, m.by, m.goalId, JSON.stringify(m.tags), m.status, m.supersedes, m.supersededBy, m.createdAt, m.archivedAt, m.archivedWhy, m.recallCount, m.lastRecalledAt);
+    this.db.prepare('INSERT INTO memory_fts (id, text, tags) VALUES (?, ?, ?)').run(m.id, m.text, m.tags.join(' '));
+  }
+
+  getMemory(id: string): MemoryEntry | null {
+    const r = this.db.prepare('SELECT * FROM memory WHERE id = ?').get(id) as any;
+    return r ? this.rowToMemory(r) : null;
+  }
+
+  updateMemory(id: string, patch: Partial<Pick<MemoryEntry, 'status' | 'supersededBy' | 'archivedAt' | 'archivedWhy' | 'recallCount' | 'lastRecalledAt'>>): void {
+    const sets: string[] = []; const params: any[] = [];
+    for (const [k, v] of Object.entries(patch)) { sets.push(`${this.camelToSnake(k)} = ?`); params.push(this.serialize(v)); }
+    if (!sets.length) return;
+    params.push(id);
+    this.db.prepare(`UPDATE memory SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  }
+
+  listMemory(filter: { layer?: MemoryLayer; status?: MemoryEntry['status'][]; goalId?: string; limit?: number } = {}): MemoryEntry[] {
+    let sql = 'SELECT * FROM memory WHERE 1=1'; const params: any[] = [];
+    if (filter.layer) { sql += ' AND layer = ?'; params.push(filter.layer); }
+    if (filter.status) { sql += ` AND status IN (${filter.status.map(() => '?').join(',')})`; params.push(...filter.status); }
+    if (filter.goalId) { sql += ' AND goal_id = ?'; params.push(filter.goalId); }
+    sql += ' ORDER BY created_at DESC';
+    if (filter.limit) { sql += ' LIMIT ?'; params.push(filter.limit); }
+    return (this.db.prepare(sql).all(...params) as any[]).map((r) => this.rowToMemory(r));
+  }
+
+  // 全文检索：返回 id 与 bm25 分（越小越相关）。短于 3 个字符的查询 trigram 索引不命中，退回 LIKE。
+  searchMemory(query: string, limit: number): Array<{ id: string; rank: number }> {
+    const q = query.trim();
+    if (!q) return [];
+    if ([...q].length < 3) {
+      return (this.db.prepare('SELECT id FROM memory WHERE text LIKE ? LIMIT ?').all(`%${q}%`, limit) as Array<{ id: string }>).map((r) => ({ id: r.id, rank: -1 }));
+    }
+    return this.db.prepare('SELECT id, bm25(memory_fts) rank FROM memory_fts WHERE memory_fts MATCH ? ORDER BY rank LIMIT ?').all(ftsQuote(q), limit) as Array<{ id: string; rank: number }>;
+  }
+
+  // ---- Episodes：经历，只追加（§3.1）----
+
+  appendEpisode(e: Omit<Episode, 'id'> & { id?: string }): string {
+    const id = e.id ?? `ep-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    this.db.prepare('INSERT INTO episodes (id, ts, kind, ref_id, text, meta) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, e.ts, e.kind, e.refId, e.text, JSON.stringify(e.meta ?? {}));
+    this.db.prepare('INSERT INTO episodes_fts (id, text) VALUES (?, ?)').run(id, e.text);
+    return id;
+  }
+
+  listEpisodes(filter: { since?: string; until?: string; kinds?: EpisodeKind[]; limit?: number } = {}): Episode[] {
+    let sql = 'SELECT * FROM episodes WHERE 1=1'; const params: any[] = [];
+    if (filter.since) { sql += ' AND ts >= ?'; params.push(filter.since); }
+    if (filter.until) { sql += ' AND ts <= ?'; params.push(filter.until); }
+    if (filter.kinds?.length) { sql += ` AND kind IN (${filter.kinds.map(() => '?').join(',')})`; params.push(...filter.kinds); }
+    sql += ' ORDER BY ts DESC LIMIT ?'; params.push(filter.limit ?? 50);
+    return (this.db.prepare(sql).all(...params) as any[]).map((r) => ({ id: r.id, ts: r.ts, kind: r.kind, refId: r.ref_id, text: r.text, meta: JSON.parse(r.meta) }));
+  }
+
+  searchEpisodes(query: string, limit: number): Array<{ id: string; rank: number }> {
+    const q = query.trim();
+    if (!q) return [];
+    if ([...q].length < 3) {
+      return (this.db.prepare('SELECT id FROM episodes WHERE text LIKE ? ORDER BY ts DESC LIMIT ?').all(`%${q}%`, limit) as Array<{ id: string }>).map((r) => ({ id: r.id, rank: -1 }));
+    }
+    return this.db.prepare('SELECT id, bm25(episodes_fts) rank FROM episodes_fts WHERE episodes_fts MATCH ? ORDER BY rank LIMIT ?').all(ftsQuote(q), limit) as Array<{ id: string; rank: number }>;
+  }
+
+  getEpisode(id: string): Episode | null {
+    const r = this.db.prepare('SELECT * FROM episodes WHERE id = ?').get(id) as any;
+    return r ? { id: r.id, ts: r.ts, kind: r.kind, refId: r.ref_id, text: r.text, meta: JSON.parse(r.meta) } : null;
+  }
+
+  // ---- Tool calls：心智的审计（§5.3）----
+
+  insertToolCall(c: ToolCallRecord): void {
+    this.db.prepare('INSERT INTO tool_calls (id, wake_id, ts, tool, args, outcome, result, why_rejected, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(c.id, c.wakeId, c.ts, c.tool, JSON.stringify(c.args ?? null), c.outcome, JSON.stringify(c.result ?? null), c.whyRejected, c.durationMs);
+  }
+
+  listToolCalls(wakeId: string): ToolCallRecord[] {
+    return (this.db.prepare('SELECT * FROM tool_calls WHERE wake_id = ? ORDER BY ts ASC').all(wakeId) as any[]).map((r) => ({
+      id: r.id, wakeId: r.wake_id, ts: r.ts, tool: r.tool, args: JSON.parse(r.args), outcome: r.outcome,
+      result: r.result ? JSON.parse(r.result) : null, whyRejected: r.why_rejected, durationMs: r.duration_ms,
+    }));
+  }
+
+  listRecentToolCalls(limit: number): ToolCallRecord[] {
+    return (this.db.prepare('SELECT * FROM tool_calls ORDER BY ts DESC LIMIT ?').all(limit) as any[]).map((r) => ({
+      id: r.id, wakeId: r.wake_id, ts: r.ts, tool: r.tool, args: JSON.parse(r.args), outcome: r.outcome,
+      result: r.result ? JSON.parse(r.result) : null, whyRejected: r.why_rejected, durationMs: r.duration_ms,
+    }));
+  }
+
+  // ---- Hands（§6）----
+
+  insertHand(h: Hand): void {
+    this.db.prepare(`
+      INSERT INTO hands (id, goal_id, thread_id, state, what, why, isolation, network, worktree, branch, base_branch, budget_tokens, tokens_used, started_at, finished_at, report, risk, changes, turn_id, wake_id, disposed)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(h.id, h.goalId, h.threadId, h.state, h.what, h.why, h.isolation, h.network ? 1 : 0, h.worktree, h.branch, h.baseBranch, h.budgetTokens, h.tokensUsed, h.startedAt, h.finishedAt, h.report, h.risk ? JSON.stringify(h.risk) : null, h.changes ? JSON.stringify(h.changes) : null, h.turnId, h.wakeId, h.disposed ? 1 : 0);
+  }
+
+  getHand(id: string): Hand | null {
+    const r = this.db.prepare('SELECT * FROM hands WHERE id = ?').get(id) as any;
+    return r ? this.rowToHand(r) : null;
+  }
+
+  updateHand(id: string, patch: Partial<Hand>): void {
+    const sets: string[] = []; const params: any[] = [];
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === 'id') continue;
+      sets.push(`${this.camelToSnake(k)} = ?`);
+      params.push(typeof v === 'boolean' ? (v ? 1 : 0) : this.serialize(v));
+    }
+    if (!sets.length) return;
+    params.push(id);
+    this.db.prepare(`UPDATE hands SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  }
+
+  listHands(filter: { state?: Hand['state'][]; goalId?: string; disposed?: boolean; limit?: number } = {}): Hand[] {
+    let sql = 'SELECT * FROM hands WHERE 1=1'; const params: any[] = [];
+    if (filter.state) { sql += ` AND state IN (${filter.state.map(() => '?').join(',')})`; params.push(...filter.state); }
+    if (filter.goalId) { sql += ' AND goal_id = ?'; params.push(filter.goalId); }
+    if (filter.disposed !== undefined) { sql += ' AND disposed = ?'; params.push(filter.disposed ? 1 : 0); }
+    sql += ' ORDER BY started_at DESC';
+    if (filter.limit) { sql += ' LIMIT ?'; params.push(filter.limit); }
+    return (this.db.prepare(sql).all(...params) as any[]).map((r) => this.rowToHand(r));
+  }
+
+  findHandByThread(threadId: string): Hand | null {
+    const r = this.db.prepare('SELECT * FROM hands WHERE thread_id = ? ORDER BY started_at DESC LIMIT 1').get(threadId) as any;
+    return r ? this.rowToHand(r) : null;
+  }
+
+  // 目标最近一只手的线程：复用线程时用（§6.1）
+  latestThreadForGoal(goalId: string): string | null {
+    const r = this.db.prepare('SELECT thread_id FROM hands WHERE goal_id = ? AND thread_id IS NOT NULL ORDER BY started_at DESC LIMIT 1').get(goalId) as { thread_id: string } | undefined;
+    return r?.thread_id ?? null;
+  }
+
+  // ---- Chief：键值（§3.2）----
+
+  getChief(key: string): string | null {
+    const r = this.db.prepare('SELECT value FROM chief WHERE key = ?').get(key) as { value: string } | undefined;
+    return r?.value ?? null;
+  }
+
+  setChief(key: string, value: string | null): void {
+    if (value === null) this.db.prepare('DELETE FROM chief WHERE key = ?').run(key);
+    else this.db.prepare('INSERT OR REPLACE INTO chief (key, value) VALUES (?, ?)').run(key, value);
+  }
+
+  // ---- 守卫要的真实计数 ----
+
+  tokensSince(ts: string): number {
+    const r = this.db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ?`).get(ts) as { s: number };
+    return r.s;
+  }
+
+  countItemsSince(type: InboxItem['type'], ts: string): number {
+    const r = this.db.prepare('SELECT COUNT(*) c FROM items WHERE type = ? AND created_at >= ?').get(type, ts) as { c: number };
+    return r.c;
+  }
+
+  countNudgesSince(tier: number, ts: string): number {
+    const r = this.db.prepare('SELECT COUNT(*) c FROM attention WHERE nudge_tier = ? AND ts >= ?').get(tier, ts) as { c: number };
+    return r.c;
+  }
+
+  backupTo(path: string): void {
+    this.db.exec(`VACUUM INTO '${path.replace(/'/g, "''")}'`);
   }
 
   // ---- Attention ----
@@ -240,8 +465,8 @@ export class Store {
 
   // ---- Ledger ----
 
-  insertLedgerEntry(ts: string, kind: 'tokens' | 'wake' | 'interrupt', goalId: string | null, amount: number): void {
-    this.db.prepare('INSERT INTO ledger (ts, kind, goal_id, amount) VALUES (?, ?, ?, ?)').run(ts, kind, goalId, amount);
+  insertLedgerEntry(ts: string, kind: 'tokens' | 'wake' | 'interrupt', goalId: string | null, amount: number, ref: string | null = null): void {
+    this.db.prepare('INSERT INTO ledger (ts, kind, goal_id, amount, ref) VALUES (?, ?, ?, ?, ?)').run(ts, kind, goalId, amount, ref);
   }
 
   // ---- Helpers ----
@@ -262,8 +487,7 @@ export class Store {
       budgetTokens: r.budget_tokens,
       authority: JSON.parse(r.authority),
       record: JSON.parse(r.record),
-      threadId: r.thread_id,
-      worktree: r.worktree,
+      history: r.history ? JSON.parse(r.history) : [],
       createdAt: r.created_at,
       trialUntil: r.trial_until,
       lastReportAt: r.last_report_at,
@@ -299,6 +523,7 @@ export class Store {
       type: r.type,
       goalId: r.goal_id,
       reportId: r.report_id,
+      handId: r.hand_id ?? null,
       status: r.status,
       title: r.title,
       detail: r.detail,
@@ -315,6 +540,32 @@ export class Store {
       publishedAt: r.published_at,
       reaction: r.reaction,
       reactedAt: r.reacted_at,
+    };
+  }
+
+  private rowToWake(r: any): WakeRecord {
+    return {
+      id: r.id, ts: r.ts, reason: JSON.parse(r.reason), urgent: !!r.urgent,
+      flags: r.flags ? JSON.parse(r.flags) : {}, selfNote: r.self_note, tokens: r.tokens, durationMs: r.duration_ms,
+      outcome: r.outcome, toolCallCount: r.tool_call_count ?? 0, endedWith: r.ended_with ?? null, sleepUntil: r.sleep_until ?? null,
+    };
+  }
+
+  private rowToMemory(r: any): MemoryEntry {
+    return {
+      id: r.id, layer: r.layer, text: r.text, sourceType: r.source_type, sourceRef: r.source_ref, confidence: r.confidence,
+      by: r.by, goalId: r.goal_id, tags: JSON.parse(r.tags), status: r.status, supersedes: r.supersedes, supersededBy: r.superseded_by,
+      createdAt: r.created_at, archivedAt: r.archived_at, archivedWhy: r.archived_why, recallCount: r.recall_count, lastRecalledAt: r.last_recalled_at,
+    };
+  }
+
+  private rowToHand(r: any): Hand {
+    return {
+      id: r.id, goalId: r.goal_id, threadId: r.thread_id, state: r.state, what: r.what, why: r.why, isolation: r.isolation,
+      network: !!r.network, worktree: r.worktree, branch: r.branch, baseBranch: r.base_branch, budgetTokens: r.budget_tokens,
+      tokensUsed: r.tokens_used, startedAt: r.started_at, finishedAt: r.finished_at, report: r.report,
+      risk: r.risk ? JSON.parse(r.risk) : null, changes: r.changes ? JSON.parse(r.changes) : null, turnId: r.turn_id,
+      wakeId: r.wake_id, disposed: !!r.disposed,
     };
   }
 
@@ -343,4 +594,9 @@ export class Store {
   close(): void {
     this.db.close();
   }
+}
+
+// FTS5 的 MATCH 语法把引号、星号、AND 这些当操作符；把整段查询当一个短语。
+function ftsQuote(q: string): string {
+  return '"' + q.replace(/"/g, '""') + '"';
 }

@@ -1,0 +1,114 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store/repo.ts';
+import { Memory } from '../src/daemon/memory.ts';
+import { dispatchToolCall, CHIEF_TOOL_SPECS } from '../src/daemon/tools/index.ts';
+import type { ToolContext } from '../src/daemon/tools/types.ts';
+import { DEFAULT_GUARD } from '../src/shared/types.ts';
+
+function setup() {
+  const dir = mkdtempSync(join(tmpdir(), 'antevoro-mem-'));
+  const store = new Store(join(dir, 'store.sqlite'));
+  const memory = new Memory(store, dir);
+  const ctx: ToolContext = {
+    store, memory, guard: { ...DEFAULT_GUARD, maxToolCallsPerWake: 5 }, wakeId: 'wake-t', now: () => new Date('2026-10-27T10:00:00Z'),
+    workspaceRoot: dir, terminalAttached: false, toolCallCount: 0, asleep: false,
+  };
+  return { dir, store, memory, ctx };
+}
+const call = (ctx: ToolContext, tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as any }, ctx);
+const parse = async (p: Promise<{ contentItems: Array<{ text: string }> }>) => JSON.parse((await p).contentItems[0]!.text);
+
+test('remember：来源必填、可信度范围、取代不覆盖；recall 中文全文能命中', async () => {
+  const { memory, store } = setup();
+  const bad = memory.remember({ layer: 'fact', text: 'x', source: { type: 'rumor' as any }, confidence: 0.5 }, 'chief');
+  assert.equal(bad.ok, false);
+  const bad2 = memory.remember({ layer: 'fact', text: 'x', source: { type: 'web' }, confidence: 1.5 }, 'chief');
+  assert.equal(bad2.ok, false);
+  const a = memory.remember({ layer: 'fact', text: '用户在做 antevoro，一个常驻 Mac 的主动 agent', source: { type: 'observed', ref: 'hand-1' }, confidence: 0.8, tags: ['项目'] }, 'chief');
+  assert.ok(a.ok);
+  const b = memory.remember({ layer: 'fact', text: '用户在做 antevoro，代码在 ~/work/mad/antevoro，主分支 main', source: { type: 'user_said' }, confidence: 0.9, supersedes: a.ok ? a.id : '' }, 'chief');
+  assert.ok(b.ok && b.superseded === (a.ok ? a.id : null));
+  assert.equal(store.getMemory(a.ok ? a.id : '')!.status, 'superseded');
+  const hits = memory.recall({ query: '主动 agent' });
+  assert.equal(hits.length, 0, '被取代的默认不返回');
+  const hits2 = memory.recall({ query: '主动 agent', includeSuperseded: true });
+  assert.equal(hits2.length, 1);
+  const hits3 = memory.recall({ query: 'antevoro' });
+  assert.equal(hits3.length, 1);
+  assert.equal(hits3[0]!.source?.type, 'user_said');
+  assert.equal(store.getMemory(hits3[0]!.id)!.recallCount, 1, 'recall 计数');
+  const again = memory.remember({ layer: 'fact', text: 'y', source: { type: 'web' }, confidence: 0.3, supersedes: a.ok ? a.id : '' }, 'chief');
+  assert.equal(again.ok, false, '已被取代的不能再被取代');
+});
+
+test('forget：归档不删；短查询退回 LIKE；经历层可按时间段列', () => {
+  const { memory, store } = setup();
+  const a = memory.remember({ layer: 'experience', text: '早上 9 点前别用第 3 档', source: { type: 'user_reacted' }, confidence: 0.7 }, 'chief');
+  assert.ok(a.ok);
+  assert.equal(memory.forget(a.ok ? a.id : '', '用户改主意了').ok, true);
+  assert.equal(memory.recall({ query: '第 3 档' }).length, 0);
+  assert.equal(memory.recall({ query: '第 3 档', includeArchived: true }).length, 1);
+  assert.equal(memory.recall({ query: '档', includeArchived: true }).length, 1, '两字以内走 LIKE');
+  store.appendEpisode({ ts: '2026-10-26T01:00:00Z', kind: 'signal', refId: null, text: '用户说：看看依赖', meta: {} });
+  store.appendEpisode({ ts: '2026-10-27T01:00:00Z', kind: 'wake', refId: 'w1', text: '唤醒：派了一只手', meta: {} });
+  const eps = memory.recall({ layers: ['episode'], since: '2026-10-27T00:00:00Z' });
+  assert.equal(eps.length, 1);
+  assert.equal(eps[0]!.kind, 'wake');
+});
+
+test('视图：渲染、用户改动被检测并记为经历、未收下前不覆盖', () => {
+  const { memory, store, dir } = setup();
+  memory.remember({ layer: 'fact', text: '用户的工作区在 ~/work', source: { type: 'observed' }, confidence: 0.8, tags: ['环境'] }, 'chief');
+  assert.deepEqual(memory.renderViews(), ['world.md', 'known.md']);
+  const world = readFileSync(join(dir, 'world.md'), 'utf8');
+  assert.match(world, /## 环境/);
+  assert.match(world, /工作区在 ~\/work ⚑/);
+  assert.deepEqual(memory.renderViews(), [], '没变不重写');
+  writeFileSync(join(dir, 'world.md'), world + '\n- 我其实已经换到 ~/code 了\n');
+  const edits = memory.detectUserEdits();
+  assert.equal(edits.length, 1);
+  assert.match(edits[0]!.diff, /\+ - 我其实已经换到 ~\/code 了/);
+  assert.equal(memory.detectUserEdits().length, 0, '同一版改动只记一次');
+  assert.equal(store.getEpisode(edits[0]!.episodeId)!.kind, 'edit');
+  memory.remember({ layer: 'fact', text: '用户换到 ~/code 了', source: { type: 'user_edited', ref: edits[0]!.episodeId }, confidence: 0.9, tags: ['环境'] }, 'chief');
+  assert.deepEqual(memory.renderViews(), [], '用户改过的 world.md 在收下前不覆盖；known.md 没变不重写');
+  memory.ackUserEdits();
+  assert.deepEqual(memory.renderViews(), ['world.md']);
+  assert.match(readFileSync(join(dir, 'world.md'), 'utf8'), /换到 ~\/code/);
+});
+
+test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、审计', async () => {
+  const { ctx, store } = setup();
+  assert.equal(CHIEF_TOOL_SPECS.length, 17);
+  let r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', source: { type: 'web' } }));
+  assert.equal(r.ok, false); assert.match(r.rejected, /confidence/);
+  r = await parse(call(ctx, 'nonexistent', {}));
+  assert.equal(r.ok, false);
+  r = await parse(call(ctx, 'remember', { layer: 'fact', text: '用户喜欢短回复', source: { type: 'user_said' }, confidence: 0.9 }));
+  assert.equal(r.ok, true);
+  r = await parse(call(ctx, 'recall', { query: '短回复' }));
+  assert.equal(r.count, 1);
+  r = await parse(call(ctx, 'sleep', { why: '没事了' }));
+  assert.equal(r.ok, true); assert.equal(ctx.asleep, true);
+  r = await parse(call(ctx, 'recall', { query: 'x' }));
+  assert.equal(r.ok, false); assert.match(r.rejected, /sleep/);
+  const calls = store.listToolCalls('wake-t');
+  assert.equal(calls.length, 6);
+  assert.deepEqual(calls.map((c) => c.outcome), ['rejected', 'rejected', 'accepted', 'accepted', 'accepted', 'rejected']);
+  const { ctx: c2 } = setup();
+  c2.toolCallCount = 5;
+  r = await parse(call(c2, 'recall', { query: 'x' }));
+  assert.match(r.rejected, /上限/);
+});
+
+test('工具：没接上的部件被拒绝而不是崩', async () => {
+  const { ctx } = setup();
+  const r = await parse(call(ctx, 'dispatch_hand', { what: 'x', why: 'y', isolation: 'read_only' }));
+  assert.equal(r.ok, false); assert.match(r.rejected, /没接上/);
+  const g = await parse(call(ctx, 'request_guard_change', { key: 'nope', value: '1', why: 'z' }));
+  assert.match(g.rejected, /没有叫/);
+});

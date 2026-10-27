@@ -6,5 +6,5 @@ dist/
 *.sqlite-wal
 *.sqlite-shm
 .antevoro/
-experiments/step0/runs/
 src/codex/protocol/
+experiments/

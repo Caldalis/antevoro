@@ -141,7 +141,7 @@ test('applyReactions：Y 落地、A 进 known.md、错字母被拒、重复反�
   const store = new Store(join(root, 's.sqlite'));
   const bus = new SignalBus();
   const item = (id: string, type: 'decide' | 'finding', landing: string | null) => store.insertItem({
-    id, type, goalId: null, reportId: null, status: 'pending', title: `t-${id}`, detail: null, source: 'hand', badges: [],
+    id, type, goalId: null, reportId: null, handId: null, status: 'pending', title: `t-${id}`, detail: null, source: 'hand', badges: [],
     rLevel: null, capability: null, options: null, whyNow: null, nudge: 1, landing, undo: null,
     createdAt: new Date().toISOString(), publishedAt: null, reaction: null, reactedAt: null,
   });

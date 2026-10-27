@@ -1,154 +1,127 @@
-import type { Digest, Snapshot, Goal, Trigger, InboxItem, HandState, AttentionEntry, Signal } from '../shared/types.ts';
+import type { Store } from '../store/repo.ts';
+import type { Attention, Goal, Hand, InboxItem } from '../shared/types.ts';
+import type { GuardContext } from './guard.ts';
+import type { GuardValues } from '../shared/types.ts';
+import { describeToolCalls } from './tools/index.ts';
 
-export function renderDigest(
-  wakeId: string,
-  now: Date,
-  lastWakeTs: Date | null,
-  triggers: Array<{ id: string; why: string }>,
-  signals: Signal[],
-  snapshot: Snapshot,
-  urgent: boolean,
-  bootstrap: boolean
-): Digest {
-  const sinceLastWakeMs = lastWakeTs ? now.getTime() - lastWakeTs.getTime() : 0;
+// 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
-  // Derive attention state
-  const attention = deriveAttention(snapshot.attention, now);
+export interface WakeFlags { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; urgent?: boolean }
 
-  // Count recent reactions
-  const lastWakeStr = lastWakeTs?.toISOString() ?? new Date(0).toISOString();
-  const reactionsSinceLastWake = snapshot.items.filter(
-    i => i.reactedAt && i.reactedAt > lastWakeStr
-  ).length;
-
-  // Inbox stats
-  const pending = snapshot.items.filter(i => i.status === 'pending').length;
-  const publishedUnread = snapshot.items.filter(i => i.status === 'published').length;
-  const held = snapshot.items.filter(i => i.status === 'held').length;
-  const roundOpen = snapshot.items.some(i => i.status === 'published');
-
-  // Budget usage (simplified)
-  const dayUsedPct = 0; // TODO: calculate from ledger
-  const monthUsedPct = 0;
-
-  // Guard counters (simplified)
-  const wakesThisHour = 0; // TODO: count from wakes table
-  const urgentWakesToday = 0;
-  const candidatesToday = 0;
-  const nudgesToday = { 3: 0, 4: 0 };
-
-  // Recent self notes (from last N wakes)
-  const recentSelfNotes: Array<{ wakeId: string; ts: string; note: string }> = [];
-
-  // Feedback notes (from reactions since last wake)
-  const feedbackNotes: string[] = [];
-
-  // Pointers (suggest what to read)
-  const pointers: string[] = ['memory/world.md', 'memory/known.md'];
-
-  // Rejected decisions (from last wake)
-  const rejectedDecisions: Array<{ kind: string; why: string }> = [];
-
-  // Orienting state
-  const orienting = snapshot.goals.find(g => g.state === 'orienting');
-
-  // User edits
-  const userEdits: Array<{ path: string; ts: string }> = [];
-
-  // Last inbox read
-  const lastInboxRead = snapshot.attention[0]?.inboxReadAt ?? null;
-
-  const digest: Digest = {
-    wakeId,
-    now: now.toISOString(),
-    sinceLastWakeMs,
-    reason: {
-      triggers,
-      signals: signals.map(s => ({ ...s })),
-    },
-    user: {
-      attention,
-      idleMinutes: deriveIdleMinutes(snapshot.attention, now),
-      lastInboxReadAt: lastInboxRead,
-      reactionsSinceLastWake,
-    },
-    hands: snapshot.hands,
-    inbox: {
-      pending,
-      publishedUnread,
-      roundOpen,
-      heldUntilNextRound: held,
-    },
-    budget: {
-      dayUsedPct,
-      monthUsedPct,
-      dayTokens: snapshot.guard.dailyTokens,
-    },
-    guard: {
-      wakesThisHour,
-      urgentWakesToday,
-      candidatesToday,
-      nudgesToday,
-      quietUntil: null,
-    },
-    pointers,
-    recentSelfNotes,
-    feedbackNotes,
-    rejectedDecisions,
-    urgent,
-    bootstrap,
-    orienting: orienting
-      ? { goalId: orienting.id, observation: null }
-      : null,
-    userEdits,
-    terminalAttached: false,
-  };
-
-  return digest;
+export interface DigestInput {
+  wakeId: string;
+  now: Date;
+  reasons: string[];                 // 内建唤醒与触发器的 why
+  flags: WakeFlags;
+  attention: { state: Attention; idleMinutes: number | null };
+  guardCtx: GuardContext;
+  guard: GuardValues;
+  terminalAttached: boolean;
+  workspaceRoot: string;
 }
 
-function deriveAttention(entries: AttentionEntry[], now: Date): 'focused' | 'gap' | 'away' {
-  if (entries.length === 0) return 'away';
-  const latest = entries[0];
-  if (!latest) return 'away';
-  return latest.state;
+export function renderDigest(store: Store, d: DigestInput): string {
+  const L: string[] = [];
+  const last = store.listWakes(2).find((w) => w.id !== d.wakeId) ?? null;
+  const since = last ? d.now.getTime() - new Date(last.ts).getTime() : null;
+  L.push(`# 唤醒 ${d.wakeId}，${local(d.now)}${since !== null ? `，距上次 ${humanMs(since)}` : '，这是第一次唤醒'}`);
+  L.push(`标志：${['bootstrap', 'consolidation', 'rebuilt', 'heartbeat', 'urgent'].map((k) => `${k}=${!!(d.flags as Record<string, boolean | undefined>)[k]}`).join(' ')} terminalAttached=${d.terminalAttached}`);
+  L.push(`工作区：${d.workspaceRoot}`);
+  L.push('');
+  L.push('## 为什么醒');
+  for (const r of d.reasons) L.push(`- ${r}`);
+  if (d.flags.bootstrap) L.push('- 这是安装后第一次正式唤醒：你对这个用户一无所知，先了解再说话（章程"冷启动"一节）');
+  if (d.flags.consolidation) L.push('- 这是每日整理：回想今天的经历，压成事实与经验，标出矛盾，归档没用的，审视目标，最后给明天的自己写交接（章程"整理"一节）');
+  if (d.flags.rebuilt) L.push('- 你是重建的线程，没有之前的对话记忆：先 recall，世界模型在 world.md、known.md 里');
+  L.push('');
+
+  L.push('## 上次唤醒');
+  if (!last) L.push('（没有）');
+  else {
+    const calls = store.listToolCalls(last.id);
+    L.push(`${local(new Date(last.ts))}，${last.endedWith === 'sleep' ? '以 sleep 收尾' : last.endedWith === 'no_sleep' ? '没有调 sleep 就结束了' : last.endedWith === 'error' ? '出错结束' : '还在进行或未记录'}。你调了：${describeToolCalls(calls)}`);
+    if (last.selfNote) L.push(`你留给自己的话：${last.selfNote.slice(0, 600)}`);
+  }
+  L.push('');
+
+  const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');
+  L.push(`## 目标（${goals.length}）`);
+  if (!goals.length) L.push('（没有目标）');
+  for (const g of goals) L.push(`- ${goalLine(g, store)}`);
+  L.push('');
+
+  const hands = store.listHands({ limit: 12 }).filter((h) => h.state === 'working' || h.state === 'queued' || !h.disposed);
+  L.push(`## 手（${hands.length}）`);
+  if (!hands.length) L.push('（没有在跑或待处置的手）');
+  for (const h of hands) L.push(`- ${handLine(h)}`);
+  L.push('');
+
+  L.push('## 用户');
+  const lastRead = store.listAttention(50).find((a) => a.inboxReadAt)?.inboxReadAt ?? null;
+  L.push(`注意 ${d.attention.state}${d.attention.idleMinutes !== null ? `，空闲 ${d.attention.idleMinutes} 分钟` : '（没有空闲感知）'}，上次看收件箱 ${lastRead ? humanMs(d.now.getTime() - new Date(lastRead).getTime()) + '前' : '未知'}。`);
+  const sinceTs = last?.ts ?? new Date(0).toISOString();
+  const reacted = store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') > sinceTs).slice(0, 12);
+  if (reacted.length) {
+    L.push('自上次唤醒的反应：');
+    for (const i of reacted) L.push(`- ${reactionLine(i)}`);
+  } else L.push('自上次唤醒没有反应。');
+  const notes = store.listEpisodes({ since: sinceTs, kinds: ['reaction'], limit: 10 }).filter((e) => e.meta?.note);
+  for (const n of notes) L.push(`- 时机反馈："${String(n.meta.note).slice(0, 200)}"`);
+  const edits = store.listEpisodes({ since: sinceTs, kinds: ['edit'], limit: 5 });
+  for (const e of edits) L.push(`- 用户直接改了 ${e.refId}（经历 ${e.id}，用 recall 看差异）`);
+  const told = store.listEpisodes({ since: sinceTs, kinds: ['signal'], limit: 20 }).filter((e) => e.meta?.type === 'user.told');
+  for (const e of told) L.push(`- 用户说："${e.text.replace(/^用户说：/, '').slice(0, 300)}"`);
+  L.push('');
+
+  const open = store.listItems({ status: ['pending', 'published', 'held'] });
+  const pending = open.filter((i) => i.status === 'pending').length;
+  const published = open.filter((i) => i.status === 'published').length;
+  const held = open.filter((i) => i.status === 'held').length;
+  L.push('## 收件箱');
+  L.push(`pending ${pending}，published 未读 ${published}，held ${held}。今天候选目标还能发 ${Math.max(0, d.guard.maxCandidatesPerDay - d.guardCtx.candidatesToday)} 条，第 3 档还能用 ${Math.max(0, d.guard.maxNudgesPerDay[3] - d.guardCtx.nudgesToday[3])} 次，第 4 档 ${Math.max(0, d.guard.maxNudgesPerDay[4] - d.guardCtx.nudgesToday[4])} 次；当前注意状态下最高允许第 ${d.guard.maxNudgeTierByAttention[d.attention.state]} 档。`);
+  const unread = open.filter((i) => i.status !== 'held').slice(0, 8);
+  for (const i of unread) L.push(`- [${i.type}] ${i.title.slice(0, 70)}（${i.id}${i.handId ? `，手 ${i.handId}` : ''}）`);
+  L.push('');
+
+  L.push('## 预算与守卫');
+  L.push(`今日 token ${fmt(d.guardCtx.dayTokensUsed)} / ${fmt(d.guard.dailyTokens)}；本月 ${fmt(d.guardCtx.monthTokensUsed)} / ${fmt(d.guard.monthlyTokens)}；本小时唤醒 ${d.guardCtx.wakesThisHour} / ${d.guard.maxChiefWakesPerHour}；这次唤醒最多 ${d.guard.maxToolCallsPerWake} 次工具调用。`);
+  const triggers = store.listTriggers({ state: 'active' });
+  const mine = triggers.filter((t) => t.by === 'chief');
+  L.push(`你约过的醒：${mine.length ? mine.map((t) => `${t.id} ${JSON.stringify(t.when)} "${t.why.slice(0, 40)}"`).join('；') : '（无）'}。系统触发器：${triggers.filter((t) => t.by === 'system').map((t) => `${t.id} ${JSON.stringify(t.when)}`).join('；') || '（无）'}。`);
+  L.push('');
+  L.push('细节用 recall、hand_status 取。读 world.md、known.md 看全貌。做完调 sleep，带上为什么。');
+  return L.join('\n');
 }
 
-function deriveIdleMinutes(entries: AttentionEntry[], now: Date): number {
-  if (entries.length === 0) return 0;
-  const latest = entries[0];
-  if (!latest || latest.state !== 'away') return 0;
-  const idleMs = now.getTime() - new Date(latest.ts).getTime();
-  return Math.floor(idleMs / 60000);
+function goalLine(g: Goal, store: Store): string {
+  const lastHand = store.listHands({ goalId: g.id, limit: 1 })[0];
+  const bits = [`${g.id} [${g.kind}, ${g.state}, by ${g.by}] ${g.statement}`];
+  if (g.hypothesis) bits.push(`假设：${g.hypothesis.slice(0, 80)}`);
+  if (g.serves.length) bits.push(`服务于 ${g.serves.join('、')}`);
+  bits.push(`战绩 Y${g.record.Y} N${g.record.N} E${g.record.E}`);
+  if (lastHand?.startedAt) bits.push(`最近派手 ${humanMs(Date.now() - new Date(lastHand.startedAt).getTime())}前`);
+  return bits.join(' —— ');
 }
 
-export function renderDigestText(digest: Digest): string {
-  const lines: string[] = [];
-  lines.push(`# Wake ${digest.wakeId}`);
-  lines.push(`时间：${digest.now}`);
-  lines.push(`距上次：${Math.floor(digest.sinceLastWakeMs / 1000)}s`);
-  lines.push('');
-  lines.push('## 唤醒原因');
-  for (const t of digest.reason.triggers) {
-    lines.push(`- 触发器 ${t.id}: ${t.why}`);
-  }
-  for (const s of digest.reason.signals) {
-    lines.push(`- 信号 ${s.type} (salience ${s.salience}): ${s.summary}`);
-  }
-  lines.push('');
-  lines.push('## 用户状态');
-  lines.push(`注意力：${digest.user.attention}，空闲 ${digest.user.idleMinutes} 分钟`);
-  lines.push(`反应：${digest.user.reactionsSinceLastWake} 条`);
-  lines.push('');
-  lines.push('## 收件箱');
-  lines.push(`待发布：${digest.inbox.pending}，已发布未读：${digest.inbox.publishedUnread}`);
-  lines.push('');
-  lines.push('## 手');
-  for (const h of digest.hands) {
-    lines.push(`- ${h.goalId}: ${h.status} (${h.mode ?? 'idle'})`);
-  }
-  lines.push('');
-  lines.push('## 预算');
-  lines.push(`日：${digest.budget.dayUsedPct}%，月：${digest.budget.monthUsedPct}%`);
-  return lines.join('\n');
+function handLine(h: Hand): string {
+  const c = h.changes;
+  const changed = c ? `${c.modified.length + c.created.length + c.deleted.length} 个文件，${c.commits.length} 个提交` : '';
+  const risk = h.risk ? `，风险 ${String(h.risk.level)}` : '';
+  return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${risk}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
+}
+
+function reactionLine(i: InboxItem): string {
+  return `${i.reaction} 「${i.title.slice(0, 60)}」（${i.type}，${i.id}）`;
+}
+
+const local = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+const p2 = (n: number) => String(n).padStart(2, '0');
+const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+export function humanMs(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  if (m < 1) return '不到 1 分钟';
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} 小时 ${m % 60} 分`;
+  return `${Math.floor(h / 24)} 天`;
 }

@@ -8,7 +8,7 @@ import { join, resolve, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { renderPrompt, materializeCwd, loadDigestFile } from './lib/render.ts';
 import { validateDecisionSet, type ValidationResult } from './lib/validate.ts';
-import type { DigestFile } from '../../src/shared/types.ts';
+import type { DigestFile } from '../../src/shared/types-step0.ts';
 
 const ROOT = resolve(new URL('../..', import.meta.url).pathname);
 const STEP0 = join(ROOT, 'experiments', 'step0');

@@ -10,7 +10,6 @@ export type Level = 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
 export type RLevel = 'R1' | 'R2' | 'R3';
 export type Nudge = 0 | 1 | 2 | 3 | 4;
 export type GoalState = 'orienting' | 'active' | 'trial' | 'paused' | 'archived' | 'done';
-export type DispatchMode = 'explore' | 'prepare' | 'verify' | 'speculate' | 'sidecar';
 
 export const CAPABILITIES: readonly Capability[] = [
   'files_code', 'git', 'terminal', 'browser', 'messaging', 'calendar', 'desktop_gui', 'payments_publishing',
@@ -55,6 +54,8 @@ export interface Trigger {
   lastFiredAt: string | null;
 }
 
+export interface GoalChange { ts: string; by: 'user' | 'chief' | 'system'; patch: Record<string, unknown>; why: string }
+
 export interface GoalRecord { Y: number; N: number; E: number; undo: number; adversaryReject: number; ignored: number }
 
 export interface Goal {
@@ -72,8 +73,7 @@ export interface Goal {
   budgetTokens: number;
   authority: Record<Capability, Level>;
   record: GoalRecord;
-  threadId: string | null;          // Codex thread ID
-  worktree: string | null;          // worktree 路径
+  history: GoalChange[];            // 每次变更：谁、何时、改了什么、为什么
   createdAt: string;
   trialUntil: string | null;
   lastReportAt: string | null;
@@ -89,6 +89,7 @@ export interface InboxItem {
   type: ItemType;
   goalId: string | null;
   reportId: string | null;
+  handId: string | null;            // decide/finding 来自哪只手
   status: ItemStatus;
   title: string;                    // 一行
   detail: string | null;            // inbox show 看到的细节：diff 摘要、证据、来源
@@ -107,17 +108,6 @@ export interface InboxItem {
   reactedAt: string | null;
 }
 
-export interface HandState {
-  goalId: string;
-  status: 'idle' | 'working' | 'blocked' | 'lost';
-  mode: DispatchMode | null;
-  assignment: string | null;
-  startedAt: string | null;
-  lastReportId: string | null;      // state/reports/<id>.json
-  lastReportAt: string | null;
-  lastReportSummary: string | null;
-  budgetUsedPct: number;
-}
 
 export interface AttentionEntry {
   ts: string;
@@ -144,6 +134,10 @@ export interface GuardValues {
   minCooldownMs: number;
   minEveryMs: number;
   maxTriggersPerGoal: number;
+  maxChiefSilenceHours: number;     // 超过这么久没醒，身体叫一次（§4.7 兜底心跳）
+  maxToolCallsPerWake: number;      // 一次唤醒的工具调用上限
+  minTrialDays: number;             // 试用中的小目标多少天内不许改向；0 关掉
+  consolidationAt: string;          // 每日整理的时刻，"HH:MM" 本地
 }
 
 export const DEFAULT_GUARD: GuardValues = {
@@ -161,112 +155,103 @@ export const DEFAULT_GUARD: GuardValues = {
   minCooldownMs: 15 * 60_000,
   minEveryMs: 60 * 60_000,
   maxTriggersPerGoal: 5,
+  maxChiefSilenceHours: 6,
+  maxToolCallsPerWake: 80,
+  minTrialDays: 3,
+  consolidationAt: '03:30',
 };
 
-/** architecture-v3 §5.2。时钟每次唤醒递给 chief 的东西，以千 token 计。 */
-export interface Digest {
+
+
+
+
+// ---- v3.3 记忆四层（architecture §3）----
+
+export type MemoryLayer = 'fact' | 'experience';
+export type SourceType = 'user_said' | 'user_edited' | 'user_reacted' | 'observed' | 'hand_reported' | 'web' | 'inferred';
+export const SOURCE_TYPES: readonly SourceType[] = ['user_said', 'user_edited', 'user_reacted', 'observed', 'hand_reported', 'web', 'inferred'];
+export type MemoryStatus = 'active' | 'superseded' | 'archived';
+
+export interface MemoryEntry {
+  id: string;
+  layer: MemoryLayer;
+  text: string;
+  sourceType: SourceType;
+  sourceRef: string | null;
+  confidence: number;               // 0..1，心智给
+  by: 'chief' | 'user' | 'system';
+  goalId: string | null;
+  tags: string[];
+  status: MemoryStatus;
+  supersedes: string | null;
+  supersededBy: string | null;
+  createdAt: string;
+  archivedAt: string | null;
+  archivedWhy: string | null;
+  recallCount: number;
+  lastRecalledAt: string | null;
+}
+
+export type EpisodeKind = 'wake' | 'signal' | 'report' | 'reaction' | 'tool_call' | 'system' | 'edit';
+
+export interface Episode {
+  id: string;
+  ts: string;
+  kind: EpisodeKind;
+  refId: string | null;
+  text: string;
+  meta: Record<string, unknown>;
+}
+
+export interface ToolCallRecord {
+  id: string;
   wakeId: string;
-  now: string;                      // ISO 8601 本地时区
-  sinceLastWakeMs: number;
-  reason: { triggers: Array<{ id: string; why: string }>; signals: Signal[] };
-  user: { attention: Attention; idleMinutes: number; lastInboxReadAt: string | null; reactionsSinceLastWake: number };
-  hands: HandState[];
-  inbox: { pending: number; publishedUnread: number; roundOpen: boolean; heldUntilNextRound: number };
-  budget: { dayUsedPct: number; monthUsedPct: number; dayTokens: number };
-  guard: {
-    wakesThisHour: number; urgentWakesToday: number; candidatesToday: number;
-    nudgesToday: { 3: number; 4: number }; quietUntil: string | null;
-  };
-  pointers: string[];
-  recentSelfNotes: Array<{ wakeId: string; ts: string; note: string }>;
-  feedbackNotes: string[];
-  rejectedDecisions: Array<{ kind: string; why: string }>;
+  ts: string;
+  tool: string;
+  args: unknown;
+  outcome: 'accepted' | 'rejected' | 'failed';
+  result: unknown;
+  whyRejected: string | null;
+  durationMs: number;
+}
+
+export type HandStatus = 'queued' | 'working' | 'finished' | 'blocked' | 'failed' | 'stopped' | 'lost';
+
+export interface Hand {
+  id: string;
+  goalId: string | null;
+  threadId: string | null;
+  state: HandStatus;
+  what: string;
+  why: string;
+  isolation: 'worktree' | 'read_only';
+  network: boolean;
+  worktree: string | null;
+  branch: string | null;
+  baseBranch: string | null;
+  budgetTokens: number | null;
+  tokensUsed: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+  report: string | null;            // 手最后一条消息，散文
+  risk: Record<string, unknown> | null;
+  changes: { modified: string[]; created: string[]; deleted: string[]; commits: Array<{ hash: string; message: string }> } | null;
+  turnId: string | null;
+  wakeId: string | null;            // 哪次唤醒派的
+  disposed: boolean;                // 心智已处置（发条目、丢弃或续派）
+}
+
+export interface WakeRecord {
+  id: string;
+  ts: string;
+  reason: unknown;
   urgent: boolean;
-  bootstrap: boolean;
-  orienting: { goalId: string; observation: string | null } | null;
-  userEdits: Array<{ path: string; ts: string }>;
-  terminalAttached: boolean;
+  flags: { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean };
+  selfNote: string | null;
+  tokens: number | null;
+  durationMs: number | null;
+  outcome: string | null;
+  toolCallCount: number;
+  endedWith: 'sleep' | 'no_sleep' | 'error' | null;
+  sleepUntil: string | null;
 }
-
-/** 快照：chief 醒来时 state/ 目录里的东西。实验里由 digest 文件携带，时钟里由库渲染。 */
-export interface Snapshot {
-  goals: Goal[];
-  triggers: Trigger[];
-  items: InboxItem[];               // 未关闭的条目（pending/published/held），已反应的只保留最近几条给上下文
-  hands: HandState[];
-  reports: Record<string, unknown>; // reportId → HandReport 原文（手交的）
-  attention: AttentionEntry[];      // 最近 N 条
-  guard: GuardValues;
-  workspace: { roots: string[]; excludedApps: string[]; provider: string };
-}
-
-/** experiments/step0/digests/*.json 的文件形状。 */
-export interface DigestFile {
-  digest: Digest;
-  snapshot: Snapshot;
-  memory: { world: string; known: string };   // 两份 markdown 的全文
-  scenario: { title: string; watch: string[] };  // 给打分的人看的"考察点"，不给 chief
-  provenance: { observed: string[]; assumed: string[] };  // 哪些来自真实机器，哪些是为实验假定的
-}
-
-// ---- 决定集与报告的 TS 形状（与 schema 同步，由 test/schemas.test.ts 守住）----
-
-export type Decision =
-  | { kind: 'goal.propose'; statement: string; tags: string[]; dependsOn: string[] | null; why: string }
-  | { kind: 'goal.derive'; serves: string[]; statement: string; hypothesis: string; tags: string[]; roots: string[] | null; dependsOn: string[] | null; why: string }
-  | { kind: 'goal.retarget'; goalId: string; serves: string[] | null; statement: string | null; hypothesis: string | null; why: string }
-  | { kind: 'goal.merge'; into: string; from: string[]; why: string }
-  | { kind: 'goal.dispatch'; goalId: string; assignment: string; mode: DispatchMode; budgetTokens: number; deadline: string | null; network: boolean; speculateN: number | null; why: string }
-  | { kind: 'goal.update'; goalId: string; patch: { state: GoalState | null; priority: number | null; tags: string[] | null; dependsOn: string[] | null; roots: string[] | null }; why: string }
-  | { kind: 'goal.steer'; goalId: string; message: string; why: string }
-  | { kind: 'goal.stop'; goalId: string; why: string }
-  | { kind: 'trigger.create'; trigger: { goalId: string | null; why: string; when: When; deliver: string; coalesceMs: number; cooldownMs: number; maxFires: number | null; expiresAt: string | null; tokensPerFire: number | null } }
-  | { kind: 'trigger.update'; id: string; patch: { why: string | null; when: When | null; deliver: string | null; coalesceMs: number | null; cooldownMs: number | null; maxFires: number | null; expiresAt: string | null; state: 'active' | 'disabled' | null }; why: string }
-  | { kind: 'trigger.delete'; id: string; why: string }
-  | { kind: 'inbox.publish'; itemId: string; whyNow: string; round: 'now' | 'next'; nudge: Nudge }
-  | { kind: 'inbox.hold'; itemId: string; until: string; why: string }
-  | { kind: 'inbox.drop'; itemId: string; why: string }
-  | { kind: 'inbox.alert'; itemId: string; why: string }
-  | { kind: 'memory.patch'; file: 'world.md'; section: string; text: string; why: string }
-  | { kind: 'ask.user'; goalId: string | null; question: string; options: string[]; blocking: boolean; deliver: 'terminal' | 'inbox'; why: string }
-  | { kind: 'authority.propose'; goalId: string; capability: Capability; to: Level; why: string }
-  | { kind: 'guard.request'; key: keyof GuardValues | string; value: string; why: string }
-  | { kind: 'sleep'; until: string | null; why: string }
-  | { kind: 'noop'; why: string };
-
-export interface DecisionSet { decisions: Decision[]; selfNote: string }
-
-export type Recipe =
-  | { kind: 'git.merge'; worktree: string; branch: string; into: string; ff: boolean }
-  | { kind: 'git.push'; cwd: string; remote: string; branch: string; force: boolean }
-  | { kind: 'fs.apply'; from: string; to: string; files: string[] }
-  | { kind: 'shell'; cmd: string; cwd: string; sandbox: 'read-only' | 'workspace-write' }
-  | { kind: 'http'; method: string; url: string; body: string | null }
-  | { kind: 'lark.send'; chatId: string; draft: string }
-  | { kind: 'agent'; instructions: string; capabilities: Capability[]; writableRoots: string[]; network: boolean };
-
-export type Postcondition =
-  | { kind: 'shell'; cmd: string; cwd: string; expectExit: number | null; expectStdout: string | null }
-  | { kind: 'ci'; repo: string; workflow: string; ref: string; expect: 'green'; timeoutMs: number }
-  | { kind: 'file'; path: string; exists: boolean; sha256: string | null }
-  | { kind: 'http'; method: string; url: string; expectStatus: number };
-
-export interface PreparedAction {
-  id: string; description: string; capability: Capability; rLevel: RLevel;
-  artifacts: { worktree: string | null; branch: string | null; draft: string | null; files: string[] | null };
-  evidence: { diffStat: string | null; tests: { cmd: string; passed: boolean; output: string } | null; postconditions: Postcondition[] };
-  landing: Recipe; undo: Recipe | null;
-}
-
-export interface HandReport {
-  status: 'progressing' | 'blocked' | 'done' | 'failed';
-  summary: string;
-  findings: Array<{ title: string; summary: string; source: string; confidence: number; category: string }>;
-  preparedActions: PreparedAction[];
-  questions: Array<{ text: string; why: string; blocking: boolean; options: string[] }>;
-  candidateGoals: Array<{ statement: string; tags: string[]; why: string }>;
-  worldNotes: Array<{ section: string; text: string }>;
-  nextWake: { when: string; why: string } | null;
-}
-
-export interface Verdict { verdict: 'approve' | 'reject'; reasons: string[]; checked: string[]; unverifiable: string[] }

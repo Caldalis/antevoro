@@ -8,7 +8,7 @@ import { WorktreeManager } from './worktree.ts';
 import { ClockSource } from './sources/clock.ts';
 import { SpoolSource, repliesDir, writeAtomic, type ReactRequest } from './sources/spool.ts';
 import { applyReactions } from './reactions.ts';
-import type { Snapshot } from '../shared/types.ts';
+import type { Snapshot } from '../shared/types-step0.ts';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 

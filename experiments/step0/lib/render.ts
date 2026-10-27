@@ -2,7 +2,7 @@
 // architecture-v3 §5.1、§5.2。codex exec 没有 additionalContext，known/world 摘录与信号摘要直接内联。
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Digest, DigestFile, Snapshot } from '../../../src/shared/types.ts';
+import type { Digest, DigestFile, Snapshot } from '../../../src/shared/types-step0.ts';
 
 const fmt = (iso: string) => {
   const d = new Date(iso);

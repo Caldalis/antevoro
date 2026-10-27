@@ -21,9 +21,7 @@ export async function wakeChief(
   const startMs = Date.now();
   const charter = readFileSync(`${memoryDir}/charter.md`, 'utf8');
   const goals = store.listGoals();
-  const notes = store.listWakes(5)
-    .map((w: { self_note: string | null }) => w.self_note)
-    .filter((n): n is string => !!n);
+  const notes = store.listWakes(5).map((w) => w.selfNote).filter((n): n is string => !!n);
   const reacted = store.listItems({ status: ['reacted'] }).slice(0, 8);
   const prompt = renderDigestText(digest, goals, notes, worktreeManager.getWorkspaceRoot(), reacted);
   let tokens: number | null = null;
@@ -165,7 +163,7 @@ function insertItem(store: Store, d: ItemDraft): void {
   const goalId = d.goalId && store.getGoal(d.goalId) ? d.goalId : null;
   store.insertItem({
     id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    type: d.type, goalId, reportId: null, status: 'pending',
+    type: d.type, goalId, reportId: null, handId: null, status: 'pending',
     title: d.title, detail: d.detail, source: 'hand', badges: [],
     rLevel: null, capability: null, options: d.options, whyNow: d.whyNow, nudge: d.nudge,
     landing: d.landing ?? null, undo: null,
@@ -177,11 +175,8 @@ function recordWake(
   store: Store, digest: Digest, startMs: number, decisions: unknown[],
   selfNote: string, tokens: number | null, outcome: string
 ): void {
-  store.insertWake({
-    id: digest.wakeId, ts: digest.now, reason: digest.reason, urgent: digest.urgent,
-    digestHash: `${digest.now}-${digest.reason.triggers.length}`,
-    decisions, selfNote, tokens, durationMs: Date.now() - startMs, outcome,
-  });
+  store.insertWake({ id: digest.wakeId, ts: digest.now, reason: digest.reason, urgent: digest.urgent, digestHash: `${digest.now}-${digest.reason.triggers.length}`, flags: {} });
+  store.finishWake(digest.wakeId, { selfNote, tokens, durationMs: Date.now() - startMs, outcome, toolCallCount: decisions.length, endedWith: null, sleepUntil: null });
 }
 
 function formatChanges(c: { modified: string[]; created: string[]; deleted: string[]; commits: Array<{ hash: string; message: string }> }): string {

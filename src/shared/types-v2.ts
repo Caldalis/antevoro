@@ -1,6 +1,7 @@
 // 开放式架构：AI 自主规划，守门员评估风险
 
-import type { Signal, Trigger, Goal, InboxItem, HandState, AttentionEntry, GuardValues, Snapshot } from './types.ts';
+import type { Signal, Trigger, Goal, InboxItem, AttentionEntry, GuardValues } from './types.ts';
+import type { HandState, Snapshot } from './types-step0.ts';
 
 // ---- Chief 的战略思考（替代固定的 DecisionSet）----
 

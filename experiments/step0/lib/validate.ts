@@ -2,7 +2,7 @@
 // 第 0 步用它给每条决定打"时钟会不会执行"的标记，被拒的原因回灌到下一份摘要的 rejectedDecisions。
 import { readFileSync } from 'node:fs';
 import { Ajv, type ValidateFunction } from 'ajv';
-import type { Decision, DecisionSet, Digest, Snapshot, Goal, Level, Capability } from '../../../src/shared/types.ts';
+import type { Decision, DecisionSet, Digest, Snapshot, Goal, Level, Capability } from '../../../src/shared/types-step0.ts';
 
 const schemaPath = new URL('../../../src/codex/schemas/decision-set.schema.json', import.meta.url);
 let compiled: ValidateFunction | null = null;

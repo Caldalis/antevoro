@@ -1,0 +1,146 @@
+import type { ToolDef, ToolContext } from './types.ts';
+import { obj, str, num, arr, enumOf } from './types.ts';
+import type { Goal, GoalState } from '../../shared/types.ts';
+import { CAPABILITIES } from '../../shared/types.ts';
+import { resolve } from 'node:path';
+
+// 目标两件：提、改（architecture-v3 §5.3）。图不是树：small 以 serves 挂在 top 上，无父指针（D41）。
+
+const DEFAULT_SMALL_BUDGET = 500_000;
+
+function levelRank(l: string): number { return Number(l.slice(1)); }
+
+function lowestAuthority(tops: Goal[]): Goal['authority'] {
+  const out = {} as Goal['authority'];
+  for (const c of CAPABILITIES) {
+    const ranks = tops.map((t) => levelRank(t.authority[c] ?? 'L0'));
+    out[c] = `L${Math.min(...ranks)}` as Goal['authority'][typeof c];
+  }
+  return out;
+}
+
+export function defaultAuthority(): Goal['authority'] {
+  return {
+    files_code: 'L2', git: 'L2', terminal: 'L2', browser: 'L2',
+    messaging: 'L1', calendar: 'L1', desktop_gui: 'L0', payments_publishing: 'L0',
+  };
+}
+
+function checkRoots(roots: string[], workspaceRoot: string): string | null {
+  for (const r of roots) {
+    const abs = resolve(r);
+    if (!abs.startsWith(workspaceRoot)) return `roots 里的 ${r} 不在工作区 ${workspaceRoot} 内`;
+  }
+  return null;
+}
+
+export const proposeGoal: ToolDef = {
+  spec: {
+    type: 'function', name: 'propose_goal',
+    description: '提一个目标。kind=top 是候选总目标：进收件箱，用户 Y 才建，受每日上限；kind=small 是你推进某个总目标的假设：直接建为 trial，用 serves 挂在一个或多个 top 上，必须带 hypothesis。',
+    inputSchema: obj({
+      kind: enumOf(['top', 'small'], ''),
+      statement: str('一句话目标'),
+      hypothesis: str('small 必填：为什么做这件事能推进它服务的总目标'),
+      serves: arr(str(''), 'small 必填：服务于哪些 top 目标的 id'),
+      tags: arr(str(''), ''),
+      roots: arr(str(''), '它能碰的目录，须在工作区内；留空继承'),
+      why: str('为什么现在提'),
+    }, ['kind', 'statement', 'why']),
+  },
+  handle(a, ctx) {
+    const statement = String(a.statement).trim();
+    if (!statement) return { ok: false, rejected: 'statement 不能为空' };
+    const now = ctx.now();
+    if (a.kind === 'top') {
+      if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
+      return ctx.inbox.publish({
+        type: 'candidate', title: statement, detail: a.why, whyNow: a.why, nudge: 1, goalId: null, handId: null, source: 'chief', memoryIds: [],
+      });
+    }
+    const serves: string[] = Array.isArray(a.serves) ? a.serves : [];
+    if (!serves.length) return { ok: false, rejected: 'small 必须用 serves 挂在至少一个 top 目标上' };
+    if (!a.hypothesis?.trim()) return { ok: false, rejected: 'small 必须带 hypothesis' };
+    const tops: Goal[] = [];
+    for (const id of serves) {
+      const g = ctx.store.getGoal(id);
+      if (!g) return { ok: false, rejected: `serves 里的 ${id} 不存在` };
+      if (g.kind !== 'top') return { ok: false, rejected: `${id} 不是 top 目标，small 只能服务于 top` };
+      if (g.state !== 'active') return { ok: false, rejected: `${id} 的状态是 ${g.state}，不是 active` };
+      tops.push(g);
+    }
+    const roots: string[] = Array.isArray(a.roots) ? a.roots : [];
+    const rootErr = checkRoots(roots, ctx.workspaceRoot);
+    if (rootErr) return { ok: false, rejected: rootErr };
+    const id = `goal-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const trialDays = Math.max(ctx.guard.minTrialDays, 1);
+    const goal: Goal = {
+      id, kind: 'small', by: 'chief', statement, hypothesis: String(a.hypothesis).trim(), serves,
+      tags: Array.isArray(a.tags) ? a.tags : [], dependsOn: [], roots, state: 'trial', priority: 50,
+      budgetTokens: DEFAULT_SMALL_BUDGET, authority: lowestAuthority(tops),
+      record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 },
+      history: [{ ts: now.toISOString(), by: 'chief', patch: { state: 'trial' }, why: String(a.why) }],
+      createdAt: now.toISOString(), trialUntil: new Date(now.getTime() + trialDays * 86_400_000).toISOString(),
+      lastReportAt: null, lastAcceptedAt: null, note: null,
+    };
+    ctx.store.insertGoal(goal);
+    ctx.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智提出小目标 ${id}：${statement}（假设：${goal.hypothesis}）`, meta: { why: a.why } });
+    ctx.inbox?.publish({ type: 'status', title: `新的小目标：${statement}`, detail: `假设：${goal.hypothesis}\n服务于：${serves.join('、')}\n为什么：${a.why}`, whyNow: a.why, nudge: 0, goalId: id, handId: null, source: 'chief', memoryIds: [] });
+    return { ok: true, goal_id: id, state: 'trial', trial_until: goal.trialUntil };
+  },
+};
+
+const PATCHABLE = ['state', 'statement', 'hypothesis', 'serves', 'priority', 'roots'] as const;
+const STATES: GoalState[] = ['active', 'trial', 'paused', 'archived', 'done'];
+
+export const updateGoal: ToolDef = {
+  spec: {
+    type: 'function', name: 'update_goal',
+    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。',
+    inputSchema: obj({
+      id: str('目标 id'),
+      patch: obj({
+        state: enumOf(STATES, ''), statement: str(''), hypothesis: str(''), serves: arr(str(''), ''), priority: num('1 最高'), roots: arr(str(''), ''),
+      }),
+      why: str('为什么改'),
+    }, ['id', 'patch', 'why']),
+  },
+  handle(a, ctx) {
+    const g = ctx.store.getGoal(a.id);
+    if (!g) return { ok: false, rejected: `目标 ${a.id} 不存在` };
+    const patch: Record<string, unknown> = {};
+    for (const k of PATCHABLE) if (a.patch[k] !== undefined) patch[k] = a.patch[k];
+    if (!Object.keys(patch).length) return { ok: false, rejected: 'patch 为空' };
+    if (patch.roots) { const e = checkRoots(patch.roots as string[], ctx.workspaceRoot); if (e) return { ok: false, rejected: e }; }
+    if (patch.serves) {
+      for (const id of patch.serves as string[]) {
+        const t = ctx.store.getGoal(id);
+        if (!t || t.kind !== 'top') return { ok: false, rejected: `serves 里的 ${id} 不是存在的 top 目标` };
+      }
+    }
+    const now = ctx.now();
+    if (g.kind === 'top' && (patch.statement !== undefined || patch.state === 'archived' || patch.state === 'done')) {
+      if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
+      const r = ctx.inbox.publish({
+        type: 'decide', title: `改总目标「${g.statement.slice(0, 40)}」：${Object.entries(patch).map(([k, v]) => `${k} → ${JSON.stringify(v)}`).join('，')}`,
+        detail: `为什么：${a.why}`, whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
+      });
+      if (!r.ok) return r;
+      // 落地说明：daemon 在用户 Y 时应用这个 patch
+      ctx.store.updateItem(r.itemId, { landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch }) });
+      return { ok: true, pending_user: true, item_id: r.itemId, note: '总目标的这类改动要用户 Y' };
+    }
+    if (g.kind === 'small' && g.state === 'trial' && g.trialUntil && g.trialUntil > now.toISOString() && (patch.serves !== undefined || patch.hypothesis !== undefined)) {
+      return { ok: false, rejected: `${g.id} 还在试用期（到 ${g.trialUntil.slice(0, 10)}），不能改向；守卫 minTrialDays=${ctx.guard.minTrialDays}` };
+    }
+    ctx.store.updateGoal(g.id, { ...patch, history: [...g.history, { ts: now.toISOString(), by: 'chief', patch, why: String(a.why) }] } as Partial<Goal>);
+    ctx.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: g.id, text: `心智改了目标 ${g.id}：${JSON.stringify(patch)}。为什么：${a.why}`, meta: {} });
+    return { ok: true, goal_id: g.id, applied: patch };
+  },
+};
+
+export function applyGoalPatch(ctx: Pick<ToolContext, 'store' | 'now'>, goalId: string, patch: Record<string, unknown>, by: 'user' | 'chief' | 'system', why: string): void {
+  const g = ctx.store.getGoal(goalId);
+  if (!g) return;
+  ctx.store.updateGoal(goalId, { ...patch, history: [...g.history, { ts: ctx.now().toISOString(), by, patch, why }] } as Partial<Goal>);
+}

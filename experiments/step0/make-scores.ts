@@ -4,7 +4,7 @@
 import { readdirSync, readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DecisionVerdict, ValidationResult } from './lib/validate.ts';
-import type { Decision } from '../../src/shared/types.ts';
+import type { Decision } from '../../src/shared/types-step0.ts';
 
 const STEP0 = join(new URL('../..', import.meta.url).pathname, 'experiments', 'step0');
 const args = process.argv.slice(2);
