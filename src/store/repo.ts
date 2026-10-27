@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -33,13 +33,38 @@ export class Store {
     this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
   }
 
-  // v1（10-24 到 10-26 的库）升到 v2：给旧表补列。新表由 SCHEMA_SQL 的 IF NOT EXISTS 建。
+  // 迁移。v1（10-24 到 10-26 的库）→ v2：旧表补列、reports 放宽；v2 → v3：修 v2 迁移改坏的 items 外键。
+  // 重命名表时必须开 legacy_alter_table：否则 SQLite 会把别的表里指向它的外键一起改名（v2 迁移就是这样把 items 弄坏的）。
   private migrate(): void {
     const version = this.db.pragma('user_version', { simple: true }) as number;
     if (version >= SCHEMA_VERSION) return;
-    const has = (table: string) => !!this.db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).get(table);
-    const cols = (table: string) => (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
-    const add = (table: string, col: string, decl: string) => { if (has(table) && !cols(table).includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`); };
+    this.db.pragma('foreign_keys = OFF');
+    this.db.pragma('legacy_alter_table = ON');
+    try {
+      this.db.transaction(() => {
+        if (version < 2) this.migrateV1();
+        if (version < 3) { this.repairItemsFk(); this.rebuildAttention(); }
+      })();
+    } finally {
+      this.db.pragma('legacy_alter_table = OFF');
+      this.db.pragma('foreign_keys = ON');
+    }
+  }
+
+  private hasTable(name: string): boolean {
+    return !!this.db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).get(name);
+  }
+
+  private tableSql(name: string): string {
+    return (this.db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name=?`).get(name) as { sql: string } | undefined)?.sql ?? '';
+  }
+
+  private columns(table: string): string[] {
+    return (this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((c) => c.name);
+  }
+
+  private migrateV1(): void {
+    const add = (table: string, col: string, decl: string) => { if (this.hasTable(table) && !this.columns(table).includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`); };
     add('goals', 'history', "TEXT NOT NULL DEFAULT '[]'");
     add('items', 'hand_id', 'TEXT');
     add('wakes', 'flags', "TEXT NOT NULL DEFAULT '{}'");
@@ -47,17 +72,36 @@ export class Store {
     add('wakes', 'ended_with', 'TEXT');
     add('wakes', 'sleep_until', 'TEXT');
     add('ledger', 'ref', 'TEXT');
-    if (has('reports') && !cols('reports').includes('goal_id')) { /* 旧表已有 */ }
-    if (has('reports')) {
-      // v1 的 reports.goal_id NOT NULL 且外键到 goals；v2 允许空。重建一次。
-      const info = this.db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='reports'`).get() as { sql: string };
-      if (/goal_id TEXT NOT NULL/.test(info.sql)) {
-        this.db.exec(`ALTER TABLE reports RENAME TO reports_v1`);
-        this.db.exec(`CREATE TABLE reports (id TEXT PRIMARY KEY, goal_id TEXT, thread_id TEXT NOT NULL, turn_id TEXT, ts TEXT NOT NULL, body TEXT NOT NULL)`);
-        this.db.exec(`INSERT INTO reports SELECT id, goal_id, thread_id, turn_id, ts, body FROM reports_v1`);
-        this.db.exec(`DROP TABLE reports_v1`);
-      }
+    if (this.hasTable('reports') && /goal_id TEXT NOT NULL/.test(this.tableSql('reports'))) {
+      this.db.exec(`ALTER TABLE reports RENAME TO reports_v1`);
+      this.db.exec(`CREATE TABLE reports (id TEXT PRIMARY KEY, goal_id TEXT, thread_id TEXT NOT NULL, turn_id TEXT, ts TEXT NOT NULL, body TEXT NOT NULL)`);
+      this.db.exec(`INSERT INTO reports SELECT id, goal_id, thread_id, turn_id, ts, body FROM reports_v1`);
+      this.db.exec(`DROP TABLE reports_v1`);
     }
+  }
+
+  // items 的外键被 v2 迁移改成了指向已删除的 reports_v1：按现行 schema 重建 items，数据原样搬过去
+  private repairItemsFk(): void {
+    if (!this.hasTable('items') || !/REFERENCES "?reports_v1"?/.test(this.tableSql('items'))) return;
+    const body = /CREATE TABLE IF NOT EXISTS items \(([\s\S]*?)\n\);/.exec(SCHEMA_SQL)?.[1];
+    if (!body) throw new Error('schema.sql 里找不到 items 的定义');
+    const cols = this.columns('items').join(', ');
+    this.db.exec(`CREATE TABLE items_new (${body}\n)`);
+    this.db.exec(`INSERT INTO items_new (${cols}) SELECT ${cols} FROM items`);
+    this.db.exec(`DROP TABLE items`);
+    this.db.exec(`ALTER TABLE items_new RENAME TO items`);
+  }
+
+  // v1/v2 的 attention 以 ts 为主键，同一毫秒两条投递就撞：改成自增 id
+  private rebuildAttention(): void {
+    if (!this.hasTable('attention') || !/ts TEXT PRIMARY KEY/.test(this.tableSql('attention'))) return;
+    const body = /CREATE TABLE IF NOT EXISTS attention \(([\s\S]*?)\n\);/.exec(SCHEMA_SQL)?.[1];
+    if (!body) throw new Error('schema.sql 里找不到 attention 的定义');
+    const cols = this.columns('attention').join(', ');
+    this.db.exec(`CREATE TABLE attention_new (${body}\n)`);
+    this.db.exec(`INSERT INTO attention_new (${cols}) SELECT ${cols} FROM attention`);
+    this.db.exec(`DROP TABLE attention`);
+    this.db.exec(`ALTER TABLE attention_new RENAME TO attention`);
   }
 
   // 给测试和 CLI 的只读查询
@@ -252,6 +296,11 @@ export class Store {
   countWakesSince(ts: string, onlyUrgent = false): number {
     const r = this.db.prepare(`SELECT COUNT(*) c FROM wakes WHERE ts >= ?${onlyUrgent ? ' AND urgent = 1' : ''}`).get(ts) as { c: number };
     return r.c;
+  }
+
+  // daemon 死在唤醒中途：ended_with 为空的都要收尾
+  listUnfinishedWakes(): WakeRecord[] {
+    return (this.db.prepare('SELECT * FROM wakes WHERE ended_with IS NULL ORDER BY ts DESC').all() as any[]).map((r) => this.rowToWake(r));
   }
 
   lastWakeTs(): string | null {
@@ -449,7 +498,12 @@ export class Store {
   }
 
   listAttention(limit: number): AttentionEntry[] {
-    return (this.db.prepare('SELECT * FROM attention ORDER BY ts DESC LIMIT ?').all(limit) as any[]).map(r => this.rowToAttention(r));
+    return (this.db.prepare('SELECT * FROM attention ORDER BY ts DESC, id DESC LIMIT ?').all(limit) as any[]).map(r => this.rowToAttention(r));
+  }
+
+  // 梯子投递换来了反应：回填延迟（§8.4）
+  recordReactionDelay(attentionId: number, ms: number): void {
+    this.db.prepare('UPDATE attention SET reacted_after_ms = ? WHERE id = ? AND reacted_after_ms IS NULL').run(ms, attentionId);
   }
 
   // ---- Guard ----
@@ -571,6 +625,7 @@ export class Store {
 
   private rowToAttention(r: any): AttentionEntry {
     return {
+      id: r.id,
       ts: r.ts,
       state: r.state,
       source: r.source,

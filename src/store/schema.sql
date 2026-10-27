@@ -127,7 +127,8 @@ CREATE TABLE IF NOT EXISTS wakes (
 CREATE INDEX IF NOT EXISTS idx_wakes_ts ON wakes(ts DESC);
 
 CREATE TABLE IF NOT EXISTS attention (
-  ts TEXT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
   state TEXT NOT NULL CHECK(state IN ('focused', 'gap', 'away')),
   source TEXT NOT NULL,
   inbox_read_at TEXT,
@@ -135,6 +136,7 @@ CREATE TABLE IF NOT EXISTS attention (
   nudge_item_id TEXT,
   reacted_after_ms INTEGER
 );
+CREATE INDEX IF NOT EXISTS idx_attention_ts ON attention(ts DESC);
 
 CREATE TABLE IF NOT EXISTS ledger (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

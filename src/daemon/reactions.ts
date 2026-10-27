@@ -32,8 +32,8 @@ export function applyReactions(deps: ReactionDeps, req: ReactRequest): ReactOutc
     out.push({ ...base, ...r });
     if (r.ok) {
       store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户对「${item.title.slice(0, 80)}」（${item.type}）反应 ${p.reaction}${p.text ? `：${p.text}` : ''}。${r.detail}`, meta: { reaction: p.reaction, type: item.type, itemId: item.id, goalId: item.goalId, handId: item.handId } });
-      const first = store.listAttention(50).find((a) => a.nudgeItemId === item.id && a.reactedAfterMs === null);
-      if (first) store.raw().prepare('UPDATE attention SET reacted_after_ms = ? WHERE ts = ?').run(Date.now() - new Date(first.ts).getTime(), first.ts);
+      const first = store.listAttention(200).find((a) => a.nudgeItemId === item.id && a.reactedAfterMs === null);
+      if (first?.id !== undefined) store.recordReactionDelay(first.id, Date.now() - new Date(first.ts).getTime());
     }
   }
   if (req.note.trim()) {

@@ -40,7 +40,8 @@ function pnpmStore(): PnpmStore {
   return pnpmStoreCache;
 }
 
-// 给跑手的进程（app-server 或 codex sandbox）加的环境：pnpm 用主 store；关掉 git 自动维护，否则提交后写主 .git 的 packed-refs 被拦
+// 给跑手的进程（app-server 或 codex sandbox）加的环境：pnpm 用主 store；关掉 git 自动维护，免得提交后 gc 去写主 .git 的 pack。
+// 提交时的 packed-refs.lock 警告与此无关：git 建新引用要拿这把锁核对 packed-refs，放开那一个文件即可（10-27 实测）
 export function handEnv(): Record<string, string> {
   const root = pnpmStore().root;
   return {
@@ -93,7 +94,8 @@ export class WorktreeManager {
       const common = gitPath(ctx.path, '--git-common-dir');
       const own = gitPath(ctx.path, '--git-dir');
       const ns = ctx.workBranch.split('/')[0] || 'work';
-      writeRoots.push(join(common, 'objects'), own, join(common, 'refs', 'heads', ns), join(common, 'logs', 'refs', 'heads', ns));
+      // packed-refs.lock：git 建新引用时要拿这把锁核对，拿不到只是警告；放开它消掉警告。packed-refs 本身仍写不了。
+      writeRoots.push(join(common, 'objects'), own, join(common, 'refs', 'heads', ns), join(common, 'logs', 'refs', 'heads', ns), join(common, 'packed-refs.lock'));
     }
     writeRoots.push(...pnpmStore().writable);
     return { base: ctx ? ':workspace' : ':read-only', writeRoots, denyPaths: secretPaths(this.workspaceRoot), network, envExclude: [...ENV_EXCLUDE] };

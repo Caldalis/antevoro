@@ -14,7 +14,7 @@ import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention } from './attention.ts';
 import { applyReactions, addUserGoal } from './reactions.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
-import { ensureStoreDefaults, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE } from './init.ts';
+import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE } from './init.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
 
@@ -68,6 +68,7 @@ export class Daemon {
   async start(): Promise<void> {
     this.log(`[daemon] starting; workspace ${this.workspaceRoot}`);
     const { firstRun } = ensureStoreDefaults(this.store, this.guard, new Date());
+    this.closeUnfinishedWakes();
     await this.startAppServer();
     this.chief = new Chief({
       store: this.store, memory: this.memory, guard: this.guard, appServer: this.appServer, config: this.cfg,
@@ -151,6 +152,7 @@ export class Daemon {
         const outcomes = applyReactions({ store: this.store, bus: this.bus, guard: this.guard, workspaceRoot: this.workspaceRoot }, req);
         for (const o of outcomes) this.log(`[react] ${o.reaction} ${o.itemId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
         this.inbox.renderBadge();
+        syncConsolidationTrigger(this.store, this.guard, new Date());   // 用户可能 Y 了改 consolidationAt 的条目
         reply = outcomes;
       } else {
         const g = addUserGoal(this.store, req.statement, new Date().toISOString());
@@ -251,6 +253,16 @@ export class Daemon {
       if (isBuiltin(id)) continue;
       const t = this.store.listTriggers().find((x) => x.id === id);
       if (t) this.store.updateTrigger(id, { fires: t.fires + 1, lastFiredAt: now.toISOString() });
+    }
+  }
+
+  // 上次 daemon 死在唤醒中途：按出错收尾，工具调用记录还在，下一份摘要能看到（§10）
+  private closeUnfinishedWakes(): void {
+    for (const w of this.store.listUnfinishedWakes()) {
+      const calls = this.store.listToolCalls(w.id);
+      this.store.finishWake(w.id, { selfNote: null, tokens: null, durationMs: 0, outcome: 'daemon 重启时这次唤醒还没结束', toolCallCount: calls.length, endedWith: 'error', sleepUntil: null });
+      this.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: w.id, text: `唤醒 ${w.id} 没有正常结束：daemon 在它进行中重启了（调过 ${calls.map((c) => c.tool).join('、') || '没有工具'}）`, meta: {} });
+      this.log(`[daemon] closed unfinished wake ${w.id}`);
     }
   }
 

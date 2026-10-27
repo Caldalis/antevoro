@@ -105,5 +105,17 @@ export function ensureStoreDefaults(store: Store, guard: Guard, now: Date): { fi
   }
   // 旧版手工插的触发器：user.told 现在是内建唤醒
   for (const t of triggers) if (t.id === 'user-told' || t.id === 'test-clock-wake') store.deleteTrigger(t.id);
+  syncConsolidationTrigger(store, guard, now);
   return { firstRun };
+}
+
+// 守卫的 consolidationAt 改了（用户或经条目），整理触发器的锚点跟着动
+export function syncConsolidationTrigger(store: Store, guard: Guard, now: Date): void {
+  const t = store.listTriggers().find((x) => x.id === CONSOLIDATION_TRIGGER_ID);
+  if (!t || !('every' in t.when)) return;
+  const want = nextLocalTime(guard.values().consolidationAt, now);
+  const have = t.when.anchor ? new Date(t.when.anchor) : null;
+  const sameClock = have && have.getHours() === want.getHours() && have.getMinutes() === want.getMinutes();
+  if (sameClock) return;
+  store.updateTrigger(t.id, { when: { every: t.when.every, anchor: want.toISOString() } });
 }

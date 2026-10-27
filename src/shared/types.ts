@@ -110,6 +110,7 @@ export interface InboxItem {
 
 
 export interface AttentionEntry {
+  id?: number;
   ts: string;
   state: Attention;
   source: string;                   // 'hid-idle' | 'shell.opened' | 'inbox' | 'nudge'

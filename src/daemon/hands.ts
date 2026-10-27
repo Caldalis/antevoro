@@ -10,6 +10,7 @@ import type { SignalBus } from './bus.ts';
 import type { HandsPort } from './tools/types.ts';
 import { WorktreeManager, handEnv, type WorktreeContext } from './worktree.ts';
 import { assessRisk } from './risk.ts';
+import { redactSecrets } from './scrub.ts';
 
 // 手（architecture-v3 §6）：心智下发的目标，不是步骤。每只手一条 app-server 线程、一个 worktree，异步，完成即信号。
 // 同一目标之前的手的报告写进任务提示，所以它记得试过什么；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
@@ -147,7 +148,7 @@ export class HandManager implements HandsPort {
 
   private async complete(hand: Hand, status: string, error: string | null): Promise<void> {
     const now = new Date();
-    const report = (hand.threadId && this.lastMessage.get(hand.threadId)) || '';
+    const report = redactSecrets((hand.threadId && this.lastMessage.get(hand.threadId)) || '');
     const wt = hand.worktree && hand.branch && hand.baseBranch ? (this.contexts.get(hand.id) ?? { path: hand.worktree, handId: hand.id, baseBranch: hand.baseBranch, workBranch: hand.branch, createdAt: hand.startedAt ?? now.toISOString() }) : null;
     let changes: Hand['changes'] = null;
     let risk: Hand['risk'] = null;
@@ -171,7 +172,7 @@ export class HandManager implements HandsPort {
     const failed = status !== 'completed';
     const state: Hand['state'] = failed ? 'failed' : 'finished';
     const reportId = `rep-${now.getTime().toString(36)}`;
-    const body = [report || '（手没有留下报告）', note, error ? `错误：${error}` : ''].filter(Boolean).join('\n');
+    const body = redactSecrets([report || '（手没有留下报告）', note, error ? `错误：${error}` : ''].filter(Boolean).join('\n'));
     this.d.store.insertReport(reportId, hand.goalId, hand.threadId ?? '', hand.turnId, now.toISOString(), body);
     this.d.store.updateHand(hand.id, { state, finishedAt: now.toISOString(), report: body, changes, risk });
     if (hand.goalId) this.d.store.updateGoal(hand.goalId, { lastReportAt: now.toISOString() });
