@@ -12,6 +12,7 @@ import type { Attention } from '../shared/types.ts';
 import { CHIEF_TOOL_SPECS, dispatchToolCall } from './tools/index.ts';
 import type { ToolContext, HandsPort, InboxPort, WakesPort } from './tools/types.ts';
 import { renderDigest, type WakeFlags } from './digest.ts';
+import { TokenMeter } from './tokens.ts';
 
 // 心智（architecture-v3 §5）：一条持久的 app-server 线程，带十七个工具。一次唤醒就是一个 turn。
 // 醒着时新消息直接递进去；每日整理后换新线程（D51）；线程只是缓存，真相在库里。
@@ -49,6 +50,7 @@ export class Chief extends EventEmitter {
   threadId: string | null = null;
   private active: ActiveWake | null = null;
   private pendingRebuilt = false;
+  private meter = new TokenMeter();
 
   constructor(deps: ChiefDeps) {
     super();
@@ -150,8 +152,8 @@ export class Chief extends EventEmitter {
     if (method === 'item/completed' && params.item?.type === 'agentMessage' && this.active) {
       this.active.lastMessage = params.item.text;
     }
-    if (method === 'thread/tokenUsage/updated' && params.tokenUsage?.last) {
-      const n = Number(params.tokenUsage.last.totalTokens ?? 0);
+    if (method === 'thread/tokenUsage/updated') {
+      const n = this.meter.delta(params);
       if (n > 0) {
         this.d.store.insertLedgerEntry(new Date().toISOString(), 'tokens', null, n, `chief:${params.turnId}`);
         if (this.active) this.active.tokens += n;

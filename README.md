@@ -1,6 +1,6 @@
 # antevoro
 
-常驻 Mac 的主动 agent：时钟、心智、手。第 0 步实验阶段。
+常驻 Mac 的主动 agent：时钟、心智、手。v3.3 心智为主，内核阶段。
 
 ## 安装
 
@@ -8,69 +8,44 @@
 pnpm install
 ```
 
-## 本地冷启动测试（阶段 1）
+## 运行
 
 ```bash
-# 启动 daemon（前台运行）
-node --experimental-strip-types src/cli/index.ts daemon start
-
-# 或使用包装器
+# 在要照看的仓库根目录启动 daemon（前台运行；模型 key 由环境变量提供）
+export ANTEVORO_MODELBEST_API_KEY=...
 ./bin/antevoro daemon start
 
-# 告诉 daemon 一句话（显著度 3，下一拍唤醒 chief）
+# 对心智说一句（立刻叫醒）；立一个总目标（一句话就是确认）
 ./bin/antevoro tell "看看依赖有没有过期"
+./bin/antevoro goal add "保持这个仓库的依赖最新且类型检查通过"
 
-# 看收件箱，打一串字母
+# 看收件箱，打一串字母，尾巴是一行时机反馈
 ./bin/antevoro inbox
 ./bin/antevoro inbox show 1
-./bin/antevoro react "1Y 2A 准备得对但太早"
+./bin/antevoro react "1Y 2A 3=2 准备得对但太早"
+
+# 看它在想什么
+./bin/antevoro wakes / wakes show <id> / tools / hands / triggers / goal
+./bin/antevoro memory search <词> / memory show <id>
 ```
 
-首次启动会自动初始化 `~/.antevoro/` 目录结构：
-
-```
-~/.antevoro/
-  config.toml       # 模型配置、工作区、守卫参数
-  store.sqlite      # 状态数据库（7 张表）
-  codex/            # CODEX_HOME，隔离的 codex 环境
-  memory/
-    charter.md      # chief 章程
-    world.md        # 世界模型
-    known.md        # 已知模型（Y/N/E 评分）
-  state/            # 每次唤醒前渲染的快照
-  worktrees/        # 手的工作目录
-  drafts/           # 非代码目标的草稿
-  rounds/           # 收件箱轮次
-  wakes/            # 唤醒审计日志
-  spool/            # 外部进程投递的信号，daemon 每拍收走
-```
+首次启动会建好 `~/.antevoro/`：`config.toml`（模型按角色、守卫初值、整理时刻）、`store.sqlite`、`codex/`（独立的 CODEX_HOME）、`memory/`（`charter.md` 章程，`world.md`、`known.md` 两份渲染视图，你可以直接改）、`worktrees/`、`wakes/`、`spool/`、`backups/`。
 
 ## 当前状态
 
-**阶段 1 已完成**：daemon 本地冷启动，首次唤醒成功。详见 `milestones/stage-1-complete.md`。
-- ✅ 开放式架构：chief 只描述意图（sleep / work / ask），hand 在 worktree 里自主规划，daemon 评估风险
-- ✅ 改动一律留在 worktree 分支，等用户点头才落地
-- ✅ CLI 入口：`daemon start`、`tell` 命令
-- ✅ 初始化：自动创建配置和 memory 模板
+**v3.3 心智为主**（2026-10-27，详见 `milestones/v3.3-mind-led.md`，设计见 `docs/architecture-v3.md`）。
 
-**已验证（2026-10-26 冷启动）：**
+- 心智是 codex app-server 上一条持久线程，daemon 以 dynamicTools 给它十七个工具并亲自执行：recall、remember、forget、propose_goal、update_goal、schedule_wake、cancel_wake、sleep、dispatch_hand、steer_hand、stop_hand、hand_status、publish、ask_user、hold_item、drop_item、request_guard_change
+- 记忆四层：经历只追加；事实与经验带来源类型和可信度，取代不覆盖、归档不删；目标带变更史。`world.md`、`known.md` 是渲染视图，用户改它是一条信号
+- 手每只一条线程，异步，完成即信号；网络默认开；凭据禁读、敏感环境变量剔除、只能 commit 到 `work/` 分支；报告过滤密钥
+- 内建唤醒六种：用户说话、用户反应、手停了、daemon 启动、心智自己约的时间、超过 6 小时没醒的兜底心跳。两条系统触发器：冷启动（一次）、每日整理（之后换新线程）。其余闹钟由心智写
+- 守卫用真实计数：每小时唤醒、每日与每月 token、候选目标与高档投递的每日上限、一次唤醒的工具调用上限；被推迟的唤醒排队重试
+- 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"
+- 默认总目标"帮助我"安装即有；用户立的目标并列
 
-1. 零显著度 clock tick：chief 选择 sleep，不派手
-2. `tell` 一句真实指令：chief 派手进 worktree，手自己核对依赖、跑类型检查和测试，没有可升级项就不改动，结果作为 finding 进收件箱，worktree 自动清理
+**端到端已验证（本地克隆）：** 启动唤醒 → 派手改 README → 手完成唤醒 → publish → inbox → react Y → main 快进；bootstrap 只读手读工作区；daemon 重启后线程 resume。
 
-**2026-10-26 补齐的缺口：**
-
-- **手的联网**：chief 在意图里写 `network`，daemon 只放开包管理和代码托管的白名单（npm、PyPI、GitHub），白名单之外一律断（研究笔记 D48）
-- **手的隔离**：worktree 可写；`.git` 只放开对象库、自己的 worktree 元数据和 `work/` 分支；凭据目录禁读，带 key 和 token 的环境变量剔除
-- **worktree 依赖**：daemon 在手开工前按 `pnpm-lock.yaml` 装好 `node_modules`
-- **收件箱与落地**：`inbox`、`inbox show`、`react`。Y 把工作分支快进合并回出发分支，N 删 worktree 和分支（D49）
-- 旧的 DecisionSet 执行器（`chief.ts`、`executor.ts`）和 socket 客户端已删除。schema 只留给第 0 步实验
-
-**下一步：**
-
-A. **补充信号源**：fs watcher、git hooks，让 daemon 不只靠 clock tick 和 `tell` 醒
-B. **撤销**：Y 落地时已记下合并前的 sha，还没有命令把它用起来
-C. **手的并发**：现在一次唤醒只跑一只手，要并发时回到 app-server
+**下一步：** 跑一轮整理与轮换；`fs.userEdited`、git、CI 信号源；梯子第 2 档的 shell 钩子；unix socket 接口；对手验证。
 
 ## 开发
 
@@ -89,26 +64,26 @@ pnpm step0:scores   # 打分
 
 ## 架构要点
 
-详见 `/Users/a1/work/mad/architecture-v3.md` 和 `/Users/a1/work/mad/product-design.md`：
+详见 `docs/architecture-v3.md`（v3.3）和 `docs/product-design.md`：
 
-- **单写者原则**：只有 daemon 写库和记忆文件
-- **时钟不思考**：trigger 求值、guard 检查都是确定性的
-- **心智只决定**：chief 在 read-only 沙箱，只描述意图（sleep / work / ask），不规定步骤
-- **手干重活**：在 worktree 里自主规划并执行，daemon 只评估结果的风险
-- **对手验证**：拿证据找反例，跨模型家族
+- **心智为主**：什么时候醒、关注什么、记什么、派什么、说不说、用哪一档说，全是心智用工具做的决定；时钟是身体
+- **单写者**：只有 daemon 写库和记忆文件；心智想写什么是一次工具调用，daemon 校验、执行、留审计。管道固定，内容不固定
+- **准备不问，落地要点头**：手在 worktree 里做完，进入真实世界的副作用等用户一个字母
+- **工具的边界**：每个工具要么读，要么请求身体做一件可审计的事；不带教模型怎么想的参数
 
 ## 依赖
 
 - Node.js 24+（原生 TS 支持 `--experimental-strip-types`）
-- better-sqlite3 13.0.3（WAL 模式）
-- codex-cli 0.162.1（每次唤醒调用 `codex exec`）
-- TypeScript 5.7.3（类型检查）
+- better-sqlite3 13.0.3（WAL，FTS5 trigram）
+- codex-cli 0.162.1（`codex app-server`，stdio；`dynamicTools` 需 experimentalApi，`test/protocol.lock.test.ts` 锁字段）
+- TypeScript 5.9（类型检查）
+- ajv（工具参数校验）
 
-## 非协商约束（设计文档 §D2、D25、D30-D46）
+## 非协商约束（研究笔记 D2、D25、D30 到 D56）
 
 - D2：时钟永不调模型
-- D25：chief 只读沙箱，不能写文件
-- D30-D46：产品核心判断（见 product-design.md）
+- D25：心智只读沙箱，一切行动经工具
+- D30 到 D56：产品核心判断（见 docs/product-design.md 与研究笔记 §B.1）
 
 ## License
 

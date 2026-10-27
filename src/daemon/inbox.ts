@@ -128,7 +128,7 @@ export class Inbox implements InboxPort {
     const g = this.d.guard.values();
     const attention = this.d.attention();
     let n = Math.max(0, Math.min(4, Math.round(requested)));
-    n = Math.min(n, g.maxNudgeTierByAttention[attention] + (attention === 'away' ? 2 : 0));
+    n = Math.min(n, g.maxNudgeTierByAttention[attention]);
     const ctx = this.d.guard.context(now, attention);
     if (n === 4 && ctx.nudgesToday[4] >= g.maxNudgesPerDay[4]) n = 3;
     if (n === 3 && ctx.nudgesToday[3] >= g.maxNudgesPerDay[3]) n = 2;

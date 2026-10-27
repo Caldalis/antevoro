@@ -11,6 +11,7 @@ import type { HandsPort } from './tools/types.ts';
 import { WorktreeManager, handEnv, type WorktreeContext } from './worktree.ts';
 import { assessRisk } from './risk.ts';
 import { redactSecrets } from './scrub.ts';
+import { TokenMeter } from './tokens.ts';
 
 // 手（architecture-v3 §6）：心智下发的目标，不是步骤。每只手一条 app-server 线程、一个 worktree，异步，完成即信号。
 // 同一目标之前的手的报告写进任务提示，所以它记得试过什么；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
@@ -35,6 +36,7 @@ export class HandManager implements HandsPort {
   private d: HandsDeps;
   private lastMessage = new Map<string, string>();   // threadId → 手最后一条消息
   private contexts = new Map<string, WorktreeContext>();
+  private meter = new TokenMeter();
 
   constructor(deps: HandsDeps) { this.d = deps; }
 
@@ -120,8 +122,8 @@ export class HandManager implements HandsPort {
     }
     const hand = this.d.store.findHandByThread(threadId);
     if (!hand) return;
-    if (method === 'thread/tokenUsage/updated' && params.tokenUsage?.last) {
-      const n = Number(params.tokenUsage.last.totalTokens ?? 0);
+    if (method === 'thread/tokenUsage/updated') {
+      const n = this.meter.delta(params);
       if (n > 0) {
         this.d.store.insertLedgerEntry(new Date().toISOString(), 'tokens', hand.goalId, n, `hand:${hand.id}`);
         this.d.store.updateHand(hand.id, { tokensUsed: hand.tokensUsed + n });

@@ -18,6 +18,8 @@ import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CO
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
 
+interface PendingBatch { deliver: string; triggers: string[]; reasons: string[]; urgent: boolean; alreadyFired?: boolean }
+
 // 时钟（architecture-v3 §4）：身体。心跳、信号、守卫、工具执行、持久化、落地、恢复。永不调模型。
 
 const SPOOL_POLL_MS = 2000;
@@ -47,6 +49,7 @@ export class Daemon {
   private spoolTimer: NodeJS.Timeout | null = null;
   private memWatcher: FSWatcher | null = null;
   private deferredUntil = 0;
+  private deferred: PendingBatch[] = [];   // 被守卫推迟的唤醒原因，窗口过了合并成一次再试
   private restarting = false;
   private stopped = false;
   private attentionCache: { state: Attention; idleMinutes: number | null } = { state: 'away', idleMinutes: null };
@@ -207,22 +210,37 @@ export class Daemon {
 
       const active = this.store.listTriggers({ state: 'active' });
       const due: TriggerMatch[] = [...matchBuiltinWakes(signals), ...matchTriggers(active, now, signals)];
-      if (!due.length && !this.chief.awake && this.guard.heartbeatDue(now, this.store.lastWakeTs())) due.push(HEARTBEAT);
+      if (!due.length && !this.deferred.length && !this.chief.awake && this.guard.heartbeatDue(now, this.store.lastWakeTs())) due.push(HEARTBEAT);
 
-      for (const batch of coalesce(due)) {
+      const batches: PendingBatch[] = coalesce(due);
+      if (this.deferred.length && now.getTime() >= this.deferredUntil && !this.chief.awake) {
+        batches.unshift(this.takeDeferred());
+      }
+      for (const batch of batches) {
         if (batch.deliver !== 'chief') { this.log(`[daemon] deliver ${batch.deliver} not supported yet`); continue; }
-        if (!this.chief.awake && now.getTime() < this.deferredUntil && !batch.urgent) continue;
         const guardCtx = this.guard.context(now, this.attentionCache.state);
-        const verdict = this.chief.awake ? { kind: 'pass' as const } : this.guard.check(guardCtx, batch.urgent);
-        if (verdict.kind === 'drop') { this.log(`[daemon] wake dropped: ${verdict.why}`); this.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `守卫挡下一次唤醒：${verdict.why}（${batch.reasons.join('；').slice(0, 200)}）`, meta: {} }); this.markFired(batch.triggers, now); continue; }
-        if (verdict.kind === 'defer') { this.deferredUntil = verdict.until.getTime(); this.log(`[daemon] wake deferred: ${verdict.why}`); continue; }
+        const verdict = this.chief.awake ? { kind: 'pass' as const }
+          : now.getTime() < this.deferredUntil && !batch.urgent ? { kind: 'defer' as const, until: new Date(this.deferredUntil), why: '仍在推迟窗口内' }
+          : this.guard.check(guardCtx, batch.urgent);
+        if (!batch.alreadyFired) this.markFired(batch.triggers, now);
+        if (verdict.kind === 'drop') {
+          this.log(`[daemon] wake dropped: ${verdict.why}`);
+          this.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `守卫挡下一次唤醒：${verdict.why}（${batch.reasons.join('；').slice(0, 200)}）`, meta: {} });
+          if (/预算/.test(verdict.why)) this.announceBudgetStop(verdict.why, now);
+          continue;
+        }
+        if (verdict.kind === 'defer') {
+          this.deferredUntil = verdict.until.getTime();
+          this.pushDeferred(batch);
+          this.log(`[daemon] wake deferred to ${verdict.until.toISOString().slice(11, 16)}: ${verdict.why}`);
+          continue;
+        }
         const flags = {
           bootstrap: batch.triggers.includes(BOOTSTRAP_TRIGGER_ID),
           consolidation: batch.triggers.includes(CONSOLIDATION_TRIGGER_ID),
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
           urgent: batch.urgent,
         };
-        this.markFired(batch.triggers, now);
         try {
           await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false });
         } catch (e) {
@@ -239,6 +257,37 @@ export class Daemon {
       this.log(`[daemon] tick error: ${e instanceof Error ? e.stack ?? e.message : e}`);
     }
     this.scheduleTick(this.bus.size() > 0 ? 500 : TICK_MS);
+  }
+
+  // 预算用完心智就不会再醒：身体自己放一条状态，每天一条，让用户知道为什么安静了
+  private announceBudgetStop(why: string, now: Date): void {
+    const title = `今日心智休眠：${why}`;
+    const today = now.toISOString().slice(0, 10);
+    if (this.store.listItems().some((i) => i.type === 'status' && i.title === title && i.createdAt.startsWith(today))) return;
+    this.store.insertItem({
+      id: `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId: null, reportId: null, handId: null, status: 'published',
+      title, detail: '守卫按 guard 表里的 dailyTokens / monthlyTokens 挡下了唤醒。要放宽：改 ~/.antevoro/config.toml 的 [guard]，或等心智经 request_guard_change 申请后你 Y。', source: 'daemon', badges: [], rLevel: null, capability: null,
+      options: null, whyNow: '预算是硬约束，心智自己说不了话', nudge: 1, landing: null, undo: null, createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null,
+    });
+    this.inbox.renderBadge();
+  }
+
+  private pushDeferred(batch: PendingBatch): void {
+    const seen = new Set(this.deferred.flatMap((b) => b.reasons));
+    const reasons = batch.reasons.filter((r) => !seen.has(r));
+    if (!reasons.length && this.deferred.some((b) => b.triggers.join() === batch.triggers.join())) return;
+    this.deferred.push({ ...batch, reasons, alreadyFired: true });
+  }
+
+  private takeDeferred(): PendingBatch {
+    const all = this.deferred;
+    this.deferred = [];
+    return {
+      deliver: 'chief', alreadyFired: true,
+      triggers: [...new Set(all.flatMap((b) => b.triggers))],
+      reasons: [`以下是被推迟的唤醒原因（守卫限流）：`, ...new Set(all.flatMap((b) => b.reasons))],
+      urgent: all.some((b) => b.urgent),
+    };
   }
 
   private ingest(s: Signal): void {

@@ -47,8 +47,8 @@ rotate = "daily"
 max_chief_wakes_per_hour = 4
 max_chief_silence_hours = 6
 max_tool_calls_per_wake = 80
-daily_tokens = 3_000_000
-monthly_tokens = 60_000_000
+daily_tokens = 20_000_000
+monthly_tokens = 300_000_000
 consolidation_at = "03:30"
 `);
   }

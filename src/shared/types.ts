@@ -145,8 +145,8 @@ export const DEFAULT_GUARD: GuardValues = {
   quietHours: [],
   maxChiefWakesPerHour: 4,
   maxHandsByAttention: { focused: 2, gap: 2, away: 6 },
-  dailyTokens: 3_000_000,
-  monthlyTokens: 60_000_000,
+  dailyTokens: 20_000_000,      // 用户 10-26：token 不是约束。冷启动一只手就要一百多万
+  monthlyTokens: 300_000_000,
   maxItemsPerRound: 15,
   maxCandidatesPerDay: 3,
   maxSystemAlertsPerDay: 1,
