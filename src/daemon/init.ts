@@ -52,6 +52,27 @@ monthly_tokens = 300_000_000
 consolidation_at = "03:30"
 `);
   }
+  // codex 自己的配置：提供方走 Responses API，key 由环境变量给。不碰 ~/.codex
+  const codexConfig = join(home, 'codex', 'config.toml');
+  if (!existsSync(codexConfig)) {
+    writeFileSync(codexConfig, `# antevoro 自己的 CODEX_HOME（architecture-v3 §3.3）。不碰 ~/.codex。
+# 密钥不写在这里：由 env_key 指向的环境变量提供。
+
+model = "deepseek-v4.1-flash-mb"
+model_provider = "modelbest"
+sandbox_mode = "read-only"
+approval_policy = "never"
+
+[features]
+hooks = false
+
+[model_providers.modelbest]
+name = "ModelBest LLM Center"
+base_url = "https://llm-center.modelbest.co/v1"
+env_key = "ANTEVORO_MODELBEST_API_KEY"
+wire_api = "responses"
+`);
+  }
   // 旧版留下的东西：world.md、known.md 现在是渲染视图；decision-set.schema.json 是第 0 步的残留
   const stale = join(home, 'memory', 'decision-set.schema.json');
   if (existsSync(stale)) rmSync(stale, { force: true });

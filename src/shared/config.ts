@@ -13,7 +13,8 @@ export interface AntevoroConfig {
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
 }
 
-export const ANTEVORO_HOME = join(homedir(), '.antevoro');
+// 数据目录。实验和多实例用 ANTEVORO_HOME 指到别处，互不污染
+export const ANTEVORO_HOME = process.env.ANTEVORO_HOME?.replace(/^~(?=$|\/)/, homedir()) || join(homedir(), '.antevoro');
 
 const DEFAULT_MODEL: ModelRole = { model: 'deepseek-v4.1-flash-mb', provider: 'modelbest' };
 
