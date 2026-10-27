@@ -5,10 +5,11 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseReact, allowedReaction } from '../src/shared/react-syntax.ts';
-import { permissionFlags, scrubEnv } from '../src/codex/exec.ts';
-import { resolveDomains, NETWORK_ALLOWLIST, WorktreeManager } from '../src/daemon/worktree.ts';
+import { permissionFlags, permissionConfig, scrubEnv } from '../src/codex/permissions.ts';
+import { WorktreeManager } from '../src/daemon/worktree.ts';
+import { Guard } from '../src/daemon/guard.ts';
 import { land, parseLanding } from '../src/daemon/landing.ts';
-import { applyReactions, appendLine } from '../src/daemon/reactions.ts';
+import { applyReactions } from '../src/daemon/reactions.ts';
 import { Store } from '../src/store/repo.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 
@@ -45,24 +46,20 @@ test('allowedReaction：每类条目只认自己的字母', () => {
   assert.equal(allowedReaction('status', 'Y', 0), false);
 });
 
-test('resolveDomains：默认整份白名单，白名单外的丢掉，关掉就是空', () => {
-  assert.deepEqual(resolveDomains(undefined), []);
-  assert.deepEqual(resolveDomains({ enabled: false }), []);
-  assert.deepEqual(resolveDomains({ enabled: true }), [...NETWORK_ALLOWLIST]);
-  assert.deepEqual(resolveDomains({ enabled: true, domains: ['Registry.npmjs.org', 'evil.example'] }), ['registry.npmjs.org']);
-  assert.deepEqual(resolveDomains({ enabled: true, domains: ['evil.example'] }), []);
-});
-
-test('permissionFlags：白名单为空时断网，绝不退化成不限域名', () => {
-  const base = { base: ':workspace' as const, writeRoots: ['/w'], denyPaths: ['/s'], envExclude: ['ANTEVORO_*'] };
-  const off = permissionFlags({ ...base, network: { enabled: true, domains: [] } }).join(' ');
+test('permissionFlags 与 permissionConfig：同一份权限档，两种渲染一致', () => {
+  const p = { base: ':workspace' as const, writeRoots: ['/w'], denyPaths: ['/s'], network: false, envExclude: ['ANTEVORO_*'] };
+  const off = permissionFlags(p).join(' ');
   assert.match(off, /permissions\.hand\.network\.enabled=false/);
   assert.doesNotMatch(off, /network_proxy/);
-  const on = permissionFlags({ ...base, network: { enabled: true, domains: ['registry.npmjs.org'] } }).join(' ');
-  assert.match(on, /features\.network_proxy=true/);
-  assert.match(on, /permissions\.hand\.network\.domains=\{"registry\.npmjs\.org"="allow"\}/);
-  assert.match(on, /permissions\.hand\.filesystem=\{"\/w"="write","\/s"="none"\}/);
-  assert.match(on, /shell_environment_policy\.exclude=\["ANTEVORO_\*"\]/);
+  assert.match(off, /permissions\.hand\.filesystem=\{"\/w"="write","\/s"="none"\}/);
+  assert.match(off, /shell_environment_policy\.exclude=\["ANTEVORO_\*"\]/);
+  const on = permissionConfig({ ...p, network: true });
+  assert.deepEqual(on, {
+    'permissions.hand.extends': ':workspace',
+    'permissions.hand.network.enabled': true,
+    'permissions.hand.filesystem': { '/w': 'write', '/s': 'none' },
+    'shell_environment_policy.exclude': ['ANTEVORO_*'],
+  });
 });
 
 test('scrubEnv：按通配剔除敏感变量', () => {
@@ -105,7 +102,7 @@ test('land：main 前进过、worktree 不干净、用户的工作树有改动�
 test('commitLeftovers：普通改动补提交，依赖目录拒绝且不提交', () => {
   const { root, repo, wt, branch } = repoWithWork();
   const wm = new WorktreeManager(repo, root);
-  const ctx = { path: wt, goalId: 'g', createdAt: '', baseBranch: 'main', workBranch: branch, threadId: null };
+  const ctx = { path: wt, handId: 'h', createdAt: '', baseBranch: 'main', workBranch: branch };
   assert.equal(wm.commitLeftovers(ctx), 'clean');
   writeFileSync(join(wt, 'g.txt'), 'x');
   assert.equal(wm.commitLeftovers(ctx), 'committed');
@@ -124,30 +121,18 @@ test('parseLanding：坏输入返回 null', () => {
   assert.equal(parseLanding('{"kind":"deploy"}'), null);
 });
 
-test('appendLine：插在小节末尾，没有小节就新建', () => {
-  const f = join(mkdtempSync(join(tmpdir(), 'antevoro-md-')), 'k.md');
-  writeFileSync(f, '# k\n\n## 甲\n\n- 1\n\n## 乙\n\n- 2\n');
-  appendLine(f, '甲', '- 新');
-  appendLine(f, '丙', '- 3');
-  assert.equal(readFileSync(f, 'utf8'), '# k\n\n## 甲\n\n- 1\n- 新\n\n## 乙\n\n- 2\n\n## 丙\n\n- 3\n');
-});
-
-test('applyReactions：Y 落地、A 进 known.md、错字母被拒、重复反应被拒', () => {
+test('applyReactions：Y 落地、A 记为经历、错字母被拒、重复反应被拒、时机反馈入经历', () => {
   const { root, repo, wt, branch } = repoWithWork();
-  const mem = join(root, 'memory');
-  execFileSync('mkdir', ['-p', mem]);
-  writeFileSync(join(mem, 'known.md'), '# known.md\n');
-  writeFileSync(join(mem, 'world.md'), '# world.md\n');
   const store = new Store(join(root, 's.sqlite'));
   const bus = new SignalBus();
   const item = (id: string, type: 'decide' | 'finding', landing: string | null) => store.insertItem({
-    id, type, goalId: null, reportId: null, handId: null, status: 'pending', title: `t-${id}`, detail: null, source: 'hand', badges: [],
+    id, type, goalId: null, reportId: null, handId: null, status: 'published', title: `t-${id}`, detail: null, source: 'hand', badges: [],
     rLevel: null, capability: null, options: null, whyNow: null, nudge: 1, landing, undo: null,
     createdAt: new Date().toISOString(), publishedAt: null, reaction: null, reactedAt: null,
   });
   item('d1', 'decide', JSON.stringify({ kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }));
   item('f1', 'finding', null);
-  const out = applyReactions(store, bus, mem, {
+  const out = applyReactions({ store, bus, guard: new Guard(store), workspaceRoot: repo }, {
     kind: 'react', id: 'r1', note: '太早了',
     picks: [{ itemId: 'd1', reaction: 'Y' }, { itemId: 'f1', reaction: 'A' }, { itemId: 'f1', reaction: 'Y' }],
   });
@@ -155,8 +140,10 @@ test('applyReactions：Y 落地、A 进 known.md、错字母被拒、重复反�
   assert.equal(store.getItem('d1')?.status, 'reacted');
   assert.ok(store.getItem('d1')?.undo);
   assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'a\nb\n');
-  assert.match(readFileSync(join(mem, 'known.md'), 'utf8'), /\[A 已知\] t-f1/);
-  assert.match(readFileSync(join(mem, 'world.md'), 'utf8'), /## 时机反馈\n\n- .* 太早了/);
+  const eps = store.listEpisodes({ kinds: ['reaction'] });
+  assert.equal(eps.length, 3);
+  assert.ok(eps.some((e) => /反应 A/.test(e.text) && e.meta.itemId === 'f1'));
+  assert.ok(eps.some((e) => e.meta.note === '太早了'));
   assert.equal(bus.drain()[0]?.type, 'user.reacted');
   store.close();
   rmSync(root, { recursive: true, force: true });

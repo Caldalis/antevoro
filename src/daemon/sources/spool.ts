@@ -20,6 +20,11 @@ export interface ReactRequest {
   note: string;
 }
 
+// 用户立目标：一句话就是确认
+export interface GoalAddRequest { kind: 'goal_add'; id: string; statement: string }
+
+export type SpoolRequest = ReactRequest | GoalAddRequest;
+
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
   const tmp = `${path}.${process.pid}.tmp`;
@@ -38,10 +43,10 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id' | 'kind'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
-  writeAtomic(join(dir, `${id}.json`), JSON.stringify({ kind: 'react', id, ...req }));
+  writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
   return id;
 }
 
@@ -51,9 +56,9 @@ export const repliesDir = (spoolDir: string): string => join(spoolDir, 'replies'
 export class SpoolSource {
   private dir: string;
   private bus: SignalBus;
-  private onRequest: ((r: ReactRequest) => void) | null;
+  private onRequest: ((r: SpoolRequest) => void) | null;
 
-  constructor(dir: string, bus: SignalBus, onRequest: ((r: ReactRequest) => void) | null = null) {
+  constructor(dir: string, bus: SignalBus, onRequest: ((r: SpoolRequest) => void) | null = null) {
     this.dir = dir;
     this.bus = bus;
     this.onRequest = onRequest;
@@ -66,8 +71,8 @@ export class SpoolSource {
       const path = join(this.dir, f);
       try {
         const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-        if (raw && raw.kind === 'react') {
-          const req = toReactRequest(raw);
+        if (raw && (raw.kind === 'react' || raw.kind === 'goal_add')) {
+          const req = raw.kind === 'react' ? toReactRequest(raw) : toGoalAddRequest(raw);
           if (req && this.onRequest) this.onRequest(req);
           else console.warn(`[spool] 丢弃无法处理的请求 ${f}`);
           n++;
@@ -103,6 +108,11 @@ function toReactRequest(r: Record<string, unknown>): ReactRequest | null {
     });
   }
   return { kind: 'react', id: r.id, picks, note: typeof r.note === 'string' ? r.note.slice(0, 2000) : '' };
+}
+
+function toGoalAddRequest(r: Record<string, unknown>): GoalAddRequest | null {
+  if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.statement !== 'string' || !r.statement.trim()) return null;
+  return { kind: 'goal_add', id: r.id, statement: r.statement.trim().slice(0, 500) };
 }
 
 function toSignal(raw: unknown, file: string): Signal | null {

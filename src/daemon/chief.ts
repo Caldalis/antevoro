@@ -1,0 +1,219 @@
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { EventEmitter } from 'node:events';
+import type { AppServer } from '../codex/appserver.ts';
+import type { DynamicToolCallParams } from '../codex/types.ts';
+import type { Store } from '../store/repo.ts';
+import type { Memory } from './memory.ts';
+import type { Guard, GuardContext } from './guard.ts';
+import type { AntevoroConfig } from '../shared/config.ts';
+import type { Attention } from '../shared/types.ts';
+import { CHIEF_TOOL_SPECS, dispatchToolCall } from './tools/index.ts';
+import type { ToolContext, HandsPort, InboxPort, WakesPort } from './tools/types.ts';
+import { renderDigest, type WakeFlags } from './digest.ts';
+
+// 心智（architecture-v3 §5）：一条持久的 app-server 线程，带十七个工具。一次唤醒就是一个 turn。
+// 醒着时新消息直接递进去；每日整理后换新线程（D51）；线程只是缓存，真相在库里。
+
+export interface ChiefDeps {
+  store: Store;
+  memory: Memory;
+  guard: Guard;
+  appServer: AppServer;
+  config: AntevoroConfig;
+  charterPath: string;
+  memoryDir: string;
+  workspaceRoot: string;
+  wakesDir: string;
+  hands: HandsPort;
+  inbox: InboxPort;
+  wakes: WakesPort;
+  log: (line: string) => void;
+}
+
+interface ActiveWake {
+  wakeId: string;
+  turnId: string | null;
+  ctx: ToolContext;
+  startedAt: number;
+  flags: WakeFlags;
+  tokens: number;
+  lastMessage: string | null;
+  sleepUntil: string | null;
+  sleepWhy: string | null;
+}
+
+export class Chief extends EventEmitter {
+  private d: ChiefDeps;
+  threadId: string | null = null;
+  private active: ActiveWake | null = null;
+  private pendingRebuilt = false;
+
+  constructor(deps: ChiefDeps) {
+    super();
+    this.d = deps;
+  }
+
+  get awake(): boolean { return this.active !== null; }
+  get activeWakeId(): string | null { return this.active?.wakeId ?? null; }
+
+  private charter(): string { return readFileSync(this.d.charterPath, 'utf8'); }
+  private toolsHash(): string { return createHash('sha256').update(JSON.stringify(CHIEF_TOOL_SPECS)).digest('hex').slice(0, 16); }
+
+  // 启动或恢复线程。工具清单变了就换新线程：工具随线程持久化，旧线程不知道新工具。
+  async ensureThread(): Promise<void> {
+    const saved = this.d.store.getChief('thread_id');
+    const savedTools = this.d.store.getChief('tools_hash');
+    if (saved && savedTools === this.toolsHash()) {
+      try {
+        await this.d.appServer.threadResume({ threadId: saved, excludeTurns: true, developerInstructions: this.charter() });
+        this.threadId = saved;
+        this.d.log(`[chief] resumed thread ${saved}`);
+        return;
+      } catch (e) {
+        this.d.log(`[chief] resume failed, starting fresh: ${e instanceof Error ? e.message : e}`);
+      }
+    } else if (saved) {
+      this.d.log('[chief] tools changed since the thread was started; rotating');
+    }
+    await this.startFresh(saved ? 'resume failed or tools changed' : 'first start');
+  }
+
+  private async startFresh(why: string): Promise<void> {
+    const r = await this.d.appServer.threadStart({
+      model: this.d.config.models.chief.model, modelProvider: this.d.config.models.chief.provider,
+      cwd: this.d.memoryDir, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: false,
+      developerInstructions: this.charter(), dynamicTools: CHIEF_TOOL_SPECS,
+    });
+    const previous = this.threadId;
+    this.threadId = r.thread.id;
+    this.d.store.setChief('thread_id', r.thread.id);
+    this.d.store.setChief('tools_hash', this.toolsHash());
+    this.d.store.setChief('thread_started_at', new Date().toISOString());
+    this.d.store.setChief('rotations', String(Number(this.d.store.getChief('rotations') ?? 0) + (previous ? 1 : 0)));
+    this.pendingRebuilt = !!previous || why !== 'first start';
+    this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: r.thread.id, text: `心智线程${previous ? '换新' : '启动'}：${why}`, meta: { previous } });
+    this.d.log(`[chief] started thread ${r.thread.id} (${why})`);
+  }
+
+  // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
+  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean }): Promise<string> {
+    if (!this.threadId) await this.ensureThread();
+    const now = new Date();
+    if (this.active) {
+      const text = `## 新消息（你醒着时到的，${now.toISOString().slice(11, 16)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}`;
+      const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text, text_elements: [] }] });
+      if (this.active && r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
+      this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: this.active?.wakeId ?? null, text: `心智醒着时递进去：${input.reasons.join('；')}`, meta: {} });
+      return this.active?.wakeId ?? '';
+    }
+    const wakeId = `wake-${now.getTime().toString(36)}`;
+    const flags: WakeFlags = { ...input.flags, rebuilt: this.pendingRebuilt || input.flags.rebuilt };
+    this.pendingRebuilt = false;
+    const guard = this.d.guard.values();
+    this.d.store.insertWake({ id: wakeId, ts: now.toISOString(), reason: input.reasons, urgent: !!flags.urgent, digestHash: '', flags });
+    const ctx: ToolContext = {
+      store: this.d.store, memory: this.d.memory, guard, wakeId, now: () => new Date(), workspaceRoot: this.d.workspaceRoot,
+      terminalAttached: input.terminalAttached, hands: this.d.hands, inbox: this.d.inbox, wakes: this.d.wakes,
+      endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
+      toolCallCount: 0, asleep: false,
+    };
+    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspaceRoot: this.d.workspaceRoot });
+    const dir = join(this.d.wakesDir, wakeId);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'digest.md'), digest);
+    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null };
+    try {
+      const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
+      this.active.turnId = r.turn.id;
+      this.d.log(`[chief] wake ${wakeId} turn ${r.turn.id}: ${input.reasons.join('；').slice(0, 120)}`);
+    } catch (e) {
+      this.finish('error', `turn/start 失败：${e instanceof Error ? e.message : e}`);
+      throw e;
+    }
+    return wakeId;
+  }
+
+  // ---- app-server 事件 ----
+
+  async onToolCall(params: DynamicToolCallParams) {
+    if (params.threadId !== this.threadId) return null;
+    if (!this.active) {
+      return { contentItems: [{ type: 'inputText' as const, text: JSON.stringify({ ok: false, rejected: '没有进行中的唤醒' }) }], success: true };
+    }
+    return dispatchToolCall(params, this.active.ctx);
+  }
+
+  onNotification(method: string, params: any): void {
+    if (!this.threadId || params?.threadId !== this.threadId) return;
+    if (method === 'item/completed' && params.item?.type === 'agentMessage' && this.active) {
+      this.active.lastMessage = params.item.text;
+    }
+    if (method === 'thread/tokenUsage/updated' && params.tokenUsage?.last) {
+      const n = Number(params.tokenUsage.last.totalTokens ?? 0);
+      if (n > 0) {
+        this.d.store.insertLedgerEntry(new Date().toISOString(), 'tokens', null, n, `chief:${params.turnId}`);
+        if (this.active) this.active.tokens += n;
+      }
+    }
+    if (method === 'turn/completed') {
+      const status = params.turn?.status;
+      const err = params.turn?.error?.message;
+      if (status === 'completed') this.finish(this.active?.ctx.asleep ? 'sleep' : 'no_sleep', this.active?.ctx.asleep ? `sleep：${this.active.sleepWhy ?? ''}` : '没调 sleep 就结束了');
+      else this.finish('error', `turn ${status}${err ? `：${err}` : ''}`);
+    }
+    if (method === 'thread/status/changed' && params.status?.type === 'systemError') {
+      this.d.log('[chief] thread systemError; will rebuild on next wake');
+      this.threadId = null;
+      this.d.store.setChief('thread_id', null);
+      if (this.active) this.finish('error', '线程 systemError');
+    }
+  }
+
+  private finish(endedWith: 'sleep' | 'no_sleep' | 'error', outcome: string): void {
+    const a = this.active;
+    if (!a) return;
+    this.active = null;
+    const now = new Date();
+    this.d.store.finishWake(a.wakeId, {
+      selfNote: a.lastMessage?.slice(0, 2000) ?? null, tokens: a.tokens, durationMs: now.getTime() - a.startedAt, outcome,
+      toolCallCount: a.ctx.toolCallCount, endedWith, sleepUntil: a.sleepUntil,
+    });
+    this.d.store.insertLedgerEntry(now.toISOString(), 'wake', null, 1, a.wakeId);
+    const calls = this.d.store.listToolCalls(a.wakeId);
+    this.d.store.appendEpisode({
+      ts: now.toISOString(), kind: 'wake', refId: a.wakeId,
+      text: `唤醒 ${a.wakeId}（${Object.entries(a.flags).filter(([, v]) => v).map(([k]) => k).join(',') || '常规'}）：${calls.map((c) => c.tool).join('、') || '没调工具'}；${outcome}${a.lastMessage ? `。留言：${a.lastMessage.slice(0, 300)}` : ''}`,
+      meta: { endedWith, toolCallCount: calls.length, tokens: a.tokens },
+    });
+    try { writeFileSync(join(this.d.wakesDir, a.wakeId, 'tool-calls.jsonl'), calls.map((c) => JSON.stringify(c)).join('\n') + '\n'); } catch { /* 目录可能没建 */ }
+    if (a.sleepUntil && a.sleepWhy) {
+      const r = this.d.wakes.schedule({ when: { at: a.sleepUntil }, why: `sleep until：${a.sleepWhy}`, goalId: null, expiresAt: null, maxFires: 1, cooldownMs: null });
+      if (!r.ok) this.d.log(`[chief] sleep until 没写成触发器：${r.rejected}`);
+    }
+    this.d.memory.ackUserEdits();
+    this.d.memory.renderViews(now);
+    this.d.log(`[chief] wake ${a.wakeId} finished: ${endedWith}, ${calls.length} tool calls, ${a.tokens} tokens, ${Math.round((now.getTime() - a.startedAt) / 1000)}s`);
+    this.emit('finished', { wakeId: a.wakeId, flags: a.flags, endedWith });
+    if (a.flags.consolidation && this.d.config.chief.rotate === 'daily' && endedWith !== 'error') {
+      void this.rotate('每日整理后换新（D51）');
+    }
+  }
+
+  async rotate(why: string): Promise<void> {
+    if (this.active) { this.d.log('[chief] rotate skipped: awake'); return; }
+    try { await this.startFresh(why); } catch (e) { this.d.log(`[chief] rotate failed: ${e instanceof Error ? e.message : e}`); }
+  }
+
+  async interrupt(why: string): Promise<void> {
+    if (!this.active?.turnId || !this.threadId) return;
+    this.d.log(`[chief] interrupting wake ${this.active.wakeId}: ${why}`);
+    try { await this.d.appServer.turnInterrupt(this.threadId, this.active.turnId); } catch { /* 可能已结束 */ }
+  }
+
+  // 唤醒跑太久（守卫上限之外的兜底）
+  overrunMs(): number | null { return this.active ? Date.now() - this.active.startedAt : null; }
+
+  static charterExists(path: string): boolean { return existsSync(path); }
+}

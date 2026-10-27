@@ -1,0 +1,134 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store/repo.ts';
+import { Guard, nextLocalTime } from '../src/daemon/guard.ts';
+import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce } from '../src/daemon/triggers.ts';
+import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
+import { assessRisk } from '../src/daemon/risk.ts';
+import { Inbox } from '../src/daemon/inbox.ts';
+import { ensureStoreDefaults, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
+import { parseToml } from '../src/shared/toml.ts';
+import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
+
+const fresh = () => { const dir = mkdtempSync(join(tmpdir(), 'antevoro-unit-')); return { dir, store: new Store(join(dir, 's.sqlite')) }; };
+const sig = (type: string, salience: 0 | 1 | 2 | 3 = 2, source: Signal['source'] = 'user'): Signal => ({ id: `s-${type}`, ts: new Date().toISOString(), source, type, summary: type, salience });
+const trg = (when: Trigger['when'], extra: Partial<Trigger> = {}): Trigger => ({ id: 't1', by: 'chief', goalId: null, why: 'w', when, deliver: 'chief', coalesceMs: 0, cooldownMs: 0, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: '2026-10-27T00:00:00.000Z', lastFiredAt: null, ...extra });
+
+test('内建唤醒：用户说话、反应、手停了、启动；其余不醒', () => {
+  const m = matchBuiltinWakes([sig('user.told', 3), sig('user.reacted'), sig('hand.finished', 2, 'hand'), sig('system.started', 2, 'system'), sig('fs.userEdited', 1, 'fs'), sig('memory.edited', 2, 'fs')]);
+  assert.deepEqual(m.map((x) => x.triggerId), ['builtin:user.told', 'builtin:user.reacted', 'builtin:hand', 'builtin:system.started']);
+  const batches = coalesce(m);
+  assert.equal(batches.length, 1); assert.equal(batches[0]!.urgent, true);
+});
+
+test('触发器：at 只触发一次；every 按锚点对齐；signal 按类型与显著度；过期、上限、冷却', () => {
+  const now = new Date('2026-10-27T10:00:00Z');
+  assert.equal(matchTriggers([trg({ at: '2026-10-27T09:59:00Z' })], now, []).length, 1);
+  assert.equal(matchTriggers([trg({ at: '2026-10-27T09:59:00Z' }, { lastFiredAt: '2026-10-27T09:59:30Z' })], now, []).length, 0, 'at 触发过就不再触发');
+  assert.equal(matchTriggers([trg({ at: '2026-10-27T10:01:00Z' })], now, []).length, 0);
+  const anchor = '2026-10-27T03:30:00Z';
+  assert.equal(nextDue(86_400_000, anchor, null, '2026-10-26T00:00:00Z'), new Date(anchor).getTime());
+  assert.equal(nextDue(86_400_000, anchor, '2026-10-27T03:31:00Z', ''), new Date('2026-10-28T03:30:00Z').getTime());
+  assert.equal(nextDue(3_600_000, null, '2026-10-27T09:00:00Z', ''), new Date('2026-10-27T10:00:00Z').getTime());
+  assert.equal(matchTriggers([trg({ every: '1d', anchor })], now, []).length, 1);
+  assert.equal(matchTriggers([trg({ every: '1d', anchor }, { lastFiredAt: '2026-10-27T03:31:00Z' })], now, []).length, 0);
+  const sw = trg({ signal: { source: null, type: 'ci.*', filter: null, minSalience: 2 } });
+  assert.equal(matchTriggers([sw], now, [sig('ci.failed', 3, 'ci')]).length, 1);
+  assert.equal(matchTriggers([sw], now, [sig('ci.failed', 1, 'ci')]).length, 0);
+  assert.equal(matchTriggers([{ ...sw, expiresAt: '2026-10-27T09:00:00Z' }], now, [sig('ci.failed', 3, 'ci')]).length, 0);
+  assert.equal(matchTriggers([{ ...sw, maxFires: 1, fires: 1 }], now, [sig('ci.failed', 3, 'ci')]).length, 0);
+  assert.equal(matchTriggers([{ ...sw, cooldownMs: 3_600_000, lastFiredAt: '2026-10-27T09:30:00Z' }], now, [sig('ci.failed', 3, 'ci')]).length, 0);
+  assert.equal(parseDuration('7d'), 7 * 86_400_000); assert.equal(parseDuration('x'), null);
+});
+
+test('validateTrigger：why、过期或上限或目标、every 下限、每目标上限、cron 拒绝', () => {
+  const { store } = fresh();
+  const now = new Date('2026-10-27T10:00:00Z');
+  const g = { ...DEFAULT_GUARD, maxTriggersPerGoal: 1 };
+  const v = (input: Record<string, unknown>) => validateTrigger({ when: input.when, why: (input.why as string) ?? 'w', goalId: (input.goalId as string) ?? null, expiresAt: (input.expiresAt as string) ?? null, maxFires: (input.maxFires as number) ?? null, cooldownMs: null }, g, store, now);
+  assert.equal(v({ when: { at: '2026-10-28T00:00:00Z' }, why: '' }).ok, false);
+  assert.equal(v({ when: { cron: '0 9 * * 1', tz: 'Asia/Shanghai' } }).ok, false);
+  assert.equal(v({ when: { every: '7d' } }).ok, false, '周期的要有到期或目标');
+  assert.equal(v({ when: { every: '5m' }, expiresAt: '2026-11-01T00:00:00Z' }).ok, false, 'every 太短');
+  const ok = v({ when: { at: '2026-10-28T00:00:00Z' } });
+  assert.ok(ok.ok && ok.trigger.maxFires === 1 && ok.trigger.cooldownMs === 0);
+  const sigOk = v({ when: { signal: { type: 'ci.failed', min_salience: 2 } }, expiresAt: '2026-11-01T00:00:00Z' });
+  assert.ok(sigOk.ok && 'signal' in sigOk.trigger.when && sigOk.trigger.when.signal.minSalience === 2);
+  if (sigOk.ok) store.insertTrigger(sigOk.trigger);
+  assert.match((v({ when: { every: '1d' }, expiresAt: '2026-11-01T00:00:00Z' }) as { rejected: string }).rejected, /上限/);
+});
+
+test('守卫：真实计数、心跳、安静时段、config 覆盖与表优先', () => {
+  const { store } = fresh();
+  const guard = new Guard(store, { maxChiefWakesPerHour: 2 });
+  assert.equal(guard.values().maxChiefWakesPerHour, 2);
+  guard.set('maxChiefWakesPerHour', 1);
+  assert.equal(guard.values().maxChiefWakesPerHour, 1, 'guard 表优先于 config');
+  const now = new Date();
+  store.insertWake({ id: 'w1', ts: new Date(now.getTime() - 60_000).toISOString(), reason: [], urgent: false, digestHash: '', flags: {} });
+  const ctx = guard.context(now, 'away');
+  assert.equal(ctx.wakesThisHour, 1);
+  assert.equal(guard.check(ctx, false).kind, 'defer');
+  assert.equal(guard.check(ctx, true).kind, 'pass', '紧急越过每小时上限');
+  store.insertLedgerEntry(now.toISOString(), 'tokens', null, 5_000_000);
+  assert.equal(guard.check(guard.context(now, 'away'), true).kind, 'drop', 'token 预算挡住一切');
+  assert.equal(guard.heartbeatDue(now, null), true);
+  assert.equal(guard.heartbeatDue(now, new Date(now.getTime() - 3_600_000).toISOString()), false);
+  assert.equal(guard.heartbeatDue(now, new Date(now.getTime() - 7 * 3_600_000).toISOString()), true);
+  const t = nextLocalTime('03:30', new Date(2026, 9, 27, 10, 0));
+  assert.equal(t.getDate(), 28); assert.equal(t.getHours(), 3);
+});
+
+test('风险：只看实际改动；依赖目录与凭据文件拒绝', () => {
+  assert.equal(assessRisk({ modified: [], created: [], deleted: [], commits: [] }).decision, 'nothing');
+  assert.equal(assessRisk({ modified: ['README.md'], created: [], deleted: [], commits: [{ hash: 'a', message: 'm' }] }).level, 'safe');
+  assert.equal(assessRisk({ modified: ['src/a.ts'], created: [], deleted: [], commits: [] }).level, 'reversible');
+  assert.equal(assessRisk({ modified: [], created: ['node_modules/x/index.js'], deleted: [], commits: [] }).decision, 'reject');
+  assert.equal(assessRisk({ modified: ['.env'], created: [], deleted: [], commits: [] }).decision, 'reject');
+});
+
+test('收件箱：decide 必须对应有改动的手；候选受每日上限；问题固定追加两项；档位按注意截断', () => {
+  const { store, dir } = fresh();
+  const guard = new Guard(store, { maxCandidatesPerDay: 1 });
+  ensureStoreDefaults(store, guard, new Date());
+  const inbox = new Inbox({ store, guard, attention: () => 'focused', workspaceRoot: dir, stateDir: join(dir, 'state'), log: () => {} });
+  const base = { detail: null, whyNow: 'now', nudge: 4, goalId: null, handId: null, source: null, memoryIds: [] };
+  assert.match((inbox.publish({ ...base, type: 'decide', title: 'x' }) as { rejected: string }).rejected, /hand_id/);
+  store.insertHand({ id: 'h1', goalId: null, threadId: 't', state: 'finished', what: 'w', why: 'y', isolation: 'read_only', network: true, worktree: null, branch: null, baseBranch: null, budgetTokens: null, tokensUsed: 0, startedAt: null, finishedAt: null, report: null, risk: null, changes: null, turnId: null, wakeId: null, disposed: false });
+  assert.match((inbox.publish({ ...base, type: 'decide', title: 'x', handId: 'h1' }) as { rejected: string }).rejected, /只读/);
+  store.insertHand({ id: 'h2', goalId: null, threadId: 't2', state: 'finished', what: 'w', why: 'y', isolation: 'worktree', network: true, worktree: '/tmp/wt', branch: 'work/x', baseBranch: 'main', budgetTokens: null, tokensUsed: 0, startedAt: null, finishedAt: null, report: '改了 README', risk: null, changes: { modified: ['README.md'], created: [], deleted: [], commits: [{ hash: 'abc', message: 'm' }] }, turnId: null, wakeId: null, disposed: false });
+  const d = inbox.publish({ ...base, type: 'decide', title: '合并 README 改动', handId: 'h2' });
+  assert.ok(d.ok);
+  const item = store.getItem(d.ok ? d.itemId : '')!;
+  assert.equal(JSON.parse(item.landing!).kind, 'git.merge');
+  assert.deepEqual(item.badges.slice(0, 1), ['R1']);
+  assert.equal(item.nudge, 1, 'focused 时最高第 1 档');
+  assert.equal(store.getHand('h2')!.disposed, true);
+  assert.match((inbox.publish({ ...base, type: 'decide', title: '再来一条', handId: 'h2' }) as { rejected: string }).rejected, /已经有一条/);
+  assert.ok(inbox.publish({ ...base, type: 'candidate', title: 'c1' }).ok);
+  assert.match((inbox.publish({ ...base, type: 'candidate', title: 'c2' }) as { rejected: string }).rejected, /上限/);
+  const f = inbox.publish({ ...base, type: 'finding', title: 'f' });
+  assert.ok(f.ok && f.badges.includes('未验证'));
+  const q = inbox.ask({ question: '你在做哪个？', options: ['A', 'B'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false });
+  assert.ok(q.ok && q.options.slice(-2).join() === '都不对,我自己说');
+  assert.match((inbox.ask({ question: '再问', options: ['A'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false }) as { rejected: string }).rejected, /一轮/);
+});
+
+test('init：默认目标与两条系统触发器幂等；旧的 user-told 触发器删除', () => {
+  const { store } = fresh();
+  const guard = new Guard(store);
+  store.insertTrigger({ id: 'user-told', by: 'user', goalId: null, why: 'old', when: { signal: { source: 'user', type: 'user.told', filter: null, minSalience: null } }, deliver: 'chief', coalesceMs: 0, cooldownMs: 0, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: '', lastFiredAt: null });
+  assert.equal(ensureStoreDefaults(store, guard, new Date()).firstRun, true);
+  assert.equal(ensureStoreDefaults(store, guard, new Date()).firstRun, false);
+  assert.ok(store.getGoal(DEFAULT_GOAL_ID));
+  const ids = store.listTriggers().map((t) => t.id).sort();
+  assert.deepEqual(ids, [CONSOLIDATION_TRIGGER_ID, BOOTSTRAP_TRIGGER_ID].sort());
+});
+
+test('toml：表头、字符串、数字下划线、布尔、数组、注释', () => {
+  const t = parseToml('# c\n[models.chief]\nmodel = "x" # trailing\neffort = "high"\n[guard]\ndaily_tokens = 3_000_000\nflag = true\nroots = [\n  "~/a",\n  "~/b",\n]\n');
+  assert.deepEqual(t, { models: { chief: { model: 'x', effort: 'high' } }, guard: { daily_tokens: 3000000, flag: true, roots: ['~/a', '~/b'] } });
+});

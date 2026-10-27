@@ -11,6 +11,8 @@ export class SignalBus {
     }
   }
 
+  size(): number { return this.queue.length; }
+
   drain(): Signal[] {
     const all = this.queue.slice();
     this.queue = [];

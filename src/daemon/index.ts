@@ -1,20 +1,11 @@
 import { Daemon } from './tick.ts';
+import type { AntevoroConfig } from '../shared/config.ts';
 
-export async function startDaemon(dbPath: string, workspaceRoot: string): Promise<Daemon> {
-  const daemon = new Daemon(dbPath, workspaceRoot);
+export async function startDaemon(config: AntevoroConfig, workspaceRoot: string): Promise<Daemon> {
+  const daemon = new Daemon({ config, workspaceRoot });
   await daemon.start();
-
-  process.on('SIGINT', () => {
-    console.log('[daemon] received SIGINT');
-    daemon.stop();
-    process.exit(0);
-  });
-
-  process.on('SIGTERM', () => {
-    console.log('[daemon] received SIGTERM');
-    daemon.stop();
-    process.exit(0);
-  });
-
+  const shutdown = (sig: string) => { console.log(`[daemon] received ${sig}`); daemon.stop(); process.exit(0); };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
   return daemon;
 }

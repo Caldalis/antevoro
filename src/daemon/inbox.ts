@@ -1,0 +1,161 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Store } from '../store/repo.ts';
+import type { Guard } from './guard.ts';
+import type { InboxPort } from './tools/types.ts';
+import type { InboxItem, Attention, Nudge } from '../shared/types.ts';
+import { assessRisk } from './risk.ts';
+
+// 收件箱（architecture-v3 §8）：条目只能经心智的工具进来；decide 的落地配方由这里附，心智造不出来。
+
+export interface InboxDeps {
+  store: Store;
+  guard: Guard;
+  attention: () => Attention;
+  workspaceRoot: string;
+  stateDir: string;
+  log: (line: string) => void;
+}
+
+const FIXED_OPTIONS = ['都不对', '我自己说'];
+
+export class Inbox implements InboxPort {
+  private d: InboxDeps;
+  constructor(deps: InboxDeps) { this.d = deps; }
+
+  publish(input: Parameters<InboxPort['publish']>[0]) {
+    const now = new Date();
+    const bad = (rejected: string) => ({ ok: false as const, rejected });
+    if (!input.title.trim()) return bad('title 不能为空');
+    if (!input.whyNow.trim()) return bad('why_now 必填：这是你的时机判断，用户要看到');
+    if (input.goalId && !this.d.store.getGoal(input.goalId)) return bad(`目标 ${input.goalId} 不存在`);
+    const badges: string[] = [];
+    let landing: string | null = null;
+    let rLevel: InboxItem['rLevel'] = null;
+    let detail = input.detail;
+    let handId = input.handId;
+
+    if (input.type === 'decide') {
+      if (!handId) return bad('decide 必须带 hand_id：要用户决定的只能是一只手准备好的东西');
+      const h = this.d.store.getHand(handId);
+      if (!h) return bad(`手 ${handId} 不存在`);
+      if (h.state === 'working' || h.state === 'queued') return bad(`手 ${handId} 还在跑`);
+      if (!h.worktree || !h.branch || !h.baseBranch) return bad(`手 ${handId} 是只读的，没有可落地的改动`);
+      const c = h.changes;
+      if (!c || (c.modified.length + c.created.length + c.deleted.length + c.commits.length) === 0) return bad(`手 ${handId} 没有改动`);
+      const risk = assessRisk(c);
+      if (risk.decision === 'reject') return bad(`手 ${handId} 的改动被风险规则拒绝：${risk.explanation}`);
+      const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.handId === handId);
+      if (dup) return bad(`手 ${handId} 已经有一条待决定的条目 ${dup.id}`);
+      landing = JSON.stringify({ kind: 'git.merge', repo: this.d.workspaceRoot, worktree: h.worktree, branch: h.branch, into: h.baseBranch });
+      rLevel = 'R1';
+      badges.push('R1', `风险 ${risk.level}`);
+      detail = [input.detail ?? '', '', formatChanges(c), '', `worktree: ${h.worktree}`, `branch: ${h.branch} → ${h.baseBranch}`, `风险：${risk.explanation}`, h.report ? `\n手的报告：\n${h.report}` : ''].join('\n').trim();
+    }
+    if (input.type === 'finding') {
+      if (!handId && !input.source && !input.memoryIds.length) badges.push('未验证');
+      if (handId) {
+        const h = this.d.store.getHand(handId);
+        if (!h) return bad(`手 ${handId} 不存在`);
+        badges.push('手');
+      }
+    }
+    if (input.type === 'candidate') {
+      const g = this.d.guard.values();
+      const ctx = this.d.guard.context(now, this.d.attention());
+      if (ctx.candidatesToday >= g.maxCandidatesPerDay) return bad(`今天的候选目标已达上限 ${g.maxCandidatesPerDay}`);
+    }
+    const nudge = this.clampNudge(input.nudge, now);
+    const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    this.d.store.insertItem({
+      id, type: input.type, goalId: input.goalId, reportId: null, handId, status: 'published',
+      title: input.title.trim(), detail, source: input.source ?? (handId ? `hand:${handId}` : 'chief'), badges, rLevel, capability: null,
+      options: null, whyNow: input.whyNow, nudge: nudge as Nudge, landing, undo: null,
+      createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null,
+    });
+    if (handId) this.d.store.updateHand(handId, { disposed: true });
+    this.recordNudge(id, nudge, now);
+    this.renderBadge();
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」，第 ${nudge} 档。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge } });
+    return { ok: true as const, itemId: id, nudge, badges };
+  }
+
+  ask(input: Parameters<InboxPort['ask']>[0]) {
+    const now = new Date();
+    if (input.goalId) {
+      if (!this.d.store.getGoal(input.goalId)) return { ok: false as const, rejected: `目标 ${input.goalId} 不存在` };
+      const prior = this.d.store.listItems().find((i) => i.type === 'question' && i.goalId === input.goalId);
+      if (prior) return { ok: false as const, rejected: `目标 ${input.goalId} 已经问过一轮（${prior.id}）；定向只做一轮（D42）` };
+    }
+    const options = [...input.options.filter((o) => !FIXED_OPTIONS.includes(o)), ...FIXED_OPTIONS];
+    const nudge = this.clampNudge(input.nudge, now);
+    const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    this.d.store.insertItem({
+      id, type: 'question', goalId: input.goalId, reportId: null, handId: null, status: 'published',
+      title: input.question, detail: input.why, source: 'chief', badges: input.blocking ? ['阻塞'] : [], rLevel: null, capability: null,
+      options, whyNow: input.why, nudge: nudge as Nudge, landing: null, undo: null,
+      createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null,
+    });
+    this.recordNudge(id, nudge, now);
+    this.renderBadge();
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智问用户：${input.question}（${options.join(' / ')}）`, meta: {} });
+    return { ok: true as const, itemId: id, deliveredTo: 'inbox' as const, options };
+  }
+
+  hold(itemId: string, until: string, why: string) {
+    const i = this.d.store.getItem(itemId);
+    if (!i) return { ok: false as const, rejected: `条目 ${itemId} 不存在` };
+    if (i.status === 'reacted' || i.status === 'dropped') return { ok: false as const, rejected: `条目 ${itemId} 已经 ${i.status}` };
+    const t = new Date(until);
+    if (Number.isNaN(t.getTime())) return { ok: false as const, rejected: 'until 不是合法 ISO 时间' };
+    this.d.store.updateItem(itemId, { status: 'held', detail: `${i.detail ?? ''}\n\n（压到 ${t.toISOString()}：${why}）`.trim() });
+    this.renderBadge();
+    return { ok: true as const };
+  }
+
+  drop(itemId: string, why: string) {
+    const i = this.d.store.getItem(itemId);
+    if (!i) return { ok: false as const, rejected: `条目 ${itemId} 不存在` };
+    if (i.status === 'reacted' || i.status === 'dropped') return { ok: false as const, rejected: `条目 ${itemId} 已经 ${i.status}` };
+    this.d.store.updateItem(itemId, { status: 'dropped', reaction: null });
+    this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: itemId, text: `心智撤掉了「${i.title.slice(0, 60)}」：${why}`, meta: {} });
+    this.renderBadge();
+    return { ok: true as const };
+  }
+
+  // 梯子按注意状态与每日上限截断（§4.4、§8.4）。第 3、4 档的投递器还没有，先截到 2。
+  private clampNudge(requested: number, now: Date): number {
+    const g = this.d.guard.values();
+    const attention = this.d.attention();
+    let n = Math.max(0, Math.min(4, Math.round(requested)));
+    n = Math.min(n, g.maxNudgeTierByAttention[attention] + (attention === 'away' ? 2 : 0));
+    const ctx = this.d.guard.context(now, attention);
+    if (n === 4 && ctx.nudgesToday[4] >= g.maxNudgesPerDay[4]) n = 3;
+    if (n === 3 && ctx.nudgesToday[3] >= g.maxNudgesPerDay[3]) n = 2;
+    return Math.min(n, 2);
+  }
+
+  private recordNudge(itemId: string, tier: number, now: Date): void {
+    if (tier < 1) return;
+    this.d.store.insertAttention({ ts: now.toISOString(), state: this.d.attention(), source: 'nudge', inboxReadAt: null, nudgeTier: tier as Nudge, nudgeItemId: itemId, reactedAfterMs: null });
+  }
+
+  // 梯子第 1、2 档读的一行（§8.4）
+  renderBadge(): void {
+    const open = this.d.store.listItems({ status: ['published'] });
+    const counts = { decide: 0, question: 0, finding: 0, candidate: 0, status: 0 };
+    for (const i of open) counts[i.type]++;
+    const parts = [counts.decide ? `${counts.decide} 要你决定` : '', counts.question ? `${counts.question} 问题` : '', counts.finding ? `${counts.finding} 发现` : '', counts.candidate ? `${counts.candidate} 候选目标` : ''].filter(Boolean);
+    const line = open.length ? `antevoro 收件箱：${parts.join('，')}（antevoro inbox）` : '';
+    try { mkdirSync(this.d.stateDir, { recursive: true }); writeFileSync(join(this.d.stateDir, 'badge.txt'), line + (line ? '\n' : '')); } catch { /* 忽略 */ }
+  }
+}
+
+export function formatChanges(c: { modified: string[]; created: string[]; deleted: string[]; commits: Array<{ hash: string; message: string }> }): string {
+  const L: string[] = [];
+  if (c.commits.length) L.push(`提交：\n${c.commits.map((x) => `  ${x.hash.slice(0, 7)} ${x.message}`).join('\n')}`);
+  if (c.modified.length) L.push(`改动的文件：${c.modified.join('、')}`);
+  if (c.created.length) L.push(`新增的文件：${c.created.join('、')}`);
+  if (c.deleted.length) L.push(`删除的文件：${c.deleted.join('、')}`);
+  return L.join('\n');
+}

@@ -1,162 +1,71 @@
-import { mkdirSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, existsSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import type { Store } from '../store/repo.ts';
+import type { Guard } from './guard.ts';
+import { nextLocalTime } from './guard.ts';
+import { defaultAuthority } from './tools/goals.ts';
 
-// 不依赖启动时的 cwd：章程永远从代码仓库里取
-const SOURCE_CHARTER = fileURLToPath(new URL('../../charter/charter-v2.md', import.meta.url));
+// ~/.antevoro 的目录树、config.toml、章程同步；库里的默认目标与两条系统触发器（architecture-v3 §4.7、§6.6）。
+
+export const CHARTER_SOURCE = fileURLToPath(new URL('../../charter/charter-v3.md', import.meta.url));
+export const HAND_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/hand-charter-v3.md', import.meta.url));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
-const ANTEVORO_HOME = join(homedir(), '.antevoro');
+export const DEFAULT_GOAL_ID = 'goal-help';
+export const BOOTSTRAP_TRIGGER_ID = 'sys-bootstrap';
+export const CONSOLIDATION_TRIGGER_ID = 'sys-consolidation';
 
-export function ensureInitialized(): void {
-  console.log('[init] 检查 ~/.antevoro 目录结构');
-
-  // 创建主目录
-  mkdirSync(ANTEVORO_HOME, { recursive: true });
-
-  // 创建 codex 子目录（CODEX_HOME）
-  const codexHome = join(ANTEVORO_HOME, 'codex');
-  mkdirSync(codexHome, { recursive: true });
-
-  // 创建 memory 目录
-  const memoryDir = join(ANTEVORO_HOME, 'memory');
-  mkdirSync(memoryDir, { recursive: true });
-
-  // 创建 state 目录
-  const stateDir = join(ANTEVORO_HOME, 'state');
-  mkdirSync(stateDir, { recursive: true });
-
-  // 创建其他必要目录
-  mkdirSync(join(ANTEVORO_HOME, 'worktrees'), { recursive: true });
-  mkdirSync(join(ANTEVORO_HOME, 'drafts'), { recursive: true });
-  mkdirSync(join(ANTEVORO_HOME, 'rounds'), { recursive: true });
-  mkdirSync(join(ANTEVORO_HOME, 'wakes'), { recursive: true });
-
-  // 初始化 config.toml（如果不存在）
-  const configPath = join(ANTEVORO_HOME, 'config.toml');
+export function ensureInitialized(home: string): void {
+  for (const d of ['codex', 'memory', 'state', 'worktrees', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
+  const configPath = join(home, 'config.toml');
   if (!existsSync(configPath)) {
-    console.log('[init] 创建 config.toml');
-    const config = `# antevoro 配置
+    writeFileSync(configPath, `# antevoro 配置。模型按角色；守卫初值可改；[chief] rotate = "daily" 是每日整理后换新线程（D51）。
 
-[models]
-# Chief 模型配置
 [models.chief]
 model = "deepseek-v4.1-flash-mb"
 provider = "modelbest"
-effort = "medium"
+effort = "high"
 
-# Hand 模型配置
 [models.hand]
 model = "deepseek-v4.1-flash-mb"
 provider = "modelbest"
 
-# Adversary 模型配置
 [models.adversary]
 model = "glm-5.3-mb"
 provider = "modelbest"
 
 [workspaces]
-# 工作区根目录列表
-roots = [
-  "~/work",
-]
+roots = ["~/work"]
+excluded_apps = ["1Password", "Bitwarden"]
 
-# 排除的应用
-excluded_apps = [
-  "1Password",
-  "Bitwarden",
-]
+[chief]
+rotate = "daily"
 
 [guard]
 max_chief_wakes_per_hour = 4
+max_chief_silence_hours = 6
+max_tool_calls_per_wake = 80
 daily_tokens = 3_000_000
 monthly_tokens = 60_000_000
-`;
-    writeFileSync(configPath, config);
+consolidation_at = "03:30"
+`);
   }
-
-  // 初始化 memory 文件（如果不存在）
-  const worldPath = join(memoryDir, 'world.md');
-  if (!existsSync(worldPath)) {
-    console.log('[init] 创建 memory/world.md');
-    const world = `# world.md
-
-## 项目
-
-（待 bootstrap 填充）
-
-## 环境
-
-macOS，工作区在 ~/work。
-
-## 节奏
-
-（待观察）
-
-## 承诺
-
-（待建立）
-
-## 死路
-
-（从失败中学习）
-
-## 工具
-
-git、gh、node、pnpm、codex。
-`;
-    writeFileSync(worldPath, world);
-  }
-
-  const knownPath = join(memoryDir, 'known.md');
-  if (!existsSync(knownPath)) {
-    console.log('[init] 创建 memory/known.md');
-    const known = `# known.md
-
-## Y（接受）
-
-（用户接受的发现和建议）
-
-## N（不要）
-
-（用户明确拒绝的方向）
-
-## E（改天）
-
-（延后执行的事项）
-
-## A/B/C/D（不在这里记，只在注意力账本里）
-
-## =2、=3（要更多同类）
-`;
-    writeFileSync(knownPath, known);
-  }
-
-  syncCharter(memoryDir);
-
-  console.log('[init] ✓ 初始化完成');
+  // 旧版留下的东西：world.md、known.md 现在是渲染视图；decision-set.schema.json 是第 0 步的残留
+  const stale = join(home, 'memory', 'decision-set.schema.json');
+  if (existsSync(stale)) rmSync(stale, { force: true });
+  syncCharter(join(home, 'memory'));
 }
 
 // memory/charter.md 跟着仓库里的章程走。没被手改过才覆盖：.charter-installed 记着上次装进去的版本
 function syncCharter(memoryDir: string): void {
   const target = join(memoryDir, 'charter.md');
   const stamp = join(memoryDir, '.charter-installed');
-  if (!existsSync(SOURCE_CHARTER)) {
-    console.warn(`[init] 警告：找不到 ${SOURCE_CHARTER}`);
-    if (!existsSync(target)) writeFileSync(target, '# Chief 章程\n\n（待填充）\n');
-    return;
-  }
-  const source = readFileSync(SOURCE_CHARTER, 'utf8');
-  if (!existsSync(target)) {
-    console.log('[init] 创建 memory/charter.md');
-  } else {
+  const source = readFileSync(CHARTER_SOURCE, 'utf8');
+  if (existsSync(target)) {
     const current = readFileSync(target, 'utf8');
-    if (current === source) {
-      writeFileSync(stamp, sha(source));
-      return;
-    }
+    if (current === source) { writeFileSync(stamp, sha(source)); return; }
     const installed = existsSync(stamp) ? readFileSync(stamp, 'utf8').trim() : null;
     if (installed !== sha(current)) {
       console.warn('[init] memory/charter.md 被手动改过，没有覆盖。仓库里的章程更新了，需要的话自己合并');
@@ -166,4 +75,35 @@ function syncCharter(memoryDir: string): void {
   }
   writeFileSync(target, source);
   writeFileSync(stamp, sha(source));
+}
+
+// 默认总目标"帮助我"（D52）与两条系统触发器（D56）。幂等。
+export function ensureStoreDefaults(store: Store, guard: Guard, now: Date): { firstRun: boolean } {
+  let firstRun = false;
+  if (!store.getGoal(DEFAULT_GOAL_ID)) {
+    firstRun = true;
+    store.insertGoal({
+      id: DEFAULT_GOAL_ID, kind: 'top', by: 'system', statement: '帮助我', hypothesis: null, serves: [], tags: [], dependsOn: [], roots: [], state: 'active', priority: 99,
+      budgetTokens: 5_000_000, authority: defaultAuthority(), record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 },
+      history: [{ ts: now.toISOString(), by: 'system', patch: { state: 'active' }, why: '安装即有的默认总目标（D52）' }],
+      createdAt: now.toISOString(), trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: '用户不提目标时它就是全部；提了就并列',
+    });
+  }
+  const triggers = store.listTriggers();
+  if (!triggers.some((t) => t.id === BOOTSTRAP_TRIGGER_ID)) {
+    store.insertTrigger({
+      id: BOOTSTRAP_TRIGGER_ID, by: 'system', goalId: null, why: '安装后第一次正式唤醒：了解这个用户的世界', when: { at: new Date(now.getTime() + 20 * 60_000).toISOString() },
+      deliver: 'chief', coalesceMs: 0, cooldownMs: 0, maxFires: 1, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
+    });
+  }
+  if (!triggers.some((t) => t.id === CONSOLIDATION_TRIGGER_ID)) {
+    const at = nextLocalTime(guard.values().consolidationAt, now);
+    store.insertTrigger({
+      id: CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: '每日整理：把今天的经历压成事实与经验，审视目标，给明天写交接', when: { every: '1d', anchor: at.toISOString() },
+      deliver: 'chief', coalesceMs: 0, cooldownMs: 12 * 3_600_000, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
+    });
+  }
+  // 旧版手工插的触发器：user.told 现在是内建唤醒
+  for (const t of triggers) if (t.id === 'user-told' || t.id === 'test-clock-wake') store.deleteTrigger(t.id);
+  return { firstRun };
 }
