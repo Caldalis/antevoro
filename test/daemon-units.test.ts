@@ -73,7 +73,7 @@ test('守卫：真实计数、心跳、安静时段、config 覆盖与表优先'
   assert.equal(ctx.wakesThisHour, 1);
   assert.equal(guard.check(ctx, false).kind, 'defer');
   assert.equal(guard.check(ctx, true).kind, 'pass', '紧急越过每小时上限');
-  store.insertLedgerEntry(now.toISOString(), 'tokens', null, 5_000_000);
+  store.insertLedgerEntry(now.toISOString(), 'tokens', null, DEFAULT_GUARD.dailyTokens + 1);
   assert.equal(guard.check(guard.context(now, 'away'), true).kind, 'drop', 'token 预算挡住一切');
   assert.equal(guard.heartbeatDue(now, null), true);
   assert.equal(guard.heartbeatDue(now, new Date(now.getTime() - 3_600_000).toISOString()), false);
