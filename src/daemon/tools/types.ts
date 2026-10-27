@@ -48,9 +48,18 @@ export interface ToolDef {
   handle(args: any, ctx: ToolContext): Promise<ToolResult> | ToolResult;
 }
 
-export const obj = (props: Record<string, JsonValue>, required: string[] = []): JsonValue => ({
-  type: 'object', properties: props, required, additionalProperties: false,
-});
+// 可选参数接受 null：模型常把"没有"写成 null 而不是省略
+export const obj = (props: Record<string, JsonValue>, required: string[] = []): JsonValue => {
+  const properties: Record<string, JsonValue> = {};
+  for (const [k, v] of Object.entries(props)) {
+    const p = v as { type?: JsonValue };
+    const e = (v as { enum?: JsonValue[] }).enum;
+    properties[k] = !required.includes(k) && typeof p.type === 'string' && p.type !== 'null'
+      ? { ...(v as object), type: [p.type, 'null'], ...(e ? { enum: [...e, null] } : {}) } as JsonValue
+      : v;
+  }
+  return { type: 'object', properties, required, additionalProperties: false };
+};
 export const str = (description: string, extra: Record<string, JsonValue> = {}): JsonValue => ({ type: 'string', description, ...extra });
 export const num = (description: string, extra: Record<string, JsonValue> = {}): JsonValue => ({ type: 'number', description, ...extra });
 export const bool = (description: string): JsonValue => ({ type: 'boolean', description });

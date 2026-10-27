@@ -14,7 +14,7 @@ function setup() {
   const store = new Store(join(dir, 'store.sqlite'));
   const memory = new Memory(store, dir);
   const ctx: ToolContext = {
-    store, memory, guard: { ...DEFAULT_GUARD, maxToolCallsPerWake: 5 }, wakeId: 'wake-t', now: () => new Date('2026-10-27T10:00:00Z'),
+    store, memory, guard: { ...DEFAULT_GUARD, maxToolCallsPerWake: 10 }, wakeId: 'wake-t', now: () => new Date('2026-10-27T10:00:00Z'),
     workspaceRoot: dir, terminalAttached: false, toolCallCount: 0, asleep: false,
   };
   return { dir, store, memory, ctx };
@@ -88,6 +88,10 @@ test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、�
   assert.equal(r.ok, false); assert.match(r.rejected, /confidence/);
   r = await parse(call(ctx, 'nonexistent', {}));
   assert.equal(r.ok, false);
+  r = await parse(call(ctx, 'recall', { query: 'x', since: null, limit: null }));
+  assert.equal(r.ok, true, '可选参数传 null 不算不合规');
+  const g = await parse(call(ctx, 'update_goal', { id: 'nope', patch: { state: null, priority: 1 }, why: 'w' }));
+  assert.match(g.rejected, /不存在/, '可选枚举传 null 也过 schema，落到业务校验');
   r = await parse(call(ctx, 'remember', { layer: 'fact', text: '用户喜欢短回复', source: { type: 'user_said' }, confidence: 0.9 }));
   assert.equal(r.ok, true);
   r = await parse(call(ctx, 'recall', { query: '短回复' }));
@@ -97,10 +101,10 @@ test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、�
   r = await parse(call(ctx, 'recall', { query: 'x' }));
   assert.equal(r.ok, false); assert.match(r.rejected, /sleep/);
   const calls = store.listToolCalls('wake-t');
-  assert.equal(calls.length, 6);
-  assert.deepEqual(calls.map((c) => c.outcome), ['rejected', 'rejected', 'accepted', 'accepted', 'accepted', 'rejected']);
+  assert.equal(calls.length, 8);
+  assert.deepEqual(calls.map((c) => c.outcome), ['rejected', 'rejected', 'accepted', 'rejected', 'accepted', 'accepted', 'accepted', 'rejected']);
   const { ctx: c2 } = setup();
-  c2.toolCallCount = 5;
+  c2.toolCallCount = 10;
   r = await parse(call(c2, 'recall', { query: 'x' }));
   assert.match(r.rejected, /上限/);
 });
