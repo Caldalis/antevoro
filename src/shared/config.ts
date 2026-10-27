@@ -1,0 +1,52 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { parseToml, type TomlValue } from './toml.ts';
+
+export interface ModelRole { model: string; provider: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' }
+
+export interface AntevoroConfig {
+  home: string;
+  models: { chief: ModelRole; hand: ModelRole; adversary: ModelRole };
+  workspaces: { roots: string[]; excludedApps: string[] };
+  chief: { rotate: 'daily' | 'never' };
+  guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
+}
+
+export const ANTEVORO_HOME = join(homedir(), '.antevoro');
+
+const DEFAULT_MODEL: ModelRole = { model: 'deepseek-v4.1-flash-mb', provider: 'modelbest' };
+
+export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
+  const path = join(home, 'config.toml');
+  const raw = existsSync(path) ? parseToml(readFileSync(path, 'utf8')) : {};
+  const models = obj(raw.models);
+  const role = (name: string, fallback: ModelRole): ModelRole => {
+    const r = obj(models[name]);
+    return {
+      model: str(r.model) ?? fallback.model,
+      provider: str(r.provider) ?? fallback.provider,
+      ...(str(r.effort) ? { effort: str(r.effort) as ModelRole['effort'] } : {}),
+    };
+  };
+  const ws = obj(raw.workspaces);
+  const chief = obj(raw.chief);
+  const guard: Record<string, number | string> = {};
+  for (const [k, v] of Object.entries(obj(raw.guard))) {
+    if (typeof v === 'number' || typeof v === 'string') guard[k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
+  }
+  return {
+    home,
+    models: { chief: role('chief', DEFAULT_MODEL), hand: role('hand', DEFAULT_MODEL), adversary: role('adversary', { model: 'glm-5.3-mb', provider: 'modelbest' }) },
+    workspaces: {
+      roots: strs(ws.roots).map((p) => p.replace(/^~(?=$|\/)/, homedir())),
+      excludedApps: strs(ws.excluded_apps),
+    },
+    chief: { rotate: str(chief.rotate) === 'never' ? 'never' : 'daily' },
+    guard,
+  };
+}
+
+const obj = (v: TomlValue | undefined): Record<string, TomlValue> => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const str = (v: TomlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
+const strs = (v: TomlValue | undefined): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
