@@ -183,7 +183,7 @@ export class Store {
     const sets: string[] = [];
     const params: any[] = [];
     for (const [k, v] of Object.entries(patch)) {
-      const col = this.camelToSnake(k);
+      const col = k === 'when' ? 'when_clause' : this.camelToSnake(k);
       sets.push(`${col} = ?`);
       params.push(this.serialize(v));
     }

@@ -117,7 +117,7 @@ test('收件箱：decide 必须对应有改动的手；候选受每日上限；�
   assert.match((inbox.ask({ question: '再问', options: ['A'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false }) as { rejected: string }).rejected, /一轮/);
 });
 
-test('init：默认目标与两条系统触发器幂等；旧的 user-told 触发器删除', () => {
+test('init：默认目标与两条系统触发器幂等；旧的 user-told 触发器删除；consolidationAt 改了锚点跟着动', () => {
   const { store } = fresh();
   const guard = new Guard(store);
   store.insertTrigger({ id: 'user-told', by: 'user', goalId: null, why: 'old', when: { signal: { source: 'user', type: 'user.told', filter: null, minSalience: null } }, deliver: 'chief', coalesceMs: 0, cooldownMs: 0, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: '', lastFiredAt: null });
@@ -126,6 +126,14 @@ test('init：默认目标与两条系统触发器幂等；旧的 user-told 触�
   assert.ok(store.getGoal(DEFAULT_GOAL_ID));
   const ids = store.listTriggers().map((t) => t.id).sort();
   assert.deepEqual(ids, [CONSOLIDATION_TRIGGER_ID, BOOTSTRAP_TRIGGER_ID].sort());
+  guard.set('consolidationAt', '04:45');
+  ensureStoreDefaults(store, guard, new Date());
+  const c = store.listTriggers().find((t) => t.id === CONSOLIDATION_TRIGGER_ID)!;
+  assert.ok('every' in c.when && c.when.anchor);
+  const anchor = new Date('every' in c.when ? c.when.anchor! : '');
+  assert.equal(anchor.getHours(), 4); assert.equal(anchor.getMinutes(), 45);
+  store.updateTrigger(c.id, { when: { at: '2026-11-01T00:00:00.000Z' }, state: 'disabled' });
+  assert.deepEqual(store.listTriggers().find((t) => t.id === c.id)!.when, { at: '2026-11-01T00:00:00.000Z' });
 });
 
 test('toml：表头、字符串、数字下划线、布尔、数组、注释', () => {

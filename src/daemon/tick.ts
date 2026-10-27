@@ -241,6 +241,12 @@ export class Daemon {
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
           urgent: batch.urgent,
         };
+        // 整理和冷启动是整轮的事，不能并入醒着的 turn：等这次唤醒结束再起
+        if (this.chief.awake && (flags.consolidation || flags.bootstrap)) {
+          this.pushDeferred(batch);
+          this.deferredUntil = now.getTime() + 15_000;
+          continue;
+        }
         try {
           await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false });
         } catch (e) {
