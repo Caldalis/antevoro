@@ -74,8 +74,10 @@ export const discardHand: ToolDef = {
     const h = ctx.store.getHand(a.hand_id);
     if (!h) return { ok: false, rejected: `手 ${a.hand_id} 不存在` };
     if (h.state === 'working' || h.state === 'queued') return { ok: false, rejected: `手 ${a.hand_id} 还在跑，先 stop_hand` };
-    const open = ctx.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.handId === h.id);
+    const items = ctx.store.listItems().filter((i) => i.type === 'decide' && i.handId === h.id);
+    const open = items.find((i) => ['pending', 'published', 'held'].includes(i.status));
     if (open) return { ok: false, rejected: `手 ${a.hand_id} 还有条目 ${open.id} 等用户决定；要撤就 drop_item` };
+    if (items.some((i) => i.reaction === 'E')) return { ok: false, rejected: `手 ${a.hand_id} 的 worktree 已由用户 E 接手，是用户的了，不能清` };
     ctx.hands.discard(h.id, String(a.why));
     return { ok: true, hand_id: h.id, discarded_worktree: !!h.worktree };
   },

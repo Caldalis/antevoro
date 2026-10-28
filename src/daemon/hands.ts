@@ -295,11 +295,13 @@ export class HandManager implements HandsPort {
     this.d.log(`[hand] ${handId} worktree discarded: ${why}`);
   }
 
-  // 停了很久、没有任何条目等用户决定的 worktree：清掉，不让分支堆在用户仓库里
+  // 停了很久、没有任何条目等用户决定的 worktree：清掉，不让分支堆在用户仓库里。用户 E 接手的 worktree 是用户的，永远不碰
   private sweepStaleWorktrees(): void {
-    const openDecides = new Set(this.d.store.listItems({ status: ['pending', 'published', 'held'] }).filter((i) => i.type === 'decide' && i.handId).map((i) => i.handId!));
+    const items = this.d.store.listItems();
+    const openDecides = new Set(items.filter((i) => i.type === 'decide' && i.handId && ['pending', 'published', 'held'].includes(i.status)).map((i) => i.handId!));
+    const takenOver = new Set(items.filter((i) => i.type === 'decide' && i.handId && i.reaction === 'E').map((i) => i.handId!));
     for (const h of this.d.store.listHands({ state: ['finished', 'failed', 'stopped', 'lost'] })) {
-      if (openDecides.has(h.id)) continue;
+      if (openDecides.has(h.id) || takenOver.has(h.id)) continue;
       if (!h.finishedAt || Date.now() - new Date(h.finishedAt).getTime() < STALE_WORKTREE_MS) continue;
       if (!h.worktree) { if (!h.disposed) this.d.store.updateHand(h.id, { disposed: true }); continue; }
       this.discard(h.id, `停了超过 ${STALE_WORKTREE_MS / 3_600_000} 小时，没有条目等用户决定`);

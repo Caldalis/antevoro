@@ -105,3 +105,24 @@ test('applyUndo：撤销最近一次落地，战绩 +undo、权威降级、发 u
   assert.ok(ep, '撤销进经历');
   store.close();
 });
+
+test('用户 E 接手的 worktree 不被清扫，也不能被 discard_hand 清掉', async () => {
+  const { repo, wt, branch, store } = repoWithWork();
+  const bus = new SignalBus();
+  store.insertHand({ id: 'h-e', goalId: null, threadId: 't', state: 'finished', what: 'w', why: 'y', isolation: 'worktree', network: true, worktree: wt, branch, baseBranch: 'main', budgetTokens: null, tokensUsed: 0, startedAt: '2026-10-01T00:00:00Z', finishedAt: '2026-10-01T00:00:00Z', report: 'r', risk: null, changes: { modified: ['f.txt'], created: [], deleted: [], commits: [{ hash: 'a', message: 'm' }] }, turnId: null, wakeId: null, disposed: true, repo, verification: null });
+  store.insertItem({ ...decideItem('d-e', { kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }, null), handId: 'h-e' });
+  const out = applyReactions({ store, bus, guard: new Guard(store) }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: 'd-e', reaction: 'E' }] });
+  assert.equal(out[0]!.ok, true);
+  assert.equal(existsSync(wt), true, 'E 之后 worktree 还在');
+  const { HandManager } = await import('../src/daemon/hands.ts');
+  const { WorktreeManager } = await import('../src/daemon/worktree.ts');
+  const { Workspace } = await import('../src/daemon/workspace.ts');
+  const hm = new HandManager({ store, appServer: {} as never, config: { models: { hand: { model: 'm', provider: 'p' } } } as never, worktrees: new WorktreeManager(join(repo, '..', 'wts'), () => [repo]), workspace: new Workspace([repo]), codexHome: '/tmp', charterPath: '/dev/null', bus, guard: new Guard(store), attention: () => 'away', log: () => {} });
+  (hm as unknown as { sweepStaleWorktrees: () => void }).sweepStaleWorktrees();
+  assert.equal(existsSync(wt), true, '清扫跳过用户接手的 worktree');
+  const { discardHand } = await import('../src/daemon/tools/hands.ts');
+  const r = await discardHand.handle({ hand_id: 'h-e', why: 'x' }, { store, hands: hm } as never);
+  assert.equal(r.ok, false);
+  assert.match((r as { rejected: string }).rejected, /接手/);
+  store.close();
+});
