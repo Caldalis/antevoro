@@ -5,7 +5,7 @@ import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
 import { land, discard, parseLanding, parseBranchDelete, parseUndo, landBranchDelete, undoLanding } from './landing.ts';
 import { defaultAuthority } from './tools/goals.ts';
-import { bumpRecord, downgrade } from './record.ts';
+import { bumpRecord, downgrade, propagateAuthority } from './record.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest } from './sources/spool.ts';
 import { CAPABILITIES, type Capability, type Level } from '../shared/types.ts';
 
@@ -85,7 +85,8 @@ function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][
         if (!g) return { ok: false, detail: `目标 ${landing.goalId} 不存在了` };
         store.updateGoal(g.id, { ...landing.patch, history: [...g.history, { ts: now, by: 'user', patch: landing.patch, why: '用户 Y 了心智的提议' }] } as Partial<Goal>);
         close('Y');
-        return { ok: true, detail: `目标已改：${JSON.stringify(landing.patch)}` };
+        const notes = landing.patch.authority ? propagateAuthority(store, g.id, now, '用户 Y 了升级提议') : [];
+        return { ok: true, detail: `目标已改：${JSON.stringify(landing.patch)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
       }
       if (landing.kind === 'guard.set') {
         deps.guard.set(landing.key as never, landing.value);
@@ -172,6 +173,7 @@ export function applyGoalPatch(deps: ReactionDeps, req: GoalPatchRequest): { ok:
   }
   if (!words.length) return { ok: false, detail: '没有要改的' };
   store.updateGoal(g.id, { ...patch, history: [...g.history, { ts: now, by: 'user', patch: { ...(patch.authority ? { authority: req.authority } : {}), ...(patch.state ? { state: patch.state } : {}) }, why: req.note || '用户直接改账本' }] });
+  if (patch.authority) words.push(...propagateAuthority(store, g.id, now, req.note || '用户直接改账本').map((n) => `小目标 ${n}`));
   store.appendEpisode({ ts: now, kind: 'reaction', refId: g.id, text: `用户改了目标 ${g.id}：${words.join('，')}${req.note ? `。说：${req.note}` : ''}`, meta: { goalId: g.id } });
   bus.emit({ id: `goalpatch-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `用户改了目标「${g.statement.slice(0, 30)}」：${words.join('，')}${req.note ? `；说：${req.note}` : ''}`, salience: 2 });
   return { ok: true, detail: words.join('，') };

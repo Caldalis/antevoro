@@ -96,3 +96,24 @@ export function consecutiveAccepts(store: Store, goalId: string): number {
   }
   return n;
 }
+
+// 总目标某类能力升了：服务于它的小目标跟着升到各自总目标的最低值（小目标的等级是继承来的上限，不是自己挣的）
+export function propagateAuthority(store: Store, topId: string, now: string, why: string): string[] {
+  const top = store.getGoal(topId);
+  if (!top || top.kind !== 'top') return [];
+  const notes: string[] = [];
+  for (const g of store.listGoals()) {
+    if (g.kind !== 'small' || !g.serves.includes(topId) || g.state === 'archived' || g.state === 'done') continue;
+    const tops = g.serves.map((id) => store.getGoal(id)).filter((t): t is Goal => !!t);
+    const next = { ...g.authority };
+    const changed: string[] = [];
+    for (const c of CAPABILITIES) {
+      const cap = tops.reduce((m, t) => Math.min(m, levelRank(t.authority[c] ?? 'L0')), 4);
+      if (levelRank(g.authority[c] ?? 'L0') < cap) { next[c] = LEVELS[cap]!; changed.push(`${c} ${g.authority[c]} → ${LEVELS[cap]}`); }
+    }
+    if (!changed.length) continue;
+    store.updateGoal(g.id, { authority: next, history: [...g.history, { ts: now, by: 'system', patch: { authority: next }, why: `随总目标 ${topId}：${why}` }] });
+    notes.push(`${g.id}：${changed.join('，')}`);
+  }
+  return notes;
+}

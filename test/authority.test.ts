@@ -121,3 +121,18 @@ test('daemon 自己的配方能发 decide：改总目标状态、申请改守卫
   assert.equal(bad.ok, false, 'publish 的 schema 不接受 landing');
   store.close();
 });
+
+test('总目标升权限，服务于它的小目标跟着升到总目标的最低值；已归档的不动', () => {
+  const { store, guard } = fresh();
+  const now = new Date().toISOString();
+  downgrade(store, DEFAULT_GOAL_ID, 'files_code', 't', now);
+  const small = (id: string, state: 'trial' | 'archived') => store.insertGoal({ id, kind: 'small', by: 'chief', statement: id, hypothesis: 'h', serves: [DEFAULT_GOAL_ID], tags: [], dependsOn: [], roots: [], state, priority: 50, budgetTokens: 1, authority: { ...store.getGoal(DEFAULT_GOAL_ID)!.authority }, record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 }, history: [], createdAt: now, trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: null });
+  small('s1', 'trial'); small('s2', 'archived');
+  assert.equal(store.getGoal('s1')!.authority.files_code, 'L1');
+  const r = applyGoalPatch({ store, bus: new SignalBus(), guard }, { kind: 'goal_patch', id: 'p', goalId: DEFAULT_GOAL_ID, authority: { files_code: 'L2' }, state: null, note: '' });
+  assert.ok(r.ok && /小目标 s1/.test(r.detail), r.detail);
+  assert.equal(store.getGoal('s1')!.authority.files_code, 'L2');
+  assert.equal(store.getGoal('s2')!.authority.files_code, 'L1', '归档的不动');
+  assert.equal(store.getGoal('s1')!.history.at(-1)!.by, 'system');
+  store.close();
+});
