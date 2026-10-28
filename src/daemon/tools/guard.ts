@@ -20,9 +20,9 @@ export const requestGuardChange: ToolDef = {
     const r = ctx.inbox.publish({
       type: 'decide', title: `心智申请改守卫 ${a.key}：${JSON.stringify((ctx.guard as unknown as Record<string, unknown>)[a.key])} → ${a.value}`,
       detail: `为什么：${a.why}`, whyNow: a.why, nudge: 1, goalId: null, handId: null, source: 'chief', memoryIds: [],
+      landing: JSON.stringify({ kind: 'guard.set', key: a.key, value }),
     });
     if (!r.ok) return r;
-    ctx.store.updateItem(r.itemId, { landing: JSON.stringify({ kind: 'guard.set', key: a.key, value }) });
     return { ok: true, pending_user: true, item_id: r.itemId };
   },
 };

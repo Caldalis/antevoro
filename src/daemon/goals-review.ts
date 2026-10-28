@@ -52,5 +52,7 @@ export function describeGoalForDigest(g: Goal): string {
   if (g.serves.length) bits.push(`服务于 ${g.serves.join('、')}`);
   bits.push(`战绩 Y${g.record.Y} N${g.record.N} E${g.record.E}${g.record.undo ? ` undo${g.record.undo}` : ''}${g.record.ignored ? ` 无视${g.record.ignored}` : ''}`);
   if (g.kind === 'small' && g.trialUntil && g.state === 'trial') bits.push(`试用到 ${g.trialUntil.slice(0, 10)}`);
+  const auth = Object.entries(g.authority).filter(([, l]) => l !== 'L2').map(([c, l]) => `${c}=${l}`);
+  bits.push(`权威 ${auth.length ? `${auth.join(' ')}，其余 L2` : '全部 L2'}`);
   return bits.join(' —— ');
 }

@@ -84,3 +84,40 @@ test('L4 自治：R1 的 decide 不问就落地，留一条带 undo 提示的 st
   assert.ok(status && /antevoro undo/.test(status.detail ?? '') && status.badges.includes('L4'));
   store.close();
 });
+
+test('升回 L2 不要战绩：降级后 update_goal(authority L2) 直接变成 decide；升 L3 要 5 次 Y', async () => {
+  const { dir, store, guard } = fresh();
+  const now = new Date().toISOString();
+  downgrade(store, DEFAULT_GOAL_ID, 'files_code', '测试', now);
+  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), log: () => {} });
+  const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox };
+  const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
+  const r = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L2' } }, why: '用户点名要做' })).contentItems[0]!.text);
+  assert.equal(r.ok, true, r.rejected);
+  const item = store.getItem(r.item_id)!;
+  assert.equal(item.type, 'decide');
+  assert.deepEqual(JSON.parse(item.landing!).patch.authority.files_code, 'L2');
+  // 用户 Y 之后生效
+  const { applyReactions } = await import('../src/daemon/reactions.ts');
+  applyReactions({ store, bus: new SignalBus(), guard }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
+  assert.equal(levelFor(store, null, 'files_code').level, 'L2');
+  const r3 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L3' } }, why: 'x' })).contentItems[0]!.text);
+  assert.equal(r3.ok, false); assert.match(r3.rejected, /要战绩/);
+  store.close();
+});
+
+test('daemon 自己的配方能发 decide：改总目标状态、申请改守卫；chief 的 publish 不能自造内部配方', async () => {
+  const { dir, store, guard } = fresh();
+  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), log: () => {} });
+  const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox };
+  const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
+  const g = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { state: 'archived' }, why: 'x' })).contentItems[0]!.text);
+  assert.equal(g.ok, true, g.rejected);
+  assert.equal(JSON.parse(store.getItem(g.item_id)!.landing!).kind, 'goal.patch');
+  const k = JSON.parse((await call('request_guard_change', { key: 'maxChiefWakesPerHour', value: '6', why: 'x' })).contentItems[0]!.text);
+  assert.equal(k.ok, true, k.rejected);
+  assert.equal(JSON.parse(store.getItem(k.item_id)!.landing!).kind, 'guard.set');
+  const bad = JSON.parse((await call('publish', { type: 'decide', title: 't', why_now: 'w', nudge: 0, landing: '{"kind":"guard.set"}' })).contentItems[0]!.text);
+  assert.equal(bad.ok, false, 'publish 的 schema 不接受 landing');
+  store.close();
+});

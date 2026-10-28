@@ -63,6 +63,14 @@ export class Inbox implements InboxPort {
       capability = 'git';
       badges.push('R1', '删分支');
       detail = [input.detail ?? '', '', `落地：删除 ${r.repo.name} 的分支 ${input.action.branch}（现在在 ${v.sha.slice(0, 7)}）。可撤销：antevoro undo`].join('\n').trim();
+    } else if (input.type === 'decide' && input.landing) {
+      // daemon 自己的工具附的配方：goal.patch、guard.set。改的是账本不是世界，R1，不占能力
+      let kind = '';
+      try { kind = String((JSON.parse(input.landing) as { kind?: string }).kind ?? ''); } catch { return bad('内部配方不是合法 JSON'); }
+      if (kind !== 'goal.patch' && kind !== 'guard.set') return bad(`不认识的内部配方 ${kind}`);
+      landing = input.landing;
+      rLevel = 'R1';
+      badges.push('R1', kind === 'goal.patch' ? '改目标' : '改守卫');
     } else if (input.type === 'decide') {
       if (!handId) return bad('decide 必须带 hand_id 或 action：要用户决定的只能是一只手准备好的东西，或 daemon 能直接执行的动作');
       const h = this.d.store.getHand(handId);

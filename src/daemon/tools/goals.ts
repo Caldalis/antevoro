@@ -93,7 +93,7 @@ const PROMOTE_AFTER = 5;
 export const updateGoal: ToolDef = {
   spec: {
     type: 'function', name: 'update_goal',
-    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级（只能升一级、只能在连续 5 次被 Y 且无 E/N/撤销之后），永远变成要用户决定的条目；升到 L4 必须给 scope 说清哪类动作、什么范围。',
+    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升回 L2（准备）用户 Y 就行；升到 L3、L4 要连续 5 次被 Y 且无 E/N/撤销；升到 L4 必须给 scope 说清哪类动作、什么范围。被降级后用户又点名要做某事时，用这个申请升回 L2，不要用 ask_user 问。',
     inputSchema: obj({
       id: str('目标 id'),
       patch: obj({
@@ -124,10 +124,9 @@ export const updateGoal: ToolDef = {
       const r = ctx.inbox.publish({
         type: 'decide', title: `改总目标「${g.statement.slice(0, 40)}」：${Object.entries(patch).map(([k, v]) => `${k} → ${JSON.stringify(v)}`).join('，')}`,
         detail: `为什么：${a.why}`, whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
+        landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch }),
       });
       if (!r.ok) return r;
-      // 落地说明：daemon 在用户 Y 时应用这个 patch
-      ctx.store.updateItem(r.itemId, { landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch }) });
       return { ok: true, pending_user: true, item_id: r.itemId, note: '总目标的这类改动要用户 Y' };
     }
     if (g.kind === 'small' && g.state === 'trial' && g.trialUntil && g.trialUntil > now.toISOString() && (patch.serves !== undefined || patch.hypothesis !== undefined)) {
@@ -140,17 +139,20 @@ export const updateGoal: ToolDef = {
 };
 
 // 升级要用户点头（product-design §5.3）：战绩够、只升一级、不越过所服务的总目标、支付发布永远不到 L4
+// 升回 L2 只是恢复默认的"准备"能力，用户 Y 一下就够；L3、L4 才要战绩
 function proposePromotion(a: any, g: Goal, ctx: ToolContext): ToolResult {
   const want = a.patch.authority as Record<string, unknown>;
   const accepts = consecutiveAccepts(ctx.store, g.id);
-  if (accepts < PROMOTE_AFTER) return { ok: false, rejected: `${g.id} 连续被 Y 只有 ${accepts} 次（期间无 E/N/撤销），要满 ${PROMOTE_AFTER} 次才能提议升级` };
-  if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升级' };
   const next: Record<string, Level> = { ...g.authority };
   const changes: string[] = [];
   for (const [cap, lvl] of Object.entries(want)) {
     if (!CAPABILITIES.includes(cap as Capability)) return { ok: false, rejected: `没有叫 ${cap} 的能力类别` };
     const cur = g.authority[cap as Capability] ?? 'L0';
     if (lvl !== levelUp(cur)) return { ok: false, rejected: `${cap} 现在是 ${cur}，只能提议升到 ${levelUp(cur)}` };
+    if (levelRank(lvl as Level) > 2) {
+      if (accepts < PROMOTE_AFTER) return { ok: false, rejected: `升到 ${lvl} 要战绩：${g.id} 连续被 Y 只有 ${accepts} 次（期间无 E/N/撤销），要满 ${PROMOTE_AFTER} 次。升回 L2 不用` };
+      if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升到 L3 以上' };
+    }
     if (cap === 'payments_publishing' && lvl === 'L4') return { ok: false, rejected: '支付与发布永远不能到 L4' };
     if (lvl === 'L4' && !String(a.scope ?? '').trim()) return { ok: false, rejected: '升到 L4 必须给 scope：哪类动作、什么范围' };
     if (g.kind === 'small') {
@@ -167,11 +169,11 @@ function proposePromotion(a: any, g: Goal, ctx: ToolContext): ToolResult {
   const scope = String(a.scope ?? '').trim();
   const r = ctx.inbox.publish({
     type: 'decide', title: `给「${g.statement.slice(0, 30)}」升权限：${changes.join('，')}${scope ? `；范围：${scope}` : ''}`,
-    detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}${scope ? `\n范围：${scope}` : ''}\n${Object.values(next).includes('L4') ? 'L4 的意思：这类动作在这个范围内它不再问你，做完报告。' : ''}`.trim(),
+    detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}${scope ? `\n范围：${scope}` : ''}\n${Object.values(next).includes('L4') ? 'L4 的意思：这类动作在这个范围内它不再问你，做完报告。' : changes.some((c) => /→ L2$/.test(c)) ? 'L2 的意思：它可以在 worktree 里准备好改动，落地仍要你点头。' : ''}`.trim(),
     whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
+    landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, ...(scope ? { note: `L4 范围：${scope}` } : {}) } }),
   });
   if (!r.ok) return r;
-  ctx.store.updateItem(r.itemId, { landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, ...(scope ? { note: `L4 范围：${scope}` } : {}) } }) });
   return { ok: true, pending_user: true, item_id: r.itemId, note: '权限升级要用户 Y' };
 }
 
