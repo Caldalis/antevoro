@@ -45,7 +45,7 @@ export ANTEVORO_MODELBEST_API_KEY=...
 - 守卫用真实计数：每小时唤醒、每日与每月 token、候选目标与高档投递的每日上限、一次唤醒的工具调用上限；被推迟的唤醒排队重试
 - 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"
 - 战绩与权威：字母记到条目所在的目标并沿 serves 传到总目标；E、撤销、后置条件失败自动把相关能力降一级、写进目标变更史、收件箱留一条带恢复命令的说明；连续 5 次 Y 心智才能用 `update_goal(authority)` 提议升一级，升 L4 要给范围，用户 Y 才生效；发出一天没人理的条目被撤时记"被无视"
-- 权威是真约束：L1 的目标派不了 worktree 手、端不了 decide，全 L0 连 finding 都不发；L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档
+- 权威是真约束：L1 的目标派不了 worktree 手、端不了 decide，全 L0 连 finding 都不发；L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档；升回 L2 不要战绩，L3、L4 才要；总目标升了小目标跟着升
 - 目标的账：每次唤醒 daemon 算出哪个小目标试用到期、哪个像做完了、哪个总目标两周没有被接受的产出、哪个可以提议升级，写进摘要让心智处理
 - 梯子四档都有投递器：1 环境（`state/badge.txt`）、2 空档一行（`antevoro hook zsh` 的 precmd 钩子，只读文件，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
 - 默认总目标"帮助我"安装即有；用户立的目标并列
