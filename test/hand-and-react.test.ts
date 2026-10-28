@@ -80,6 +80,22 @@ test('land：快进合并，删掉 worktree 和分支，给出撤销点', () => 
   rmSync(root, { recursive: true, force: true });
 });
 
+test('applyReactions：Y 落不了地时也发 user.reacted 信号并带原因', () => {
+  const { root, repo, wt, branch } = repoWithWork();
+  writeFileSync(join(repo, 'g.txt'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'main moved');
+  const store = new Store(join(root, 's.sqlite'));
+  const bus = new SignalBus();
+  store.insertItem({ id: 'd1', type: 'decide', goalId: null, reportId: null, handId: null, status: 'published', title: '改动', detail: null, source: null, badges: [], rLevel: null, capability: null, options: null, whyNow: null, nudge: 1, landing: JSON.stringify({ kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }), undo: null, createdAt: '', publishedAt: null, reaction: null, reactedAt: null });
+  const out = applyReactions({ store, bus, guard: new Guard(store), workspaceRoot: repo }, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
+  assert.equal(out[0]?.ok, false);
+  assert.equal(store.getItem('d1')?.status, 'published', '条目仍开着');
+  const sig = bus.drain()[0];
+  assert.equal(sig?.type, 'user.reacted');
+  assert.match(sig!.summary, /前进了/);
+  store.close();
+  rmSync(root, { recursive: true, force: true });
+});
+
 test('land：main 前进过、worktree 不干净、用户的工作树有改动，都拒绝', () => {
   const a = repoWithWork();
   writeFileSync(join(a.repo, 'g.txt'), 'x'); git(a.repo, 'add', '.'); git(a.repo, 'commit', '-qm', 'moved');
@@ -141,7 +157,8 @@ test('applyReactions：Y 落地、A 记为经历、错字母被拒、重复反�
   assert.ok(store.getItem('d1')?.undo);
   assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'a\nb\n');
   const eps = store.listEpisodes({ kinds: ['reaction'] });
-  assert.equal(eps.length, 3);
+  assert.equal(eps.length, 4, '成功两条、失败一条、时机反馈一条');
+  assert.ok(eps.some((e) => e.meta.ok === false && /没有执行成功/.test(e.text)));
   assert.ok(eps.some((e) => /反应 A/.test(e.text) && e.meta.itemId === 'f1'));
   assert.ok(eps.some((e) => e.meta.note === '太早了'));
   assert.equal(bus.drain()[0]?.type, 'user.reacted');

@@ -30,8 +30,9 @@ export function applyReactions(deps: ReactionDeps, req: ReactRequest): ReactOutc
     if (item.rLevel === 'R3' && p.reaction === 'Y') { out.push({ ...base, ok: false, detail: 'R3 需要单独确认，批量 Y 不执行' }); continue; }
     const r = applyOne(deps, item, p, now);
     out.push({ ...base, ...r });
+    // 成功和失败都记：用户点了 Y 但落不了地（main 前进了、worktree 不干净），正是心智该知道的事
+    store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户对「${item.title.slice(0, 80)}」（${item.type}）反应 ${p.reaction}${p.text ? `：${p.text}` : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: p.reaction, type: item.type, itemId: item.id, goalId: item.goalId, handId: item.handId, ok: r.ok } });
     if (r.ok) {
-      store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户对「${item.title.slice(0, 80)}」（${item.type}）反应 ${p.reaction}${p.text ? `：${p.text}` : ''}。${r.detail}`, meta: { reaction: p.reaction, type: item.type, itemId: item.id, goalId: item.goalId, handId: item.handId } });
       const first = store.listAttention(200).find((a) => a.nudgeItemId === item.id && a.reactedAfterMs === null);
       if (first?.id !== undefined) store.recordReactionDelay(first.id, Date.now() - new Date(first.ts).getTime());
     }
@@ -39,11 +40,11 @@ export function applyReactions(deps: ReactionDeps, req: ReactRequest): ReactOutc
   if (req.note.trim()) {
     store.appendEpisode({ ts: now, kind: 'reaction', refId: null, text: `用户的时机反馈：${req.note.trim()}`, meta: { note: req.note.trim() } });
   }
-  const done = out.filter((o) => o.ok);
-  if (done.length || req.note.trim()) {
+  const meaningful = out.filter((o) => o.ok || /落地失败|无法执行/.test(o.detail));
+  if (meaningful.length || req.note.trim()) {
     bus.emit({
       id: `react-${req.id}`, ts: now, source: 'user', type: 'user.reacted',
-      summary: [...done.map((o) => `${o.reaction}「${o.title.slice(0, 40)}」`), req.note.trim() ? `时机反馈：${req.note.trim()}` : ''].filter(Boolean).join('；').slice(0, 2000),
+      summary: [...meaningful.map((o) => `${o.reaction}「${o.title.slice(0, 40)}」${o.ok ? '' : `（${o.detail}）`}`), req.note.trim() ? `时机反馈：${req.note.trim()}` : ''].filter(Boolean).join('；').slice(0, 2000),
       salience: 2,
     });
   }
