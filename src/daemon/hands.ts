@@ -31,6 +31,7 @@ export interface HandsDeps {
 }
 
 const HAND_TIMEOUT_MS = 45 * 60_000;
+const STALE_WORKTREE_MS = 2 * 3_600_000;   // 手停了这么久、没有条目等用户决定，worktree 就清掉
 
 export class HandManager implements HandsPort {
   private d: HandsDeps;
@@ -230,6 +231,7 @@ export class HandManager implements HandsPort {
 
   // 启动时：working 的手逐个 resume；失败标 lost。跑太久的手停掉。
   async reconcile(): Promise<void> {
+    this.sweepStaleWorktrees();
     for (const h of this.d.store.listHands({ state: ['working', 'queued'] })) {
       if (h.state === 'queued') { this.fail(h.id, 'daemon 重启时还没起来'); continue; }
       if (!h.threadId) { this.fail(h.id, '没有线程'); continue; }
@@ -250,9 +252,23 @@ export class HandManager implements HandsPort {
     }
   }
 
-  discardWorktree(hand: Hand): void {
+  discard(handId: string, why: string): void {
+    const hand = this.d.store.getHand(handId);
+    if (!hand) return;
     if (hand.worktree) this.d.worktrees.cleanup({ path: hand.worktree, workBranch: hand.branch });
     this.d.store.updateHand(hand.id, { worktree: null, branch: null, disposed: true });
+    this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: handId, text: `手 ${handId} 的 worktree 与分支已清掉：${why}`, meta: {} });
+    this.d.log(`[hand] ${handId} worktree discarded: ${why}`);
+  }
+
+  // 停了很久、没有任何条目等用户决定的 worktree：清掉，不让分支堆在用户仓库里
+  private sweepStaleWorktrees(): void {
+    const openDecides = new Set(this.d.store.listItems({ status: ['pending', 'published', 'held'] }).filter((i) => i.type === 'decide' && i.handId).map((i) => i.handId!));
+    for (const h of this.d.store.listHands({ state: ['finished', 'failed', 'stopped', 'lost'] })) {
+      if (!h.worktree || openDecides.has(h.id)) continue;
+      if (!h.finishedAt || Date.now() - new Date(h.finishedAt).getTime() < STALE_WORKTREE_MS) continue;
+      this.discard(h.id, `停了超过 ${STALE_WORKTREE_MS / 3_600_000} 小时，没有条目等用户决定`);
+    }
   }
 }
 

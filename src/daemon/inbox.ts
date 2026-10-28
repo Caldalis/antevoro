@@ -15,6 +15,7 @@ export interface InboxDeps {
   workspaceRoot: string;
   stateDir: string;
   log: (line: string) => void;
+  discardHand?: (handId: string, why: string) => void;   // 撤掉 decide 条目时顺手清它的 worktree
 }
 
 const FIXED_OPTIONS = ['都不对', '我自己说'];
@@ -121,6 +122,8 @@ export class Inbox implements InboxPort {
     if (i.status === 'reacted' || i.status === 'dropped') return { ok: false as const, rejected: `条目 ${itemId} 已经 ${i.status}` };
     this.d.store.updateItem(itemId, { status: 'dropped', reaction: null });
     this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: itemId, text: `心智撤掉了「${i.title.slice(0, 60)}」：${why}`, meta: {} });
+    // 撤掉的 decide 对应的 worktree 没人会再落地：一起清掉，不留分支在用户仓库里
+    if (i.type === 'decide' && i.handId) this.d.discardHand?.(i.handId, `条目 ${itemId} 被撤：${why}`);
     this.renderBadge();
     return { ok: true as const };
   }

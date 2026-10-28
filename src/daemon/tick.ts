@@ -67,7 +67,7 @@ export class Daemon {
     this.guard = new Guard(this.store, this.cfg.guard);
     this.memory = new Memory(this.store, join(this.home, 'memory'));
     this.worktrees = new WorktreeManager(this.workspaceRoot, join(this.home, 'worktrees'));
-    this.inbox = new Inbox({ store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspaceRoot: this.workspaceRoot, stateDir: join(this.home, 'state'), log: this.log });
+    this.inbox = new Inbox({ store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspaceRoot: this.workspaceRoot, stateDir: join(this.home, 'state'), log: this.log, discardHand: (id, why) => this.hands?.discard(id, why) });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => this.handleRequest(r));
     this.workspace = new WorkspaceSource(this.workspaceRoot, this.bus, this.log);

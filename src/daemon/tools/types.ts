@@ -27,6 +27,7 @@ export interface HandsPort {
   stop(handId: string, why: string): Promise<{ ok: true } | { ok: false; rejected: string }>;
   status(handId?: string): unknown;
   workingCount(): number;
+  discard(handId: string, why: string): void;    // 删 worktree 与分支，手标为已处置
 }
 
 export interface InboxPort {
