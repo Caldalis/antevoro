@@ -201,8 +201,13 @@ export class Chief extends EventEmitter {
     });
     try { writeFileSync(join(this.d.wakesDir, a.wakeId, 'tool-calls.jsonl'), calls.map((c) => JSON.stringify(c)).join('\n') + '\n'); } catch { /* 目录可能没建 */ }
     if (a.sleepUntil && a.sleepWhy) {
-      const r = this.d.wakes.schedule({ when: { at: a.sleepUntil }, why: `sleep until：${a.sleepWhy}`, goalId: null, expiresAt: null, maxFires: 1, cooldownMs: null });
-      if (!r.ok) this.d.log(`[chief] sleep until 没写成触发器：${r.rejected}`);
+      // 这次唤醒里已经约过同一时刻（前后一分钟内）就不再写一条
+      const untilMs = new Date(a.sleepUntil).getTime();
+      const dup = this.d.store.listTriggers({ state: 'active' }).some((t) => t.by === 'chief' && 'at' in t.when && Math.abs(new Date(t.when.at).getTime() - untilMs) < 60_000);
+      if (!dup) {
+        const r = this.d.wakes.schedule({ when: { at: a.sleepUntil }, why: `sleep until：${a.sleepWhy}`, goalId: null, expiresAt: null, maxFires: 1, cooldownMs: null });
+        if (!r.ok) this.d.log(`[chief] sleep until 没写成触发器：${r.rejected}`);
+      }
     }
     this.d.memory.ackUserEdits();
     this.d.memory.renderViews(now);
