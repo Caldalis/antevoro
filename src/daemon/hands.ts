@@ -255,6 +255,8 @@ export class HandManager implements HandsPort {
     if (handId) {
       const h = this.d.store.getHand(handId);
       if (!h) return { hand: null, error: `手 ${handId} 不存在` };
+      // 只读的手没有东西要处置：心智读过完整报告就算处置了，不再占摘要里的位置
+      if (!h.worktree && !h.disposed && h.state !== 'working' && h.state !== 'queued') this.d.store.updateHand(h.id, { disposed: true });
       return { hand: { ...h, risk: h.risk, changes: h.changes, report: h.report, verification: h.verification, verification_summary: h.worktree ? describeVerification(h.verification) : null } };
     }
     return { hands: this.d.store.listHands({ limit: 10 }).map((h) => ({ id: h.id, goalId: h.goalId, repo: h.repo, state: h.state, what: h.what, startedAt: h.startedAt, finishedAt: h.finishedAt, changes: summarizeChanges(h.changes), risk: h.risk?.level ?? null, verified: h.verification ? h.verification.ok : null, tokensUsed: h.tokensUsed, disposed: h.disposed })) };
@@ -297,8 +299,9 @@ export class HandManager implements HandsPort {
   private sweepStaleWorktrees(): void {
     const openDecides = new Set(this.d.store.listItems({ status: ['pending', 'published', 'held'] }).filter((i) => i.type === 'decide' && i.handId).map((i) => i.handId!));
     for (const h of this.d.store.listHands({ state: ['finished', 'failed', 'stopped', 'lost'] })) {
-      if (!h.worktree || openDecides.has(h.id)) continue;
+      if (openDecides.has(h.id)) continue;
       if (!h.finishedAt || Date.now() - new Date(h.finishedAt).getTime() < STALE_WORKTREE_MS) continue;
+      if (!h.worktree) { if (!h.disposed) this.d.store.updateHand(h.id, { disposed: true }); continue; }
       this.discard(h.id, `停了超过 ${STALE_WORKTREE_MS / 3_600_000} 小时，没有条目等用户决定`);
     }
   }

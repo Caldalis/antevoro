@@ -6,7 +6,7 @@ import type { InboxPort } from './tools/types.ts';
 import type { InboxItem, Attention, Nudge, Capability } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
 import { validateBranchDelete } from './landing.ts';
-import { describeVerification } from './verify.ts';
+import { describeVerification, verificationBadge } from './verify.ts';
 import { bumpRecord } from './record.ts';
 import type { Workspace } from './workspace.ts';
 import type { NudgeDeliverer } from './nudge.ts';
@@ -79,7 +79,7 @@ export class Inbox implements InboxPort {
       landing = JSON.stringify({ kind: 'git.merge', repo, worktree: h.worktree, branch: h.branch, into: h.baseBranch });
       rLevel = 'R1';
       capability = 'files_code';
-      badges.push('R1', `风险 ${risk.level}`, h.verification ? (h.verification.ok ? '机器✓' : '机器✗') : '未机器验证');
+      badges.push('R1', `风险 ${risk.level}`, verificationBadge(h.verification));
       detail = [
         input.detail ?? '', '', formatChanges(c), '',
         `仓库: ${repo}`, `worktree: ${h.worktree}`, `branch: ${h.branch} → ${h.baseBranch}`, `风险：${risk.explanation}`,

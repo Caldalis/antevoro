@@ -13,7 +13,7 @@ export const dispatchHand: ToolDef = {
       what: str('要达到什么，自然语言，不写步骤'),
       why: str('为什么现在做'),
       isolation: enumOf(['worktree', 'read_only'], ''),
-      network: bool('默认 true'),
+      network: bool('默认 true。只在处理陌生网页、陌生仓库这类不可信内容时关；关了之后手和 daemon 的机器验证都不能监听端口（测试起本地服务会失败）、不能装依赖'),
       budget_tokens: num('这只手的 token 预算'),
       deadline: str('ISO 时间'),
       fresh_thread: bool('不复用目标的线程，另起一条（投机、并行假设时用）'),

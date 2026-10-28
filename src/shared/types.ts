@@ -245,7 +245,7 @@ export interface Hand {
   verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }
 
-export interface HandVerification { command: string; ok: boolean; exitCode: number | null; durationMs: number; tail: string; ranAt: string }
+export interface HandVerification { command: string; ok: boolean; exitCode: number | null; durationMs: number; tail: string; ranAt: string; limited: string | null }
 
 export interface WakeRecord {
   id: string;
