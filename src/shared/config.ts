@@ -5,11 +5,15 @@ import { parseToml, type TomlValue } from './toml.ts';
 
 export interface ModelRole { model: string; provider: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' }
 
+// 梯子第 3 档走哪条流：飞书私聊（要 lark-cli 已登录，给 chat_id 或自己的 user_id）或通知中心静默档
+export interface NudgeConfig { tier3: 'lark' | 'notification'; larkChatId: string | null; larkUserId: string | null }
+
 export interface AntevoroConfig {
   home: string;
   models: { chief: ModelRole; hand: ModelRole; adversary: ModelRole };
   workspaces: { roots: string[]; excludedApps: string[] };
   chief: { rotate: 'daily' | 'never' };
+  nudge: NudgeConfig;
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
 }
 
@@ -32,6 +36,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   };
   const ws = obj(raw.workspaces);
   const chief = obj(raw.chief);
+  const nudge = obj(raw.nudge);
   const guard: Record<string, number | string> = {};
   for (const [k, v] of Object.entries(obj(raw.guard))) {
     if (typeof v === 'number' || typeof v === 'string') guard[k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
@@ -44,6 +49,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       excludedApps: strs(ws.excluded_apps),
     },
     chief: { rotate: str(chief.rotate) === 'never' ? 'never' : 'daily' },
+    nudge: { tier3: str(nudge.tier3) === 'lark' ? 'lark' : 'notification', larkChatId: str(nudge.lark_chat_id) ?? null, larkUserId: str(nudge.lark_user_id) ?? null },
     guard,
   };
 }

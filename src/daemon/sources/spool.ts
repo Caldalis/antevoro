@@ -23,7 +23,10 @@ export interface ReactRequest {
 // 用户立目标：一句话就是确认
 export interface GoalAddRequest { kind: 'goal_add'; id: string; statement: string }
 
-export type SpoolRequest = ReactRequest | GoalAddRequest;
+// 用户撤销一次已落地的决定；itemId 不给就是最近一次
+export interface UndoRequest { kind: 'undo'; id: string; itemId: string | null; note: string }
+
+export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest;
 
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
@@ -43,7 +46,7 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -71,8 +74,8 @@ export class SpoolSource {
       const path = join(this.dir, f);
       try {
         const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-        if (raw && (raw.kind === 'react' || raw.kind === 'goal_add')) {
-          const req = raw.kind === 'react' ? toReactRequest(raw) : toGoalAddRequest(raw);
+        if (raw && (raw.kind === 'react' || raw.kind === 'goal_add' || raw.kind === 'undo')) {
+          const req = raw.kind === 'react' ? toReactRequest(raw) : raw.kind === 'undo' ? toUndoRequest(raw) : toGoalAddRequest(raw);
           if (req && this.onRequest) this.onRequest(req);
           else console.warn(`[spool] 丢弃无法处理的请求 ${f}`);
           n++;
@@ -113,6 +116,11 @@ function toReactRequest(r: Record<string, unknown>): ReactRequest | null {
 function toGoalAddRequest(r: Record<string, unknown>): GoalAddRequest | null {
   if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.statement !== 'string' || !r.statement.trim()) return null;
   return { kind: 'goal_add', id: r.id, statement: r.statement.trim().slice(0, 500) };
+}
+
+function toUndoRequest(r: Record<string, unknown>): UndoRequest | null {
+  if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id)) return null;
+  return { kind: 'undo', id: r.id, itemId: typeof r.itemId === 'string' && r.itemId ? r.itemId.slice(0, 80) : null, note: typeof r.note === 'string' ? r.note.slice(0, 2000) : '' };
 }
 
 function toSignal(raw: unknown, file: string): Signal | null {

@@ -15,13 +15,13 @@ export const ENV_EXCLUDE: readonly string[] = [
   'ANTEVORO_*', '*_API_KEY', '*_TOKEN', '*SECRET*', '*PASSWORD*', 'SSH_AUTH_SOCK', 'GH_*', 'GITHUB_*',
 ];
 
-function secretPaths(workspaceRoot: string): string[] {
+function secretPaths(repos: string[]): string[] {
   const h = homedir();
   return [
     join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'),
     join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'),
     join(h, 'Library', 'Keychains'), join(h, '.antevoro', 'codex', 'auth.json'),
-    join(workspaceRoot, 'codex-key.md'),
+    ...repos.map((r) => join(r, 'codex-key.md')),
   ];
 }
 
@@ -57,34 +57,39 @@ const JUNK_PATH = /(^|\/)(node_modules|\.pnpm-store)(\/|$)/;
 const gitPath = (cwd: string, flag: string): string =>
   execFileSync('git', ['rev-parse', '--path-format=absolute', flag], { cwd, encoding: 'utf8' }).trim();
 
-export interface WorktreeContext { path: string; handId: string; baseBranch: string; workBranch: string; createdAt: string }
+export interface WorktreeContext { path: string; repo: string; handId: string; baseBranch: string; workBranch: string; createdAt: string }
+
+// worktree 属于哪个仓库：common dir 的上一级
+export function repoOfWorktree(worktree: string): string | null {
+  if (!existsSync(worktree)) return null;
+  try { return dirname(gitPath(worktree, '--git-common-dir')); } catch { return null; }
+}
 
 export class WorktreeManager {
-  private workspaceRoot: string;
   private worktreeRoot: string;
+  private repos: () => string[];
 
-  constructor(workspaceRoot: string, worktreeRoot: string) {
-    this.workspaceRoot = workspaceRoot;
+  // repos：工作区里的全部仓库，给凭据禁读名单用
+  constructor(worktreeRoot: string, repos: () => string[]) {
     this.worktreeRoot = worktreeRoot;
+    this.repos = repos;
   }
 
-  getWorkspaceRoot(): string { return this.workspaceRoot; }
-
-  currentBranch(): string {
+  currentBranch(repo: string): string {
     try {
-      return execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: this.workspaceRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'main';
+      return execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || 'main';
     } catch {
       return 'main';
     }
   }
 
-  // 每只手一个 worktree 和一条 work/ 分支，从工作区当前分支出发
-  create(handId: string, baseBranch: string = this.currentBranch()): WorktreeContext {
+  // 每只手一个 worktree 和一条 work/ 分支，从那个仓库的当前分支出发
+  create(repo: string, handId: string, baseBranch: string = this.currentBranch(repo)): WorktreeContext {
     const short = handId.replace(/^hand-/, '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12) || 'adhoc';
     const path = join(this.worktreeRoot, `wt-${short}`);
     const workBranch = `work/${short}`;
-    execFileSync('git', ['worktree', 'add', '-b', workBranch, path, baseBranch], { cwd: this.workspaceRoot, stdio: 'pipe' });
-    return { path, handId, baseBranch, workBranch, createdAt: new Date().toISOString() };
+    execFileSync('git', ['worktree', 'add', '-b', workBranch, path, baseBranch], { cwd: repo, stdio: 'pipe' });
+    return { path, repo, handId, baseBranch, workBranch, createdAt: new Date().toISOString() };
   }
 
   // 手的权限档。worktree 可写；.git 只放开对象库、它自己的 worktree 元数据、work/ 命名空间下的分支；凭据禁读；敏感环境变量剔除。
@@ -98,7 +103,7 @@ export class WorktreeManager {
       writeRoots.push(join(common, 'objects'), own, join(common, 'refs', 'heads', ns), join(common, 'logs', 'refs', 'heads', ns), join(common, 'packed-refs.lock'));
     }
     writeRoots.push(...pnpmStore().writable);
-    return { base: ctx ? ':workspace' : ':read-only', writeRoots, denyPaths: secretPaths(this.workspaceRoot), network, envExclude: [...ENV_EXCLUDE] };
+    return { base: ctx ? ':workspace' : ':read-only', writeRoots, denyPaths: secretPaths(this.repos()), network, envExclude: [...ENV_EXCLUDE] };
   }
 
   // 手开工前由 daemon 把依赖装好：只认 pnpm 锁文件，按锁装；同一套沙箱。失败不致命，原因写进手的提示。
@@ -148,17 +153,17 @@ export class WorktreeManager {
     }
   }
 
-  cleanup(ctx: { path: string; workBranch: string | null }): void {
+  cleanup(ctx: { path: string; repo: string; workBranch: string | null }): void {
     if (existsSync(ctx.path)) {
       try {
-        execFileSync('git', ['worktree', 'remove', '--force', ctx.path], { cwd: this.workspaceRoot, stdio: 'pipe' });
+        execFileSync('git', ['worktree', 'remove', '--force', ctx.path], { cwd: ctx.repo, stdio: 'pipe' });
       } catch {
         rmSync(ctx.path, { recursive: true, force: true });
-        try { execFileSync('git', ['worktree', 'prune'], { cwd: this.workspaceRoot, stdio: 'pipe' }); } catch { /* 忽略 */ }
+        try { execFileSync('git', ['worktree', 'prune'], { cwd: ctx.repo, stdio: 'pipe' }); } catch { /* 忽略 */ }
       }
     }
     if (ctx.workBranch) {
-      try { execFileSync('git', ['branch', '-D', ctx.workBranch], { cwd: this.workspaceRoot, stdio: 'pipe' }); } catch { /* 分支可能已经不在 */ }
+      try { execFileSync('git', ['branch', '-D', ctx.workBranch], { cwd: ctx.repo, stdio: 'pipe' }); } catch { /* 分支可能已经不在 */ }
     }
   }
 }

@@ -86,7 +86,7 @@ test('applyReactions：Y 落不了地时也发 user.reacted 信号并带原因',
   const store = new Store(join(root, 's.sqlite'));
   const bus = new SignalBus();
   store.insertItem({ id: 'd1', type: 'decide', goalId: null, reportId: null, handId: null, status: 'published', title: '改动', detail: null, source: null, badges: [], rLevel: null, capability: null, options: null, whyNow: null, nudge: 1, landing: JSON.stringify({ kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }), undo: null, createdAt: '', publishedAt: null, reaction: null, reactedAt: null });
-  const out = applyReactions({ store, bus, guard: new Guard(store), workspaceRoot: repo }, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
+  const out = applyReactions({ store, bus, guard: new Guard(store) }, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
   assert.equal(out[0]?.ok, false);
   assert.equal(store.getItem('d1')?.status, 'published', '条目仍开着');
   const sig = bus.drain()[0];
@@ -117,8 +117,8 @@ test('land：main 前进过、worktree 不干净、用户的工作树有改动�
 
 test('commitLeftovers：普通改动补提交，依赖目录拒绝且不提交', () => {
   const { root, repo, wt, branch } = repoWithWork();
-  const wm = new WorktreeManager(repo, root);
-  const ctx = { path: wt, handId: 'h', createdAt: '', baseBranch: 'main', workBranch: branch };
+  const wm = new WorktreeManager(root, () => [repo]);
+  const ctx = { path: wt, repo, handId: 'h', createdAt: '', baseBranch: 'main', workBranch: branch };
   assert.equal(wm.commitLeftovers(ctx), 'clean');
   writeFileSync(join(wt, 'g.txt'), 'x');
   assert.equal(wm.commitLeftovers(ctx), 'committed');
@@ -148,7 +148,7 @@ test('applyReactions：Y 落地、A 记为经历、错字母被拒、重复反�
   });
   item('d1', 'decide', JSON.stringify({ kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }));
   item('f1', 'finding', null);
-  const out = applyReactions({ store, bus, guard: new Guard(store), workspaceRoot: repo }, {
+  const out = applyReactions({ store, bus, guard: new Guard(store) }, {
     kind: 'react', id: 'r1', note: '太早了',
     picks: [{ itemId: 'd1', reaction: 'Y' }, { itemId: 'f1', reaction: 'A' }, { itemId: 'f1', reaction: 'Y' }],
   });

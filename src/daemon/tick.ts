@@ -12,9 +12,12 @@ import { WorktreeManager } from './worktree.ts';
 import { matchTriggers, coalesce, TriggerPort, type TriggerMatch } from './triggers.ts';
 import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention } from './attention.ts';
-import { applyReactions, addUserGoal } from './reactions.ts';
+import { applyReactions, applyUndo, addUserGoal } from './reactions.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
-import { WorkspaceSource } from './sources/workspace.ts';
+import { WorkspaceSources } from './sources/workspace.ts';
+import { Workspace } from './workspace.ts';
+import { NudgeDeliverer } from './nudge.ts';
+import { reviewGoals } from './goals-review.ts';
 import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE } from './init.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
@@ -30,12 +33,12 @@ const CHIEF_STALL_MS = 8 * 60_000;        // 这么久没有任何工具调用�
 const CONSOLIDATION_RETRY_MS = 10 * 60_000;
 const BACKUP_KEEP = 14;
 
-export interface DaemonOptions { config: AntevoroConfig; workspaceRoot: string; log?: (line: string) => void }
+export interface DaemonOptions { config: AntevoroConfig; workspaceRoots: string[]; log?: (line: string) => void }
 
 export class Daemon {
   private cfg: AntevoroConfig;
   private home: string;
-  private workspaceRoot: string;
+  private workspace: Workspace;
   private log: (line: string) => void;
   private store: Store;
   private bus = new SignalBus();
@@ -48,7 +51,7 @@ export class Daemon {
   private hands!: HandManager;
   private triggers: TriggerPort;
   private spool: SpoolSource;
-  private workspace: WorkspaceSource;
+  private sources: WorkspaceSources;
   private tickTimer: NodeJS.Timeout | null = null;
   private spoolTimer: NodeJS.Timeout | null = null;
   private memWatcher: FSWatcher | null = null;
@@ -61,26 +64,27 @@ export class Daemon {
   constructor(opts: DaemonOptions) {
     this.cfg = opts.config;
     this.home = opts.config.home;
-    this.workspaceRoot = opts.workspaceRoot;
+    this.workspace = new Workspace(opts.workspaceRoots);
     this.log = opts.log ?? ((l) => console.log(l));
     this.store = new Store(join(this.home, 'store.sqlite'));
     this.guard = new Guard(this.store, this.cfg.guard);
     this.memory = new Memory(this.store, join(this.home, 'memory'));
-    this.worktrees = new WorktreeManager(this.workspaceRoot, join(this.home, 'worktrees'));
-    this.inbox = new Inbox({ store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspaceRoot: this.workspaceRoot, stateDir: join(this.home, 'state'), log: this.log, discardHand: (id, why) => this.hands?.discard(id, why) });
+    this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
+    const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
+    this.inbox = new Inbox({ store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), log: this.log, discardHand: (id, why) => this.hands?.discard(id, why), nudger });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => this.handleRequest(r));
-    this.workspace = new WorkspaceSource(this.workspaceRoot, this.bus, this.log);
+    this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
   }
 
   async start(): Promise<void> {
-    this.log(`[daemon] starting; workspace ${this.workspaceRoot}`);
+    this.log(`[daemon] starting; workspace ${this.workspace.describe()}; repos ${this.workspace.repos().map((r) => r.name).join(', ') || '(none)'}`);
     const { firstRun } = ensureStoreDefaults(this.store, this.guard, new Date());
     this.closeUnfinishedWakes();
     await this.startAppServer();
     this.chief = new Chief({
       store: this.store, memory: this.memory, guard: this.guard, appServer: this.appServer, config: this.cfg,
-      charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspaceRoot: this.workspaceRoot,
+      charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, log: this.log,
     });
     this.chief.on('finished', (e: { flags: { consolidation?: boolean }; endedWith: string }) => {
@@ -100,7 +104,7 @@ export class Daemon {
     this.memory.renderViews();
     this.inbox.renderBadge();
     this.watchMemory();
-    this.workspace.start();
+    this.sources.start();
     this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: firstRun ? 'antevoro 第一次启动' : 'daemon 重启了', salience: 2 });
     this.pollSpool();
     this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
@@ -111,8 +115,8 @@ export class Daemon {
     this.appServer = new AppServer({ codexHome: join(this.home, 'codex'), log: (l) => { if (!l.startsWith('>>') && !l.startsWith('<<')) this.log(l); } });
     await this.appServer.start();
     this.hands = new HandManager({
-      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, codexHome: join(this.home, 'codex'),
-      workspaceRoot: this.workspaceRoot, charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
+      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, workspace: this.workspace, codexHome: join(this.home, 'codex'),
+      charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
     });
   }
 
@@ -157,7 +161,7 @@ export class Daemon {
     if (this.tickTimer) clearTimeout(this.tickTimer);
     if (this.spoolTimer) clearInterval(this.spoolTimer);
     this.memWatcher?.close();
-    this.workspace.stop();
+    this.sources.stop();
     this.appServer?.stop();
     this.store.close();
     this.log('[daemon] stopped');
@@ -168,13 +172,17 @@ export class Daemon {
   private handleRequest(req: SpoolRequest): void {
     let reply: unknown;
     try {
+      const deps = { store: this.store, bus: this.bus, guard: this.guard, onLanded: (repo: string) => this.sources.noteLanded(repo) };
       if (req.kind === 'react') {
-        const outcomes = applyReactions({ store: this.store, bus: this.bus, guard: this.guard, workspaceRoot: this.workspaceRoot }, req);
+        const outcomes = applyReactions(deps, req);
         for (const o of outcomes) this.log(`[react] ${o.reaction} ${o.itemId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
-        if (outcomes.some((o) => o.ok && o.reaction === 'Y' && /已落地/.test(o.detail))) this.workspace.noteLanded();
         this.inbox.renderBadge();
         syncConsolidationTrigger(this.store, this.guard, new Date());   // 用户可能 Y 了改 consolidationAt 的条目
         reply = outcomes;
+      } else if (req.kind === 'undo') {
+        const o = applyUndo(deps, req);
+        this.log(`[undo] ${o.itemId ?? '-'}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
+        reply = o;
       } else {
         const g = addUserGoal(this.store, req.statement, new Date().toISOString());
         this.bus.emit({ id: `told-${req.id}`, ts: new Date().toISOString(), source: 'user', type: 'user.told', key: g.id, summary: `用户立了总目标 ${g.id}：${g.statement}`, salience: 3 });
@@ -218,14 +226,17 @@ export class Daemon {
   private async tick(): Promise<void> {
     const now = new Date();
     try {
-      this.workspace.poll();
+      this.sources.poll();
       const signals = this.bus.drain();
       for (const s of signals) this.ingest(s);
       this.attentionCache = deriveAttention(this.store, now);
       if (signals.some((s) => s.type === 'inbox.read')) this.closeSeenStatusItems(now);
-      if (signals.some((s) => s.type === 'user.told' || s.type === 'user.reacted' || s.type === 'inbox.read')) {
-        this.store.insertAttention({ ts: now.toISOString(), state: 'gap', source: signals.some((s) => s.type === 'inbox.read') ? 'inbox' : 'cli', inboxReadAt: signals.some((s) => s.type === 'inbox.read') ? now.toISOString() : null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
-        this.attentionCache = { state: 'gap', idleMinutes: this.attentionCache.idleMinutes };
+      // 用户刚说话、刚反应、刚看收件箱、刚开新 shell：都是空档（§4.6），记进注意力账本
+      if (signals.some((s) => s.type === 'user.told' || s.type === 'user.reacted' || s.type === 'inbox.read' || s.type === 'shell.opened')) {
+        const read = signals.some((s) => s.type === 'inbox.read');
+        const source = read ? 'inbox' : signals.some((s) => s.type === 'shell.opened') ? 'shell.opened' : 'cli';
+        this.store.insertAttention({ ts: now.toISOString(), state: 'gap', source, inboxReadAt: read ? now.toISOString() : null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
+        if (this.attentionCache.state !== 'away' || process.env.ANTEVORO_ATTENTION_OVERRIDE) this.attentionCache = { state: process.env.ANTEVORO_ATTENTION_OVERRIDE ? this.attentionCache.state : 'gap', idleMinutes: this.attentionCache.idleMinutes };
       }
 
       const active = this.store.listTriggers({ state: 'active' });
@@ -268,7 +279,8 @@ export class Daemon {
           continue;
         }
         try {
-          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, workspace: this.workspace.snapshot(this.store.lastWakeTs()) });
+          const review = reviewGoals(this.store, now, this.guard.values());
+          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(this.store.lastWakeTs()), goalReview: review });
         } catch (e) {
           this.log(`[daemon] wake failed: ${e instanceof Error ? e.message : e}`);
         }

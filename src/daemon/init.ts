@@ -43,6 +43,11 @@ excluded_apps = ["1Password", "Bitwarden"]
 [chief]
 rotate = "daily"
 
+# 梯子第 3 档：投进你已有的流。"notification" 是通知中心静默档；"lark" 是给你自己的飞书私聊（要 lark-cli 已登录）
+[nudge]
+tier3 = "notification"
+# lark_user_id = "ou_xxx"
+
 [guard]
 max_chief_wakes_per_hour = 4
 max_chief_silence_hours = 6

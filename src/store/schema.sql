@@ -1,4 +1,4 @@
--- antevoro 状态存储 schema v2（architecture-v3.md v3.3 §3.2）
+-- antevoro 状态存储 schema v4（architecture-v3.md v3.3 §3.2）
 -- 新装直接建到这个形状；旧库由 repo.ts 的 migrate() 按 user_version 升。
 
 CREATE TABLE IF NOT EXISTS goals (
@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS items (
   undo TEXT,
   reaction TEXT,
   reacted_at TEXT,
+  undone_at TEXT,
   round_id TEXT,
   created_at TEXT NOT NULL,
   published_at TEXT,
@@ -225,6 +226,8 @@ CREATE TABLE IF NOT EXISTS hands (
   turn_id TEXT,
   wake_id TEXT,
   disposed INTEGER NOT NULL DEFAULT 0,
+  repo TEXT,
+  verification TEXT,
   FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state);

@@ -106,6 +106,7 @@ export interface InboxItem {
   publishedAt: string | null;
   reaction: string | null;          // 'Y' | 'N' | 'E' | 'L' | 'A' | 'B' | 'C' | 'D' | '=2' | '=0:…'
   reactedAt: string | null;
+  undoneAt?: string | null;         // 落地之后被撤销（用户 undo 或后置条件失败）的时刻
 }
 
 
@@ -131,7 +132,7 @@ export interface GuardValues {
   maxSystemAlertsPerDay: number;
   maxUrgentWakesPerDay: number;
   maxNudgesPerDay: { 3: number; 4: number };
-  maxNudgeTierByAttention: { focused: 0 | 1; gap: 0 | 1 | 2; away: 0 };
+  maxNudgeTierByAttention: { focused: Nudge; gap: Nudge; away: Nudge };   // 第 4 档是兜底提醒，不受这条限制，只受每日一条
   minCooldownMs: number;
   minEveryMs: number;
   maxTriggersPerGoal: number;
@@ -152,7 +153,7 @@ export const DEFAULT_GUARD: GuardValues = {
   maxSystemAlertsPerDay: 1,
   maxUrgentWakesPerDay: 6,
   maxNudgesPerDay: { 3: 3, 4: 1 },
-  maxNudgeTierByAttention: { focused: 1, gap: 2, away: 0 },
+  maxNudgeTierByAttention: { focused: 1, gap: 3, away: 3 },
   minCooldownMs: 15 * 60_000,
   minEveryMs: 60 * 60_000,
   maxTriggersPerGoal: 5,
@@ -240,7 +241,11 @@ export interface Hand {
   turnId: string | null;
   wakeId: string | null;            // 哪次唤醒派的
   disposed: boolean;                // 心智已处置（发条目、丢弃或续派）
+  repo: string | null;              // worktree 从哪个仓库建的（多仓库工作区）
+  verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }
+
+export interface HandVerification { command: string; ok: boolean; exitCode: number | null; durationMs: number; tail: string; ranAt: string }
 
 export interface WakeRecord {
   id: string;

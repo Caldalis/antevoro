@@ -6,6 +6,11 @@ import { Store } from '../store/repo.ts';
 import { parseReact } from '../shared/react-syntax.ts';
 import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
 import type { InboxItem } from '../shared/types.ts';
+import { computeMetrics, renderMetrics } from './metrics.ts';
+import { renderStatus } from './status.ts';
+import { zshHook } from './hook.ts';
+import { Workspace } from '../daemon/workspace.ts';
+import { latestLanded } from '../daemon/reactions.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { execSync } from 'node:child_process';
@@ -20,8 +25,10 @@ const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'] as c
 const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
 const HINT: Record<string, string> = { decide: 'Y/N/E/L', question: '=编号，或 =0 自己说', finding: 'A/B/C/D', candidate: 'Y/N', status: '' };
 
-function detectWorkspaceRoot(): string {
-  try { return execSync('git rev-parse --show-toplevel', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return process.cwd(); }
+// 工作区：config 的 [workspaces] roots；没配就用当前仓库（或当前目录）
+function workspaceRoots(roots: string[]): string[] {
+  if (roots.length) return roots;
+  try { return [execSync('git rev-parse --show-toplevel', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()]; } catch { return [process.cwd()]; }
 }
 
 function openStore(): Store {
@@ -87,6 +94,36 @@ async function react(input: string): Promise<void> {
   if (!outcomes) { console.log('daemon 60 秒内没有回执。它在运行吗？请求留在 spool 里，daemon 起来后会处理'); return; }
   for (const o of outcomes) console.log(`${o.ok ? '✓' : '✗'} ${o.reaction} ${o.title.slice(0, 50)}：${o.detail}`);
   if (note) console.log(`已记下反馈：${note}`);
+}
+
+async function undo(arg: string | undefined, note: string): Promise<void> {
+  const store = openStore();
+  const target = arg && /^\d+$/.test(arg) ? itemAt(Number(arg)) : arg && arg.startsWith('item-') ? arg : latestLanded(store)?.id ?? null;
+  const item = target ? store.getItem(target) : null;
+  store.close();
+  if (!item) { console.log(arg ? '没有这条' : '没有可撤销的落地'); process.exit(1); }
+  console.log(`撤销「${item.title}」（${item.reactedAt?.slice(0, 16) ?? ''} 落地）`);
+  const id = writeSpoolRequest(SPOOL, { kind: 'undo', itemId: item.id, note });
+  const r = await waitReply<{ ok: boolean; detail: string }>(id);
+  if (!r) { console.log('daemon 60 秒内没有回执。它在运行吗？'); return; }
+  console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
+}
+
+function metrics(sinceArg?: string): void {
+  const store = openStore();
+  const first = store.listWakes(100_000).at(-1)?.ts ?? new Date(0).toISOString();
+  const since = sinceArg === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)).toISOString() : sinceArg && /^\d+d$/.test(sinceArg) ? new Date(Date.now() - Number(sinceArg.slice(0, -1)) * 86_400_000).toISOString() : first;
+  console.log(renderMetrics(computeMetrics(store, since)));
+  store.close();
+}
+
+function status(): void {
+  const store = openStore();
+  const cfg = loadConfig(ANTEVORO_HOME);
+  console.log(renderStatus(store, cfg));
+  const ws = new Workspace(workspaceRoots(cfg.workspaces.roots));
+  console.log(`工作区：${ws.describe()}；仓库 ${ws.repos().map((r) => r.name).join('、') || '（没有）'}`);
+  store.close();
 }
 
 async function goalAdd(statement: string): Promise<void> {
@@ -163,8 +200,7 @@ switch (command) {
     if (sub !== 'start') { console.log('用法：antevoro daemon start'); process.exit(1); }
     ensureInitialized(ANTEVORO_HOME);
     const config = loadConfig(ANTEVORO_HOME);
-    const workspaceRoot = detectWorkspaceRoot();
-    await startDaemon(config, workspaceRoot);
+    await startDaemon(config, workspaceRoots(config.workspaces.roots));
     break;
   }
   case 'tell': {
@@ -185,6 +221,15 @@ switch (command) {
   case 'react':
     await react(argText());
     break;
+  case 'undo':
+    await undo(sub, rest.join(' ').trim());
+    break;
+  case 'metrics': metrics(sub); break;
+  case 'status': status(); break;
+  case 'hook':
+    if (sub !== 'zsh') { console.log('用法：eval "$(antevoro hook zsh)"'); process.exit(1); }
+    process.stdout.write(zshHook(ANTEVORO_HOME));
+    break;
   case 'memory':
     if (sub === 'search') memorySearch(rest.join(' '));
     else if (sub === 'show') memoryShow(rest[0] ?? '');
@@ -202,6 +247,10 @@ switch (command) {
   goal add <一句话>        立一个总目标；goal 列出目标
   inbox / inbox show <n>  看收件箱 / 看一条的细节
   react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈
+  undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
+  status                  手、预算、守卫、注意状态、下次会醒
+  metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率
+  hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
   memory search <词>      查事实与经验；memory show <id> 看版本链
   hands / wakes / wakes show <id> / tools / triggers`);
     process.exit(command ? 1 : 0);

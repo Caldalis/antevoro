@@ -15,7 +15,7 @@ export const publish: ToolDef = {
       nudge: num('0 静默 1 环境 2 空档一行 3 投流 4 提醒', { minimum: 0, maximum: 4 }),
       goal_id: str(''),
       hand_id: str('decide 带手的改动时填'),
-      action: obj({ kind: enumOf(['git.branch.delete'], ''), branch: str('分支名') }, ['kind', 'branch']),
+      action: obj({ kind: enumOf(['git.branch.delete'], ''), repo: str('哪个仓库：名字或路径，工作区只有一个仓库时可不填'), branch: str('分支名') }, ['kind', 'branch']),
       source: str('来源，不超过一跳'),
       memory_ids: arr(str(''), '依据的记忆 id'),
     }, ['type', 'title', 'why_now', 'nudge']),

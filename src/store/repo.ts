@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -44,6 +44,7 @@ export class Store {
       this.db.transaction(() => {
         if (version < 2) this.migrateV1();
         if (version < 3) { this.repairItemsFk(); this.rebuildAttention(); }
+        if (version < 4) this.migrateV3();
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -78,6 +79,14 @@ export class Store {
       this.db.exec(`INSERT INTO reports SELECT id, goal_id, thread_id, turn_id, ts, body FROM reports_v1`);
       this.db.exec(`DROP TABLE reports_v1`);
     }
+  }
+
+  // v3 → v4：条目记撤销时刻；手记仓库与机器验证结果
+  private migrateV3(): void {
+    const add = (table: string, col: string, decl: string) => { if (this.hasTable(table) && !this.columns(table).includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`); };
+    add('items', 'undone_at', 'TEXT');
+    add('hands', 'repo', 'TEXT');
+    add('hands', 'verification', 'TEXT');
   }
 
   // items 的外键被 v2 迁移改成了指向已删除的 reports_v1：按现行 schema 重建 items，数据原样搬过去
@@ -231,14 +240,14 @@ export class Store {
       INSERT INTO items (
         id, type, goal_id, report_id, hand_id, status, title, detail, source, badges,
         r_level, capability, options, why_now, nudge, landing, undo,
-        reaction, reacted_at, round_id, created_at, published_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reaction, reacted_at, undone_at, round_id, created_at, published_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       item.id, item.type, item.goalId ?? null, item.reportId ?? null, item.handId ?? null, item.status,
       item.title, item.detail ?? null, item.source ?? null, JSON.stringify(item.badges),
       item.rLevel ?? null, item.capability ?? null, item.options ? JSON.stringify(item.options) : null,
       item.whyNow ?? null, item.nudge ?? null, item.landing ?? null, item.undo ?? null,
-      item.reaction ?? null, item.reactedAt ?? null, null, item.createdAt, item.publishedAt ?? null
+      item.reaction ?? null, item.reactedAt ?? null, item.undoneAt ?? null, null, item.createdAt, item.publishedAt ?? null
     );
   }
 
@@ -409,9 +418,9 @@ export class Store {
 
   insertHand(h: Hand): void {
     this.db.prepare(`
-      INSERT INTO hands (id, goal_id, thread_id, state, what, why, isolation, network, worktree, branch, base_branch, budget_tokens, tokens_used, started_at, finished_at, report, risk, changes, turn_id, wake_id, disposed)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(h.id, h.goalId, h.threadId, h.state, h.what, h.why, h.isolation, h.network ? 1 : 0, h.worktree, h.branch, h.baseBranch, h.budgetTokens, h.tokensUsed, h.startedAt, h.finishedAt, h.report, h.risk ? JSON.stringify(h.risk) : null, h.changes ? JSON.stringify(h.changes) : null, h.turnId, h.wakeId, h.disposed ? 1 : 0);
+      INSERT INTO hands (id, goal_id, thread_id, state, what, why, isolation, network, worktree, branch, base_branch, budget_tokens, tokens_used, started_at, finished_at, report, risk, changes, turn_id, wake_id, disposed, repo, verification)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(h.id, h.goalId, h.threadId, h.state, h.what, h.why, h.isolation, h.network ? 1 : 0, h.worktree, h.branch, h.baseBranch, h.budgetTokens, h.tokensUsed, h.startedAt, h.finishedAt, h.report, h.risk ? JSON.stringify(h.risk) : null, h.changes ? JSON.stringify(h.changes) : null, h.turnId, h.wakeId, h.disposed ? 1 : 0, h.repo ?? null, h.verification ? JSON.stringify(h.verification) : null);
   }
 
   getHand(id: string): Hand | null {
@@ -469,6 +478,14 @@ export class Store {
   tokensSince(ts: string): number {
     const r = this.db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ?`).get(ts) as { s: number };
     return r.s;
+  }
+
+  // 心智与手各用了多少（ledger 的 ref 以 chief: / hand: 开头）
+  tokensByRefKind(since: string): { chief: number; hand: number; other: number } {
+    const rows = this.db.prepare(`SELECT substr(ref, 1, instr(ref, ':') - 1) k, COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ? GROUP BY k`).all(since) as Array<{ k: string | null; s: number }>;
+    const out = { chief: 0, hand: 0, other: 0 };
+    for (const r of rows) { if (r.k === 'chief') out.chief += r.s; else if (r.k === 'hand') out.hand += r.s; else out.other += r.s; }
+    return out;
   }
 
   countItemsSince(type: InboxItem['type'], ts: string): number {
@@ -594,6 +611,7 @@ export class Store {
       publishedAt: r.published_at,
       reaction: r.reaction,
       reactedAt: r.reacted_at,
+      undoneAt: r.undone_at ?? null,
     };
   }
 
@@ -619,7 +637,7 @@ export class Store {
       network: !!r.network, worktree: r.worktree, branch: r.branch, baseBranch: r.base_branch, budgetTokens: r.budget_tokens,
       tokensUsed: r.tokens_used, startedAt: r.started_at, finishedAt: r.finished_at, report: r.report,
       risk: r.risk ? JSON.parse(r.risk) : null, changes: r.changes ? JSON.parse(r.changes) : null, turnId: r.turn_id,
-      wakeId: r.wake_id, disposed: !!r.disposed,
+      wakeId: r.wake_id, disposed: !!r.disposed, repo: r.repo ?? null, verification: r.verification ? JSON.parse(r.verification) : null,
     };
   }
 

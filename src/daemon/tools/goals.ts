@@ -1,14 +1,13 @@
-import type { ToolDef, ToolContext } from './types.ts';
+import type { ToolDef, ToolContext, ToolResult } from './types.ts';
 import { obj, str, num, arr, enumOf } from './types.ts';
-import type { Goal, GoalState } from '../../shared/types.ts';
+import type { Goal, GoalState, Capability, Level } from '../../shared/types.ts';
 import { CAPABILITIES } from '../../shared/types.ts';
-import { resolve } from 'node:path';
+import type { Workspace } from '../workspace.ts';
+import { levelRank, levelUp, consecutiveAccepts } from '../record.ts';
 
 // 目标两件：提、改（architecture-v3 §5.3）。图不是树：small 以 serves 挂在 top 上，无父指针（D41）。
 
 const DEFAULT_SMALL_BUDGET = 500_000;
-
-function levelRank(l: string): number { return Number(l.slice(1)); }
 
 function lowestAuthority(tops: Goal[]): Goal['authority'] {
   const out = {} as Goal['authority'];
@@ -26,11 +25,8 @@ export function defaultAuthority(): Goal['authority'] {
   };
 }
 
-function checkRoots(roots: string[], workspaceRoot: string): string | null {
-  for (const r of roots) {
-    const abs = resolve(r);
-    if (!abs.startsWith(workspaceRoot)) return `roots 里的 ${r} 不在工作区 ${workspaceRoot} 内`;
-  }
+function checkRoots(roots: string[], workspace: Workspace): string | null {
+  for (const r of roots) if (!workspace.contains(r)) return `roots 里的 ${r} 不在工作区 ${workspace.describe()} 内`;
   return null;
 }
 
@@ -70,7 +66,7 @@ export const proposeGoal: ToolDef = {
       tops.push(g);
     }
     const roots: string[] = Array.isArray(a.roots) ? a.roots : [];
-    const rootErr = checkRoots(roots, ctx.workspaceRoot);
+    const rootErr = checkRoots(roots, ctx.workspace);
     if (rootErr) return { ok: false, rejected: rootErr };
     const id = `goal-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const trialDays = Math.max(ctx.guard.minTrialDays, 1);
@@ -92,26 +88,30 @@ export const proposeGoal: ToolDef = {
 
 const PATCHABLE = ['state', 'statement', 'hypothesis', 'serves', 'priority', 'roots'] as const;
 const STATES: GoalState[] = ['active', 'trial', 'paused', 'archived', 'done'];
+const PROMOTE_AFTER = 5;
 
 export const updateGoal: ToolDef = {
   spec: {
     type: 'function', name: 'update_goal',
-    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。',
+    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级（只能升一级、只能在连续 5 次被 Y 且无 E/N/撤销之后），永远变成要用户决定的条目；升到 L4 必须给 scope 说清哪类动作、什么范围。',
     inputSchema: obj({
       id: str('目标 id'),
       patch: obj({
         state: enumOf(STATES, ''), statement: str(''), hypothesis: str(''), serves: arr(str(''), ''), priority: num('1 最高'), roots: arr(str(''), ''),
+        authority: { type: 'object', description: '{"files_code":"L3"} 之类，能力 → 新等级，只能比现在高一级', additionalProperties: true },
       }),
+      scope: str('升到 L4 时必填：哪一类动作、什么范围，窄到用户一眼能看懂'),
       why: str('为什么改'),
     }, ['id', 'patch', 'why']),
   },
   handle(a, ctx) {
     const g = ctx.store.getGoal(a.id);
     if (!g) return { ok: false, rejected: `目标 ${a.id} 不存在` };
+    if (a.patch.authority) return proposePromotion(a, g, ctx);
     const patch: Record<string, unknown> = {};
     for (const k of PATCHABLE) if (a.patch[k] !== undefined) patch[k] = a.patch[k];
     if (!Object.keys(patch).length) return { ok: false, rejected: 'patch 为空' };
-    if (patch.roots) { const e = checkRoots(patch.roots as string[], ctx.workspaceRoot); if (e) return { ok: false, rejected: e }; }
+    if (patch.roots) { const e = checkRoots(patch.roots as string[], ctx.workspace); if (e) return { ok: false, rejected: e }; }
     if (patch.serves) {
       for (const id of patch.serves as string[]) {
         const t = ctx.store.getGoal(id);
@@ -138,6 +138,42 @@ export const updateGoal: ToolDef = {
     return { ok: true, goal_id: g.id, applied: patch };
   },
 };
+
+// 升级要用户点头（product-design §5.3）：战绩够、只升一级、不越过所服务的总目标、支付发布永远不到 L4
+function proposePromotion(a: any, g: Goal, ctx: ToolContext): ToolResult {
+  const want = a.patch.authority as Record<string, unknown>;
+  const accepts = consecutiveAccepts(ctx.store, g.id);
+  if (accepts < PROMOTE_AFTER) return { ok: false, rejected: `${g.id} 连续被 Y 只有 ${accepts} 次（期间无 E/N/撤销），要满 ${PROMOTE_AFTER} 次才能提议升级` };
+  if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升级' };
+  const next: Record<string, Level> = { ...g.authority };
+  const changes: string[] = [];
+  for (const [cap, lvl] of Object.entries(want)) {
+    if (!CAPABILITIES.includes(cap as Capability)) return { ok: false, rejected: `没有叫 ${cap} 的能力类别` };
+    const cur = g.authority[cap as Capability] ?? 'L0';
+    if (lvl !== levelUp(cur)) return { ok: false, rejected: `${cap} 现在是 ${cur}，只能提议升到 ${levelUp(cur)}` };
+    if (cap === 'payments_publishing' && lvl === 'L4') return { ok: false, rejected: '支付与发布永远不能到 L4' };
+    if (lvl === 'L4' && !String(a.scope ?? '').trim()) return { ok: false, rejected: '升到 L4 必须给 scope：哪类动作、什么范围' };
+    if (g.kind === 'small') {
+      for (const id of g.serves) {
+        const t = ctx.store.getGoal(id);
+        if (t && levelRank(lvl as Level) > levelRank(t.authority[cap as Capability] ?? 'L0')) return { ok: false, rejected: `小目标的 ${cap} 不能高于它服务的 ${id}（${t.authority[cap as Capability]}）；先给总目标提议` };
+      }
+    }
+    next[cap] = lvl as Level;
+    changes.push(`${cap} ${cur} → ${lvl}`);
+  }
+  if (!changes.length) return { ok: false, rejected: 'authority 为空' };
+  if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
+  const scope = String(a.scope ?? '').trim();
+  const r = ctx.inbox.publish({
+    type: 'decide', title: `给「${g.statement.slice(0, 30)}」升权限：${changes.join('，')}${scope ? `；范围：${scope}` : ''}`,
+    detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}${scope ? `\n范围：${scope}` : ''}\n${Object.values(next).includes('L4') ? 'L4 的意思：这类动作在这个范围内它不再问你，做完报告。' : ''}`.trim(),
+    whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
+  });
+  if (!r.ok) return r;
+  ctx.store.updateItem(r.itemId, { landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, ...(scope ? { note: `L4 范围：${scope}` } : {}) } }) });
+  return { ok: true, pending_user: true, item_id: r.itemId, note: '权限升级要用户 Y' };
+}
 
 export function applyGoalPatch(ctx: Pick<ToolContext, 'store' | 'now'>, goalId: string, patch: Record<string, unknown>, by: 'user' | 'chief' | 'system', why: string): void {
   const g = ctx.store.getGoal(goalId);

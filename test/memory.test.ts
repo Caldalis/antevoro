@@ -7,6 +7,7 @@ import { Store } from '../src/store/repo.ts';
 import { Memory } from '../src/daemon/memory.ts';
 import { dispatchToolCall, CHIEF_TOOL_SPECS } from '../src/daemon/tools/index.ts';
 import type { ToolContext } from '../src/daemon/tools/types.ts';
+import { Workspace } from '../src/daemon/workspace.ts';
 import { DEFAULT_GUARD } from '../src/shared/types.ts';
 
 function setup() {
@@ -15,7 +16,7 @@ function setup() {
   const memory = new Memory(store, dir);
   const ctx: ToolContext = {
     store, memory, guard: { ...DEFAULT_GUARD, maxToolCallsPerWake: 10 }, wakeId: 'wake-t', now: () => new Date('2026-10-27T10:00:00Z'),
-    workspaceRoot: dir, terminalAttached: false, toolCallCount: 0, asleep: false,
+    workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false,
   };
   return { dir, store, memory, ctx };
 }

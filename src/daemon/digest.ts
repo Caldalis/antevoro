@@ -3,7 +3,10 @@ import type { Attention, Goal, Hand, InboxItem } from '../shared/types.ts';
 import type { GuardContext } from './guard.ts';
 import type { GuardValues } from '../shared/types.ts';
 import { describeToolCalls } from './tools/index.ts';
-import type { WorkspaceSnapshot } from './sources/workspace.ts';
+import type { RepoSnapshot } from './sources/workspace.ts';
+import type { Workspace } from './workspace.ts';
+import { describeGoalForDigest, type GoalReview } from './goals-review.ts';
+import { describeVerification } from './verify.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
@@ -18,8 +21,9 @@ export interface DigestInput {
   guardCtx: GuardContext;
   guard: GuardValues;
   terminalAttached: boolean;
-  workspaceRoot: string;
-  workspace?: WorkspaceSnapshot;
+  workspace: Workspace;
+  repos?: RepoSnapshot[];
+  goalReview?: GoalReview;
 }
 
 export function renderDigest(store: Store, d: DigestInput): string {
@@ -28,7 +32,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const since = last ? d.now.getTime() - new Date(last.ts).getTime() : null;
   L.push(`# 唤醒 ${d.wakeId}，${local(d.now)}${since !== null ? `，距上次 ${humanMs(since)}` : '，这是第一次唤醒'}`);
   L.push(`标志：${['bootstrap', 'consolidation', 'rebuilt', 'heartbeat', 'urgent'].map((k) => `${k}=${!!(d.flags as Record<string, boolean | undefined>)[k]}`).join(' ')} terminalAttached=${d.terminalAttached}`);
-  L.push(`工作区：${d.workspaceRoot}`);
+  L.push(`工作区：${d.workspace.describe()}；仓库：${d.workspace.repos().map((r) => r.name).join('、') || '（没有 git 仓库）'}`);
   L.push('');
   L.push('## 为什么醒');
   for (const r of d.reasons) L.push(`- ${r}`);
@@ -46,14 +50,11 @@ export function renderDigest(store: Store, d: DigestInput): string {
   }
   L.push('');
 
-  if (d.workspace) {
-    const w = d.workspace;
-    L.push('## 工作区');
-    L.push(`${d.workspaceRoot}，分支 ${w.branch}，HEAD ${w.head} "${w.headSubject.slice(0, 60)}"，未提交的文件 ${w.dirtyFiles} 个。`);
-    if (w.commitsSince.length) {
-      L.push(`自上次唤醒以来的提交（含你落地的）：`);
-      for (const c of w.commitsSince) L.push(`- ${c.hash} ${c.subject.slice(0, 70)}（${c.when}）`);
-    } else L.push('自上次唤醒没有新提交。');
+  if (d.repos?.length) {
+    L.push(`## 工作区（${d.repos.length} 个仓库）`);
+    for (const w of d.repos) {
+      L.push(`- ${w.name}（${w.repo}）：分支 ${w.branch}，HEAD ${w.head} "${w.headSubject.slice(0, 60)}"，未提交的文件 ${w.dirtyFiles} 个。${w.commitsSince.length ? `自上次唤醒的提交（含你落地的）：${w.commitsSince.map((c) => `${c.hash} ${c.subject.slice(0, 50)}（${c.when}）`).join('；')}` : '自上次唤醒没有新提交'}`);
+    }
     L.push('');
   }
 
@@ -61,6 +62,10 @@ export function renderDigest(store: Store, d: DigestInput): string {
   L.push(`## 目标（${goals.length}）`);
   if (!goals.length) L.push('（没有目标）');
   for (const g of goals) L.push(`- ${goalLine(g, store)}`);
+  if (d.goalReview?.lines.length) {
+    L.push('目标的账，身体算出来给你核对：');
+    for (const l of d.goalReview.lines) L.push(`- ${l}`);
+  }
   L.push('');
 
   const hands = store.listHands({ limit: 12 }).filter((h) => h.state === 'working' || h.state === 'queued' || !h.disposed);
@@ -122,19 +127,16 @@ export function renderDigest(store: Store, d: DigestInput): string {
 
 function goalLine(g: Goal, store: Store): string {
   const lastHand = store.listHands({ goalId: g.id, limit: 1 })[0];
-  const bits = [`${g.id} [${g.kind}, ${g.state}, by ${g.by}] ${g.statement}`];
-  if (g.hypothesis) bits.push(`假设：${g.hypothesis.slice(0, 80)}`);
-  if (g.serves.length) bits.push(`服务于 ${g.serves.join('、')}`);
-  bits.push(`战绩 Y${g.record.Y} N${g.record.N} E${g.record.E}`);
-  if (lastHand?.startedAt) bits.push(`最近派手 ${humanMs(Date.now() - new Date(lastHand.startedAt).getTime())}前`);
-  return bits.join(' —— ');
+  const line = describeGoalForDigest(g);
+  return lastHand?.startedAt ? `${line} —— 最近派手 ${humanMs(Date.now() - new Date(lastHand.startedAt).getTime())}前` : line;
 }
 
 function handLine(h: Hand): string {
   const c = h.changes;
   const changed = c ? `${c.modified.length + c.created.length + c.deleted.length} 个文件，${c.commits.length} 个提交` : '';
   const risk = h.risk ? `，风险 ${String(h.risk.level)}` : '';
-  return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${risk}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
+  const verified = h.worktree && c && (c.commits.length || c.modified.length + c.created.length + c.deleted.length) ? `，${describeVerification(h.verification)}` : '';
+  return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}${h.repo ? ` ${h.repo.split('/').pop()}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${risk}${verified}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
 }
 
 function reactionLine(i: InboxItem): string {

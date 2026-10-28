@@ -12,7 +12,9 @@ import type { Attention } from '../shared/types.ts';
 import { CHIEF_TOOL_SPECS, dispatchToolCall } from './tools/index.ts';
 import type { ToolContext, HandsPort, InboxPort, WakesPort } from './tools/types.ts';
 import { renderDigest, type WakeFlags } from './digest.ts';
-import type { WorkspaceSnapshot } from './sources/workspace.ts';
+import type { RepoSnapshot } from './sources/workspace.ts';
+import type { GoalReview } from './goals-review.ts';
+import type { Workspace } from './workspace.ts';
 import { TokenMeter } from './tokens.ts';
 
 // 心智（architecture-v3 §5）：一条持久的 app-server 线程，带十七个工具。一次唤醒就是一个 turn。
@@ -26,7 +28,7 @@ export interface ChiefDeps {
   config: AntevoroConfig;
   charterPath: string;
   memoryDir: string;
-  workspaceRoot: string;
+  workspace: Workspace;
   wakesDir: string;
   hands: HandsPort;
   inbox: InboxPort;
@@ -103,7 +105,7 @@ export class Chief extends EventEmitter {
   }
 
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
-  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; workspace?: WorkspaceSnapshot }): Promise<string> {
+  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview }): Promise<string> {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
@@ -119,12 +121,12 @@ export class Chief extends EventEmitter {
     const guard = this.d.guard.values();
     this.d.store.insertWake({ id: wakeId, ts: now.toISOString(), reason: input.reasons, urgent: !!flags.urgent, digestHash: '', flags });
     const ctx: ToolContext = {
-      store: this.d.store, memory: this.d.memory, guard, wakeId, now: () => new Date(), workspaceRoot: this.d.workspaceRoot,
+      store: this.d.store, memory: this.d.memory, guard, wakeId, now: () => new Date(), workspace: this.d.workspace,
       terminalAttached: input.terminalAttached, hands: this.d.hands, inbox: this.d.inbox, wakes: this.d.wakes,
       endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
       toolCallCount: 0, asleep: false,
     };
-    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspaceRoot: this.d.workspaceRoot, workspace: input.workspace });
+    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspace: this.d.workspace, repos: input.repos, goalReview: input.goalReview });
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);

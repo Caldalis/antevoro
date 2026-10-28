@@ -18,6 +18,9 @@ export function hidIdleSeconds(): number | null {
 }
 
 export function deriveAttention(store: Store, now: Date): { state: Attention; idleMinutes: number | null } {
+  // 模拟实验用：强制一个注意状态，看心智在用户"不在"或"专注"时的行为。产品路径不读它
+  const forced = process.env.ANTEVORO_ATTENTION_OVERRIDE;
+  if (forced === 'focused' || forced === 'gap' || forced === 'away') return { state: forced, idleMinutes: forced === 'away' ? 60 : 0 };
   const idle = hidIdleSeconds();
   const idleMinutes = idle === null ? null : Math.floor(idle / 60);
   if (idleMinutes !== null && idleMinutes >= AWAY_AFTER_MIN) return { state: 'away', idleMinutes };
