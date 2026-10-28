@@ -105,6 +105,7 @@ export class Daemon {
     this.wireAppServer();
     await this.chief.ensureThread();
     await this.hands.reconcile();
+    this.ingestMemoryEdits();   // daemon 停着的时候用户改了 world.md / known.md：先收下，再渲染，不然会被覆盖掉
     this.memory.renderViews();
     this.inbox.renderBadge();
     this.watchMemory();
@@ -207,17 +208,20 @@ export class Daemon {
   }
 
   // 用户直接改了 world.md / known.md：差异进经历，发信号（§3.5）
+  private ingestMemoryEdits(): void {
+    for (const e of this.memory.detectUserEdits()) {
+      this.log(`[memory] user edited ${e.file}`);
+      this.bus.emit({ id: `edit-${e.episodeId}`, ts: new Date().toISOString(), source: 'fs', type: 'memory.edited', key: e.file, summary: `用户改了 ${e.file}：${e.diff.slice(0, 200)}`, salience: 2 });
+    }
+  }
+
   private watchMemory(): void {
     const dir = join(this.home, 'memory');
     let timer: NodeJS.Timeout | null = null;
     try {
       this.memWatcher = watch(dir, () => {
         if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
-          for (const e of this.memory.detectUserEdits()) {
-            this.bus.emit({ id: `edit-${e.episodeId}`, ts: new Date().toISOString(), source: 'fs', type: 'memory.edited', key: e.file, summary: `用户改了 ${e.file}：${e.diff.slice(0, 200)}`, salience: 2 });
-          }
-        }, 2000);
+        timer = setTimeout(() => this.ingestMemoryEdits(), 2000);
       });
     } catch (e) {
       this.log(`[daemon] cannot watch memory dir: ${e instanceof Error ? e.message : e}`);

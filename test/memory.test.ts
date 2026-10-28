@@ -117,3 +117,21 @@ test('工具：没接上的部件被拒绝而不是崩', async () => {
   const g = await parse(call(ctx, 'request_guard_change', { key: 'nope', value: '1', why: 'z' }));
   assert.match(g.rejected, /没有叫/);
 });
+
+test('视图：用户改过的 world.md 在 detectUserEdits 收下之前不会被 renderViews 覆盖', () => {
+  const { dir, store, memory } = setup();
+  store.insertMemory({ id: 'm1', layer: 'fact', text: '事实一', sourceType: 'user_said', sourceRef: null, confidence: 0.9, by: 'chief', goalId: null, tags: ['偏好'], status: 'active', supersedes: null, supersededBy: null, createdAt: '2026-10-28T00:00:00Z', archivedAt: null, archivedWhy: null, recallCount: 0, lastRecalledAt: null });
+  memory.renderViews();
+  const path = join(dir, 'world.md');
+  const edited = readFileSync(path, 'utf8').replace('事实一', '事实一（我改的）');
+  writeFileSync(path, edited);
+  const edits = memory.detectUserEdits();
+  assert.equal(edits.length, 1);
+  assert.match(edits[0]!.diff, /我改的/);
+  memory.renderViews();
+  assert.match(readFileSync(path, 'utf8'), /我改的/, '收下之后、心智处理之前不覆盖');
+  memory.ackUserEdits();
+  memory.renderViews();
+  assert.doesNotMatch(readFileSync(path, 'utf8'), /我改的/, '心智处理过一次之后按库重新渲染');
+  store.close();
+});
