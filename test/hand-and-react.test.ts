@@ -157,8 +157,7 @@ test('applyReactions：Y 落地、A 记为经历、错字母被拒、重复反�
   assert.ok(store.getItem('d1')?.undo);
   assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'a\nb\n');
   const eps = store.listEpisodes({ kinds: ['reaction'] });
-  assert.equal(eps.length, 4, '成功两条、失败一条、时机反馈一条');
-  assert.ok(eps.some((e) => e.meta.ok === false && /没有执行成功/.test(e.text)));
+  assert.equal(eps.length, 3, '成功两条加时机反馈一条；字母不合法的拒绝不进经历');
   assert.ok(eps.some((e) => /反应 A/.test(e.text) && e.meta.itemId === 'f1'));
   assert.ok(eps.some((e) => e.meta.note === '太早了'));
   assert.equal(bus.drain()[0]?.type, 'user.reacted');
