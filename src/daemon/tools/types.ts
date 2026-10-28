@@ -30,8 +30,10 @@ export interface HandsPort {
   discard(handId: string, why: string): void;    // 删 worktree 与分支，手标为已处置
 }
 
+export type DecideAction = { kind: 'git.branch.delete'; branch: string };
+
 export interface InboxPort {
-  publish(input: { type: 'decide' | 'finding' | 'candidate' | 'status'; title: string; detail: string | null; whyNow: string; nudge: number; goalId: string | null; handId: string | null; source: string | null; memoryIds: string[] }): { ok: true; itemId: string } | { ok: false; rejected: string };
+  publish(input: { type: 'decide' | 'finding' | 'candidate' | 'status'; title: string; detail: string | null; whyNow: string; nudge: number; goalId: string | null; handId: string | null; source: string | null; memoryIds: string[]; action?: DecideAction | null }): { ok: true; itemId: string } | { ok: false; rejected: string };
   ask(input: { question: string; options: string[]; why: string; nudge: number; goalId: string | null; blocking: boolean }): { ok: true; itemId: string; deliveredTo: 'terminal' | 'inbox' } | { ok: false; rejected: string };
   hold(itemId: string, until: string, why: string): { ok: true } | { ok: false; rejected: string };
   drop(itemId: string, why: string): { ok: true } | { ok: false; rejected: string };

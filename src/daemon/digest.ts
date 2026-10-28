@@ -86,6 +86,20 @@ export function renderDigest(store: Store, d: DigestInput): string {
   for (const e of told) L.push(`- 用户说："${e.text.replace(/^用户说：/, '').slice(0, 300)}"`);
   L.push('');
 
+  // 没有叫醒你、但自上次以来发生过的信号：CI、文件改动、外部看护进程投递的东西
+  const SHOWN = new Set(['user.told', 'user.reacted', 'inbox.read', 'system.started', 'git.committed', 'tick']);
+  const others = store.drainSignals(sinceTs).filter((s) => s.salience >= 1 && !SHOWN.has(s.type) && !s.type.startsWith('hand.'));
+  if (others.length) {
+    L.push(`## 其他信号（自上次唤醒，${others.length} 条）`);
+    const byType = new Map<string, typeof others>();
+    for (const s of others) { if (!byType.has(s.type)) byType.set(s.type, []); byType.get(s.type)!.push(s); }
+    for (const [type, list] of byType) {
+      const last = list[list.length - 1]!;
+      L.push(`- ${last.source}/${type} ×${list.length}（显著度 ${last.salience}）：${last.summary.slice(0, 200)}`);
+    }
+    L.push('');
+  }
+
   const open = store.listItems({ status: ['pending', 'published', 'held'] });
   const pending = open.filter((i) => i.status === 'pending').length;
   const published = open.filter((i) => i.status === 'published').length;

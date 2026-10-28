@@ -6,8 +6,11 @@ import { existsSync } from 'node:fs';
 
 export interface GitLanding { kind: 'git.merge'; repo: string; worktree: string; branch: string; into: string }
 export interface GitUndo { kind: 'git.reset'; repo: string; branch: string; to: string; from: string }
+// 第二种配方：删工作区仓库里的一条分支。可撤销：记下 sha，git branch <名> <sha> 就回来
+export interface BranchDeleteLanding { kind: 'git.branch.delete'; repo: string; branch: string; sha: string }
+export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
 
-export type LandResult = { ok: true; detail: string; undo: GitUndo } | { ok: false; why: string };
+export type LandResult = { ok: true; detail: string; undo: GitUndo | BranchRestoreUndo } | { ok: false; why: string };
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -80,6 +83,34 @@ export function land(l: GitLanding): LandResult {
     detail: from === to ? `${l.into} 已经包含这些提交` : `${l.into}：${from.slice(0, 7)} → ${to.slice(0, 7)}`,
     undo: { kind: 'git.reset', repo: l.repo, branch: l.into, to: from, from: to },
   };
+}
+
+export function parseBranchDelete(raw: string | null | undefined): BranchDeleteLanding | null {
+  if (!raw) return null;
+  try {
+    const l = JSON.parse(raw) as Partial<BranchDeleteLanding>;
+    if (l.kind === 'git.branch.delete' && typeof l.repo === 'string' && typeof l.branch === 'string' && typeof l.sha === 'string') return l as BranchDeleteLanding;
+  } catch { /* 坏 JSON */ }
+  return null;
+}
+
+// 准备时核对过的分支：删之前再核一次它没动过、没被 checkout
+export function validateBranchDelete(repo: string, branch: string, currentBranch: string | null): { ok: true; sha: string } | { ok: false; why: string } {
+  if (!branch || /^(main|master)$/.test(branch) || branch === currentBranch) return { ok: false, why: `不能删 ${branch || '空分支名'}：是主分支或当前分支` };
+  if (/^work\//.test(branch)) return { ok: false, why: `${branch} 是手的工作分支，由手的条目处理` };
+  const sha = tryGit(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`);
+  if (!sha) return { ok: false, why: `分支 ${branch} 不存在` };
+  if (checkedOutAt(repo, branch)) return { ok: false, why: `分支 ${branch} 正被某个工作树 checkout` };
+  return { ok: true, sha };
+}
+
+export function landBranchDelete(l: BranchDeleteLanding): LandResult {
+  const cur = tryGit(l.repo, 'symbolic-ref', '--short', 'HEAD');
+  const v = validateBranchDelete(l.repo, l.branch, cur);
+  if (!v.ok) return v;
+  if (v.sha !== l.sha) return { ok: false, why: `分支 ${l.branch} 在准备之后动过（${l.sha.slice(0, 7)} → ${v.sha.slice(0, 7)}），不删；让心智重新核对` };
+  try { git(l.repo, 'branch', '-D', l.branch); } catch (e) { return { ok: false, why: `删除失败：${errText(e)}` }; }
+  return { ok: true, detail: `已删分支 ${l.branch}（原在 ${l.sha.slice(0, 7)}，可恢复）`, undo: { kind: 'git.branch.restore', repo: l.repo, branch: l.branch, sha: l.sha } };
 }
 
 // N 或落地完成后：删 worktree 和工作分支。都是幂等的，已经没了也不报错。

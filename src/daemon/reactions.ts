@@ -3,7 +3,7 @@ import type { SignalBus } from './bus.ts';
 import type { Guard } from './guard.ts';
 import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
-import { land, discard, parseLanding } from './landing.ts';
+import { land, discard, parseLanding, parseBranchDelete, landBranchDelete } from './landing.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import type { ReactRequest } from './sources/spool.ts';
 
@@ -68,6 +68,13 @@ function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][
         bumpRecord(store, item.goalId, 'Y', now);
         return { ok: true, detail: `已落地，${r.detail}` };
       }
+      if (landing.kind === 'git.branch.delete') {
+        const r = landBranchDelete(landing);
+        if (!r.ok) { store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${now.slice(0, 16)}）：${r.why}` }); return { ok: false, detail: `落地失败：${r.why}` }; }
+        close('Y', { undo: JSON.stringify(r.undo) });
+        bumpRecord(store, item.goalId, 'Y', now);
+        return { ok: true, detail: r.detail };
+      }
       if (landing.kind === 'goal.patch') {
         const g = store.getGoal(landing.goalId);
         if (!g) return { ok: false, detail: `目标 ${landing.goalId} 不存在了` };
@@ -84,6 +91,7 @@ function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][
     }
     if (p.reaction === 'N') {
       if (landing?.kind === 'git.merge') discard(landing.repo, landing.worktree, landing.branch);
+      if (landing?.kind === 'git.branch.delete') { close('N'); bumpRecord(store, item.goalId, 'N', now); return { ok: true, detail: '不删，分支留着' }; }
       if (item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
       close('N');
       bumpRecord(store, item.goalId, 'N', now);
@@ -123,11 +131,13 @@ function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][
   return { ok: true, detail: `答：${answer}` };
 }
 
-type AnyLanding = ReturnType<typeof parseLanding> | { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> } | { kind: 'guard.set'; key: string; value: unknown };
+type AnyLanding = ReturnType<typeof parseLanding> | ReturnType<typeof parseBranchDelete> | { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> } | { kind: 'guard.set'; key: string; value: unknown };
 function parseLandingAny(raw: string | null | undefined): AnyLanding | null {
   if (!raw) return null;
   const git = parseLanding(raw);
   if (git) return git;
+  const del = parseBranchDelete(raw);
+  if (del) return del;
   try {
     const l = JSON.parse(raw) as { kind?: string; goalId?: string; patch?: Record<string, unknown>; key?: string; value?: unknown };
     if (l.kind === 'goal.patch' && typeof l.goalId === 'string' && l.patch && typeof l.patch === 'object') return { kind: 'goal.patch', goalId: l.goalId, patch: l.patch };

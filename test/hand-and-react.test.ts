@@ -76,7 +76,7 @@ test('land：快进合并，删掉 worktree 和分支，给出撤销点', () => 
   assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'a\nb\n');
   assert.equal(existsSync(wt), false);
   assert.equal(git(repo, 'branch', '--list', branch), '');
-  if (r.ok) assert.equal(r.undo.to, before);
+  if (r.ok && r.undo.kind === 'git.reset') assert.equal(r.undo.to, before);
   rmSync(root, { recursive: true, force: true });
 });
 

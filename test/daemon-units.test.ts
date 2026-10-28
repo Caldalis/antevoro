@@ -11,6 +11,11 @@ import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
 import { ensureStoreDefaults, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
 import { parseToml } from '../src/shared/toml.ts';
+import { landBranchDelete, validateBranchDelete } from '../src/daemon/landing.ts';
+import { applyReactions } from '../src/daemon/reactions.ts';
+import { SignalBus } from '../src/daemon/bus.ts';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
 
 const fresh = () => { const dir = mkdtempSync(join(tmpdir(), 'antevoro-unit-')); return { dir, store: new Store(join(dir, 's.sqlite')) }; };
@@ -139,4 +144,33 @@ test('init：默认目标与两条系统触发器幂等；旧的 user-told 触�
 test('toml：表头、字符串、数字下划线、布尔、数组、注释', () => {
   const t = parseToml('# c\n[models.chief]\nmodel = "x" # trailing\neffort = "high"\n[guard]\ndaily_tokens = 3_000_000\nflag = true\nroots = [\n  "~/a",\n  "~/b",\n]\n');
   assert.deepEqual(t, { models: { chief: { model: 'x', effort: 'high' } }, guard: { daily_tokens: 3000000, flag: true, roots: ['~/a', '~/b'] } });
+});
+
+test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支拒绝；分支动过不删', () => {
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const g = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+  const { dir, store } = fresh();
+  const repo = join(dir, 'repo');
+  execFileSync('git', ['init', '-q', '-b', 'main', repo], { env });
+  writeFileSync(join(repo, 'f'), 'a'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'init');
+  g(repo, 'branch', 'feat/old'); g(repo, 'branch', 'work/x');
+  const sha = g(repo, 'rev-parse', 'feat/old');
+  assert.equal(validateBranchDelete(repo, 'main', 'main').ok, false);
+  assert.equal(validateBranchDelete(repo, 'work/x', 'main').ok, false);
+  assert.equal(validateBranchDelete(repo, 'nope', 'main').ok, false);
+  const v = validateBranchDelete(repo, 'feat/old', 'main');
+  assert.ok(v.ok && v.sha === sha);
+  const inbox = new Inbox({ store, guard: new Guard(store), attention: () => 'away', workspaceRoot: repo, stateDir: join(dir, 'state'), log: () => {} });
+  const r = inbox.publish({ type: 'decide', title: '删旧分支', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'git.branch.delete', branch: 'feat/old' } });
+  assert.ok(r.ok);
+  const item = store.getItem(r.ok ? r.itemId : '')!;
+  assert.equal(JSON.parse(item.landing!).kind, 'git.branch.delete');
+  // 分支动过：拒绝
+  g(repo, 'checkout', '-q', 'feat/old'); writeFileSync(join(repo, 'f'), 'b'); g(repo, 'commit', '-qam', 'moved'); g(repo, 'checkout', '-q', 'main');
+  assert.match((landBranchDelete(JSON.parse(item.landing!)) as { why: string }).why, /动过/);
+  g(repo, 'branch', '-f', 'feat/old', sha);
+  const out = applyReactions({ store, bus: new SignalBus(), guard: new Guard(store), workspaceRoot: repo }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
+  assert.equal(out[0]?.ok, true, out[0]?.detail);
+  assert.equal(g(repo, 'branch', '--list', 'feat/old'), '');
+  assert.equal(JSON.parse(store.getItem(item.id)!.undo!).sha, sha);
 });

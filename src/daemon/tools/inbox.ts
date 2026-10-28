@@ -6,7 +6,7 @@ import { obj, str, num, arr, bool, enumOf } from './types.ts';
 export const publish: ToolDef = {
   spec: {
     type: 'function', name: 'publish',
-    description: '往收件箱发一条。type=decide 必须带 hand_id 且那只手有改动，daemon 会附上落地方式和风险说明，用户 Y 才落地；finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是梯子档位 0 到 4，守卫会按用户注意状态截断。',
+    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动，daemon 附快进合并），要么带 action（daemon 能直接执行的动作，目前只有 {"kind":"git.branch.delete","branch":"…"} 删工作区仓库里的一条分支）；用户 Y 才落地；finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是梯子档位 0 到 4，守卫会按用户注意状态截断。',
     inputSchema: obj({
       type: enumOf(['decide', 'finding', 'candidate', 'status'], ''),
       title: str('一行'),
@@ -14,7 +14,8 @@ export const publish: ToolDef = {
       why_now: str('为什么现在端出来'),
       nudge: num('0 静默 1 环境 2 空档一行 3 投流 4 提醒', { minimum: 0, maximum: 4 }),
       goal_id: str(''),
-      hand_id: str('decide 必填'),
+      hand_id: str('decide 带手的改动时填'),
+      action: obj({ kind: enumOf(['git.branch.delete'], ''), branch: str('分支名') }, ['kind', 'branch']),
       source: str('来源，不超过一跳'),
       memory_ids: arr(str(''), '依据的记忆 id'),
     }, ['type', 'title', 'why_now', 'nudge']),
@@ -24,6 +25,7 @@ export const publish: ToolDef = {
     return ctx.inbox.publish({
       type: a.type, title: String(a.title).trim(), detail: a.detail ?? null, whyNow: String(a.why_now), nudge: Math.round(a.nudge),
       goalId: a.goal_id ?? null, handId: a.hand_id ?? null, source: a.source ?? null, memoryIds: a.memory_ids ?? [],
+      action: a.action ?? null,
     });
   },
 };

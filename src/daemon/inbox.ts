@@ -5,6 +5,8 @@ import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
 import type { InboxItem, Attention, Nudge } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
+import { validateBranchDelete } from './landing.ts';
+import { execFileSync } from 'node:child_process';
 
 // 收件箱（architecture-v3 §8）：条目只能经心智的工具进来；decide 的落地配方由这里附，心智造不出来。
 
@@ -38,8 +40,19 @@ export class Inbox implements InboxPort {
     // 条目挂在哪个目标上决定战绩记给谁：心智没写就随手
     let goalId = input.goalId ?? (handId ? this.d.store.getHand(handId)?.goalId ?? null : null);
 
-    if (input.type === 'decide') {
-      if (!handId) return bad('decide 必须带 hand_id：要用户决定的只能是一只手准备好的东西');
+    if (input.type === 'decide' && input.action) {
+      if (handId) return bad('decide 的 hand_id 和 action 只能给一个');
+      if (input.action.kind !== 'git.branch.delete') return bad(`不认识的 action ${String((input.action as { kind: string }).kind)}`);
+      let cur: string | null = null;
+      try { cur = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: this.d.workspaceRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* detached */ }
+      const v = validateBranchDelete(this.d.workspaceRoot, input.action.branch, cur);
+      if (!v.ok) return bad(v.why);
+      landing = JSON.stringify({ kind: 'git.branch.delete', repo: this.d.workspaceRoot, branch: input.action.branch, sha: v.sha });
+      rLevel = 'R1';
+      badges.push('R1', '删分支');
+      detail = [input.detail ?? '', '', `落地：删除分支 ${input.action.branch}（现在在 ${v.sha.slice(0, 7)}）。可撤销：git branch ${input.action.branch} ${v.sha.slice(0, 7)}`].join('\n').trim();
+    } else if (input.type === 'decide') {
+      if (!handId) return bad('decide 必须带 hand_id 或 action：要用户决定的只能是一只手准备好的东西，或 daemon 能直接执行的动作');
       const h = this.d.store.getHand(handId);
       if (!h) return bad(`手 ${handId} 不存在`);
       if (h.state === 'working' || h.state === 'queued') return bad(`手 ${handId} 还在跑`);
