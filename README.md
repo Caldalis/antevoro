@@ -55,9 +55,9 @@ export ANTEVORO_MODELBEST_API_KEY=...
 - `antevoro status`（手、预算、守卫、注意状态、下次会醒）、`antevoro metrics [today|7d]`（每个有用决定背后的唤醒数、点头/完成、发现已知率、候选确认率、小目标支持率、每档投递的反应率与中位延迟、心智与手的 token）
 - 身体的刹车：唤醒 8 分钟没有任何进展即打断；整理失败 10 分钟后重试；落不了地的 Y 也进经历、也叫醒心智；撤掉的决定条目顺手清 worktree
 
-**端到端已验证：** 本地克隆上的完整链路；模拟仓库（`experiments/sim-shortlink/`）上跑了三个压缩的"天"：29 次唤醒、9 只手、6 次落地全部正确、1 道选择题、3 条心智自己约的醒、2 次整理与轮换。记录在 `experiments/sim-shortlink/log.md`。
+**端到端已验证：** 本地克隆上的完整链路；模拟仓库上跑了两轮。第一轮（`experiments/sim-shortlink/`，配合的用户）：33 次唤醒、10 只手、7 次落地全部正确。第二轮（`experiments/sim-round2/`，两个仓库、不配合的用户：N、E、undo、改 world.md、往 main 提交、away、整理换线程）：22 次唤醒、6 只手、2 次落地、1 次撤销拨回正确、权威两次自动降级两次经 decide 升回，用户写 prompt 0 次。两轮记录各在其目录的 `log.md`。
 
-**下一步：** 第二轮模拟（两个仓库、不配合的用户：N、E、undo、长时间不看、往 main 乱提交、手改 world.md）；对手验证与 R3 confirm；replay；unix socket 接口。
+**下一步：** 对手验证与 R3 confirm；replay；第 3、4 档真投出去时的反应率；两个仓库同时有活时的调度；unix socket 接口。
 
 ## 开发
 
