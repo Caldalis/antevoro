@@ -17,7 +17,7 @@ import type { GoalReview } from './goals-review.ts';
 import type { Workspace } from './workspace.ts';
 import { TokenMeter } from './tokens.ts';
 
-// 心智（architecture-v3 §5）：一条持久的 app-server 线程，带十七个工具。一次唤醒就是一个 turn。
+// 心智（architecture-v3 §5）：一条持久的 app-server 线程，带十八个工具。一次唤醒就是一个 turn。
 // 醒着时新消息直接递进去；每日整理后换新线程（D51）；线程只是缓存，真相在库里。
 
 export interface ChiefDeps {

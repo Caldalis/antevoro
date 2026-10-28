@@ -35,11 +35,12 @@ export ANTEVORO_MODELBEST_API_KEY=...
 
 **v3.3 心智为主**（2026-10-27，详见 `milestones/v3.3-mind-led.md`，设计见 `docs/architecture-v3.md`）。
 
-- 心智是 codex app-server 上一条持久线程，daemon 以 dynamicTools 给它十七个工具并亲自执行：recall、remember、forget、propose_goal、update_goal、schedule_wake、cancel_wake、sleep、dispatch_hand、steer_hand、stop_hand、hand_status、publish、ask_user、hold_item、drop_item、request_guard_change
+- 心智是 codex app-server 上一条持久线程，daemon 以 dynamicTools 给它十八个工具并亲自执行：recall、remember、forget、propose_goal、update_goal、schedule_wake、cancel_wake、sleep、dispatch_hand、steer_hand、stop_hand、discard_hand、hand_status、publish、ask_user、hold_item、drop_item、request_guard_change
 - 记忆四层：经历只追加；事实与经验带来源类型和可信度，取代不覆盖、归档不删；目标带变更史。`world.md`、`known.md` 是渲染视图，用户改它是一条信号
 - 工作区是 `config.toml` 里 `[workspaces] roots` 下的全部 git 仓库（自动发现，深两层）：每个仓库一个信号源，手的 worktree 按仓库建，落地配方带仓库，心智派手要指明 `repo`
 - 手每只一条线程，异步，完成即信号；网络默认开；凭据禁读、敏感环境变量剔除、只能 commit 到 `work/` 分支；报告过滤密钥
-- 机器验证：手完成后 daemon 在它的 worktree 和沙箱里自己跑一遍仓库的测试命令（按出发分支的 package.json、Cargo.toml、pytest、Makefile 探测），条目带"机器✓ / 机器✗ / 未机器验证"徽章；手改不了测试命令
+- 机器验证：手完成后 daemon 在它的 worktree 和沙箱里自己跑一遍仓库的测试命令（按出发分支的 package.json、Cargo.toml、pytest、Makefile 探测），条目带"机器✓ / 机器✗ / 机器△（沙箱跑不成）/ 未机器验证"徽章；手改不了测试命令
+- codex 的 `goals`、`memories` 功能在产品的 CODEX_HOME 里关掉：它们的内建工具会截走同名的动态工具（0.162.1 实测，`update_goal` 就是这样被吃掉的）
 - 内建唤醒六种：用户说话、用户反应、手停了、daemon 启动、心智自己约的时间、超过 6 小时没醒的兜底心跳。两条系统触发器：冷启动（一次）、每日整理（之后换新线程）。其余闹钟由心智写
 - 守卫用真实计数：每小时唤醒、每日与每月 token、候选目标与高档投递的每日上限、一次唤醒的工具调用上限；被推迟的唤醒排队重试
 - 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"

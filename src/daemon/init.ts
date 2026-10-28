@@ -70,6 +70,9 @@ approval_policy = "never"
 
 [features]
 hooks = false
+# codex 自带的 goals 功能会注册一个内建 update_goal 工具，和心智的 update_goal 同名，调用会被它截走（0.162.1 实测）。关掉。
+goals = false
+memories = false
 
 [model_providers.modelbest]
 name = "ModelBest LLM Center"
@@ -82,10 +85,43 @@ request_max_retries = 4
 stream_max_retries = 4
 `);
   }
+  ensureCodexFeatures(codexConfig);
   // 旧版留下的东西：world.md、known.md 现在是渲染视图；decision-set.schema.json 是第 0 步的残留
   const stale = join(home, 'memory', 'decision-set.schema.json');
   if (existsSync(stale)) rmSync(stale, { force: true });
   syncCharter(join(home, 'memory'));
+}
+
+// codex 内建工具不能和心智的工具同名：goals 功能的 update_goal 会截走心智的调用。已有的配置缺这几行就补上
+export const REQUIRED_CODEX_FEATURES: ReadonlyArray<[string, string]> = [['goals', 'false'], ['memories', 'false']];
+export function ensureCodexFeatures(configPath: string): string[] {
+  let text = readFileSync(configPath, 'utf8');
+  const changed: string[] = [];
+  const missing: string[] = [];
+  for (const [key, value] of REQUIRED_CODEX_FEATURES) {
+    const re = new RegExp(`^\\s*${key}\\s*=\\s*(\\S+)`, 'm');
+    const sec = featuresSection(text);
+    const m = re.exec(sec);
+    if (m && m[1] === value) continue;
+    if (m) text = text.replace(sec, sec.replace(re, `${key} = ${value}`));
+    else missing.push(`${key} = ${value}`);
+    changed.push(key);
+  }
+  if (missing.length) {
+    text = /^\[features\]\s*$/m.test(text) ? text.replace(/^\[features\]\n/m, `[features]\n${missing.join('\n')}\n`) : `${text.replace(/\n*$/, '\n')}\n[features]\n${missing.join('\n')}\n`;
+  }
+  if (changed.length) writeFileSync(configPath, text);
+  return changed;
+}
+
+// [features] 这一节的正文：从表头到下一个表头（或文件尾）
+function featuresSection(text: string): string {
+  const lines = text.split('\n');
+  const start = lines.findIndex((l) => /^\s*\[features\]\s*$/.test(l));
+  if (start < 0) return '';
+  const body: string[] = [];
+  for (const l of lines.slice(start + 1)) { if (/^\s*\[/.test(l)) break; body.push(l); }
+  return body.join('\n');
 }
 
 // memory/charter.md 跟着仓库里的章程走。没被手改过才覆盖：.charter-installed 记着上次装进去的版本

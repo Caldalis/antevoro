@@ -9,13 +9,13 @@ import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce } from
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
-import { ensureStoreDefaults, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
+import { ensureStoreDefaults, ensureCodexFeatures, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
 import { parseToml } from '../src/shared/toml.ts';
 import { landBranchDelete, validateBranchDelete } from '../src/daemon/landing.ts';
 import { applyReactions } from '../src/daemon/reactions.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 
@@ -175,4 +175,20 @@ test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支�
   assert.equal(out[0]?.ok, true, out[0]?.detail ?? '');
   assert.equal(g(repo, 'branch', '--list', 'feat/old'), '');
   assert.equal(JSON.parse(store.getItem(item.id)!.undo!).sha, sha);
+});
+
+test('codex 配置：goals 与 memories 功能必须关掉，缺了补、开着的改掉、已关的不动', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'antevoro-codexcfg-'));
+  const p = join(dir, 'config.toml');
+  writeFileSync(p, 'model = "x"\n\n[features]\nhooks = false\n\n[model_providers.m]\nname = "m"\n');
+  assert.deepEqual(ensureCodexFeatures(p), ['goals', 'memories']);
+  const t1 = readFileSync(p, 'utf8');
+  assert.match(t1, /\[features\]\ngoals = false\nmemories = false\nhooks = false\n/);
+  assert.deepEqual(ensureCodexFeatures(p), [], '已关的不动');
+  writeFileSync(p, 'model = "x"\n[features]\ngoals = true\n');
+  assert.deepEqual(ensureCodexFeatures(p), ['goals', 'memories']);
+  assert.match(readFileSync(p, 'utf8'), /goals = false/);
+  writeFileSync(p, 'model = "x"\n');
+  ensureCodexFeatures(p);
+  assert.match(readFileSync(p, 'utf8'), /\n\[features\]\ngoals = false\nmemories = false\n/);
 });

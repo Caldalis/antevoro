@@ -58,6 +58,24 @@ export const stopHand: ToolDef = {
   },
 };
 
+export const discardHand: ToolDef = {
+  spec: {
+    type: 'function', name: 'discard_hand',
+    description: '处置一只已经停了的手：删掉它的 worktree 和 work/ 分支，标为已处置。不想端给用户、或已经被别的手取代的改动用这个清掉；还有条目等用户决定的手不能清。',
+    inputSchema: obj({ hand_id: str(''), why: str('') }, ['hand_id', 'why']),
+  },
+  handle(a, ctx) {
+    if (!ctx.hands) return { ok: false, rejected: '手还没接上' };
+    const h = ctx.store.getHand(a.hand_id);
+    if (!h) return { ok: false, rejected: `手 ${a.hand_id} 不存在` };
+    if (h.state === 'working' || h.state === 'queued') return { ok: false, rejected: `手 ${a.hand_id} 还在跑，先 stop_hand` };
+    const open = ctx.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.handId === h.id);
+    if (open) return { ok: false, rejected: `手 ${a.hand_id} 还有条目 ${open.id} 等用户决定；要撤就 drop_item` };
+    ctx.hands.discard(h.id, String(a.why));
+    return { ok: true, hand_id: h.id, discarded_worktree: !!h.worktree };
+  },
+};
+
 export const handStatus: ToolDef = {
   spec: {
     type: 'function', name: 'hand_status',

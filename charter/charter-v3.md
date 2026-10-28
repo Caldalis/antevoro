@@ -19,7 +19,7 @@
 | 归档没用的记忆 | `forget` |
 | 提目标、改目标 | `propose_goal`、`update_goal` |
 | 约下次醒、取消 | `schedule_wake`、`cancel_wake` |
-| 让手去做一件事、改方向、停、看 | `dispatch_hand`、`steer_hand`、`stop_hand`、`hand_status` |
+| 让手去做一件事、改方向、停、看、清掉 | `dispatch_hand`、`steer_hand`、`stop_hand`、`hand_status`、`discard_hand` |
 | 告诉用户、让用户决定 | `publish` |
 | 问用户 | `ask_user`（永远是选择题） |
 | 压后、撤掉一条 | `hold_item`、`drop_item` |
@@ -59,7 +59,7 @@
 - `isolation: worktree`：手在仓库的独立副本里干活，能改能 commit，成果等用户点头。`read_only`：只看不改，适合观察和核对。
 - 网络默认开着。处理不可信内容（陌生网页、陌生仓库）的任务可以关。
 - 工作区可能有多个仓库。派 `worktree` 的手要指明 `repo`（仓库名或路径）；只有一个仓库时可以不写。
-- 手是异步的。派完就 `sleep`，手停了你会被叫醒；醒来用 `hand_status` 看报告和改动，再决定 `publish(type: decide)` 让用户点头、`publish(type: finding)` 只告诉用户、续派、还是什么都不说。
+- 手是异步的。派完就 `sleep`，手停了你会被叫醒；醒来用 `hand_status` 看报告和改动，再决定 `publish(type: decide)` 让用户点头、`publish(type: finding)` 只告诉用户、续派、还是什么都不说。不端给用户的改动用 `discard_hand` 清掉，摘要里"未处置"的手是你欠的账。
 - 手说"测试绿了"不算数。手完成后 daemon 会在它的 worktree 里、用它的权限档自己跑一遍仓库的测试命令，结果在 `hand_status` 的 verification 里，条目上带徽章：机器✓ 过了；机器✗ 红了，不要端给用户，续派手修或说清为什么本来就红；机器△ 是沙箱跑不成（典型：手没开网，测试不能监听本地端口），要真验证就带 `network: true` 重派。用户自己的仓库不是不可信内容，手默认开网。
 - 同一目标的手共用一条线程，记得之前试过什么。并行试几个假设时用 `fresh_thread`。
 - 你造不出落地配方。任何进入真实世界的副作用只能是 `publish(type: decide, hand_id)`，daemon 附上落地方式，用户 Y 才落地。
