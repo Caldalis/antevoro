@@ -86,10 +86,10 @@ export class Daemon {
     this.chief.on('finished', (e: { flags: { consolidation?: boolean }; endedWith: string }) => {
       if (!e.flags.consolidation) return;
       if (e.endedWith === 'error') {
-        // 整理没做成（多半是模型没响应）：过一会儿重来，不等明天
-        this.pushDeferred({ deliver: 'chief', triggers: [CONSOLIDATION_TRIGGER_ID], reasons: ['每日整理上次没做成（模型没响应或被打断），重试'], urgent: false, alreadyFired: true });
-        this.deferredUntil = Date.now() + CONSOLIDATION_RETRY_MS;
-        this.log('[daemon] consolidation failed; retry queued');
+        // 整理没做成（多半是模型没响应）：把触发器的上次触发时间往前拨，冷却一过就自然再到期。写在库里，重启也不丢
+        const t = this.store.listTriggers().find((x) => x.id === CONSOLIDATION_TRIGGER_ID);
+        if (t) this.store.updateTrigger(t.id, { lastFiredAt: new Date(Date.now() - t.cooldownMs + CONSOLIDATION_RETRY_MS).toISOString() });
+        this.log(`[daemon] consolidation failed; will retry in ${CONSOLIDATION_RETRY_MS / 60_000} min`);
         return;
       }
       this.backup();
