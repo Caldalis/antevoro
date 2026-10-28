@@ -170,7 +170,7 @@ test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支�
   assert.match((landBranchDelete(JSON.parse(item.landing!)) as { why: string }).why, /动过/);
   g(repo, 'branch', '-f', 'feat/old', sha);
   const out = applyReactions({ store, bus: new SignalBus(), guard: new Guard(store), workspaceRoot: repo }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
-  assert.equal(out[0]?.ok, true, out[0]?.detail);
+  assert.equal(out[0]?.ok, true, out[0]?.detail ?? '');
   assert.equal(g(repo, 'branch', '--list', 'feat/old'), '');
   assert.equal(JSON.parse(store.getItem(item.id)!.undo!).sha, sha);
 });
