@@ -37,18 +37,25 @@ export ANTEVORO_MODELBEST_API_KEY=...
 
 - 心智是 codex app-server 上一条持久线程，daemon 以 dynamicTools 给它十七个工具并亲自执行：recall、remember、forget、propose_goal、update_goal、schedule_wake、cancel_wake、sleep、dispatch_hand、steer_hand、stop_hand、hand_status、publish、ask_user、hold_item、drop_item、request_guard_change
 - 记忆四层：经历只追加；事实与经验带来源类型和可信度，取代不覆盖、归档不删；目标带变更史。`world.md`、`known.md` 是渲染视图，用户改它是一条信号
+- 工作区是 `config.toml` 里 `[workspaces] roots` 下的全部 git 仓库（自动发现，深两层）：每个仓库一个信号源，手的 worktree 按仓库建，落地配方带仓库，心智派手要指明 `repo`
 - 手每只一条线程，异步，完成即信号；网络默认开；凭据禁读、敏感环境变量剔除、只能 commit 到 `work/` 分支；报告过滤密钥
+- 机器验证：手完成后 daemon 在它的 worktree 和沙箱里自己跑一遍仓库的测试命令（按出发分支的 package.json、Cargo.toml、pytest、Makefile 探测），条目带"机器✓ / 机器✗ / 未机器验证"徽章；手改不了测试命令
 - 内建唤醒六种：用户说话、用户反应、手停了、daemon 启动、心智自己约的时间、超过 6 小时没醒的兜底心跳。两条系统触发器：冷启动（一次）、每日整理（之后换新线程）。其余闹钟由心智写
 - 守卫用真实计数：每小时唤醒、每日与每月 token、候选目标与高档投递的每日上限、一次唤醒的工具调用上限；被推迟的唤醒排队重试
 - 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"
+- 战绩与权威：字母记到条目所在的目标并沿 serves 传到总目标；E、撤销、后置条件失败自动把相关能力降一级并写进目标变更史；连续 5 次 Y 心智才能用 `update_goal(authority)` 提议升一级，升 L4 要给范围，用户 Y 才生效；发出一天没人理的条目被撤时记"被无视"
+- 目标的账：每次唤醒 daemon 算出哪个小目标试用到期、哪个像做完了、哪个总目标两周没有被接受的产出、哪个可以提议升级，写进摘要让心智处理
+- 梯子四档都有投递器：1 环境（`state/badge.txt`）、2 空档一行（`antevoro hook zsh` 的 precmd 钩子，只读文件，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
 - 默认总目标"帮助我"安装即有；用户立的目标并列
 - 工作区信号源：用户工作树里的文件改动、新提交；外部看护进程可往 `spool/` 投任意信号（如 CI 失败），下次唤醒的摘要里有"其他信号"一节
-- 落地配方两种：`git.merge`（手的工作分支快进到出发分支）、`git.branch.delete`（心智核对过的旧分支，记撤销点）；都要用户一个字母
+- 落地配方两种：`git.merge`（手的工作分支快进到出发分支）、`git.branch.delete`（心智核对过的旧分支）；都要用户一个字母；落地后跑后置条件（分支与工作树确实到位），不过就当场撤销并降权威
+- 撤销是真的：`antevoro undo [n]` 把分支拨回落地前，手的提交留在 `work/` 分支上不丢；分支被用户 checkout 时只在已跟踪文件干净时动；之后又前进过就拒绝自动拨回；撤销进经历、叫醒心智、战绩 +undo
+- `antevoro status`（手、预算、守卫、注意状态、下次会醒）、`antevoro metrics [today|7d]`（每个有用决定背后的唤醒数、点头/完成、发现已知率、候选确认率、小目标支持率、每档投递的反应率与中位延迟、心智与手的 token）
 - 身体的刹车：唤醒 8 分钟没有任何进展即打断；整理失败 10 分钟后重试；落不了地的 Y 也进经历、也叫醒心智；撤掉的决定条目顺手清 worktree
 
 **端到端已验证：** 本地克隆上的完整链路；模拟仓库（`experiments/sim-shortlink/`）上跑了三个压缩的"天"：29 次唤醒、9 只手、6 次落地全部正确、1 道选择题、3 条心智自己约的醒、2 次整理与轮换。记录在 `experiments/sim-shortlink/log.md`。
 
-**下一步：** 在真仓库上连续跑一周；梯子第 2 档的 shell 钩子；unix socket 接口；对手验证；手的"先复现再说修好"要有测试盯着。
+**下一步：** 第二轮模拟（两个仓库、不配合的用户：N、E、undo、长时间不看、往 main 乱提交、手改 world.md）；对手验证与 R3 confirm；replay；unix socket 接口。
 
 ## 开发
 
