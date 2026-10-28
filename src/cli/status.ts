@@ -23,7 +23,8 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   L.push(`收件箱：${open.filter((i) => i.status === 'published').length} 条未反应，${open.filter((i) => i.status === 'held').length} 条压后`);
   L.push(`预算：今日 token ${fmt(ctx.dayTokensUsed)} / ${fmt(v.dailyTokens)}，本月 ${fmt(ctx.monthTokensUsed)} / ${fmt(v.monthlyTokens)}；本小时唤醒 ${ctx.wakesThisHour} / ${v.maxChiefWakesPerHour}；今日候选 ${ctx.candidatesToday} / ${v.maxCandidatesPerDay}，第 3 档 ${ctx.nudgesToday[3]} / ${v.maxNudgesPerDay[3]}，第 4 档 ${ctx.nudgesToday[4]} / ${v.maxNudgesPerDay[4]}`);
   L.push(`守卫：安静时段 ${v.quietHours.length ? v.quietHours.map((q) => `${q.from}-${q.to}`).join(',') : '无'}；心跳 ${v.maxChiefSilenceHours}h；每次唤醒最多 ${v.maxToolCallsPerWake} 次工具；试用期 ${v.minTrialDays} 天；整理 ${v.consolidationAt}`);
-  const triggers = store.listTriggers({ state: 'active' });
+  // 还会响的触发器：没用完次数、at 的还没触发过
+  const triggers = store.listTriggers({ state: 'active' }).filter((t) => (t.maxFires === null || t.fires < t.maxFires) && !('at' in t.when && t.lastFiredAt && t.lastFiredAt >= t.when.at));
   const next = triggers.map((t) => ({ t, at: 'at' in t.when ? new Date(t.when.at).getTime() : 'every' in t.when && t.when.anchor ? nextEvery(t.when.every, t.when.anchor, t.lastFiredAt) : null })).filter((x) => x.at !== null).sort((a, b) => a.at! - b.at!);
   L.push(`触发器：${triggers.length} 条活跃${next.length ? `，最近的 ${new Date(next[0]!.at!).toISOString().slice(0, 16)} ${next[0]!.t.id}「${next[0]!.t.why.slice(0, 40)}」` : ''}；订阅信号 ${triggers.filter((t) => 'signal' in t.when).map((t) => ('signal' in t.when ? t.when.signal.type : '')).join('、') || '无'}`);
   const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');

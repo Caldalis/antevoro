@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { AppServer } from '../codex/appserver.ts';
 import type { ToolRequestUserInputParams, ToolRequestUserInputResponse } from '../codex/types.ts';
 import { permissionConfig } from '../codex/permissions.ts';
@@ -58,11 +59,13 @@ export class HandManager implements HandsPort {
       const used = this.d.store.listHands({ goalId: goal.id }).reduce((s, h) => s + h.tokensUsed, 0);
       if (used >= goal.budgetTokens) return bad(`目标 ${goal.id} 的 token 预算已用完（${used} / ${goal.budgetTokens}）`);
     }
-    // 仓库：心智指明的，否则目标 roots 里的，否则工作区唯一的那个。只读的手可以不在任何仓库里，以整个工作区为工作目录
+    // 仓库：心智指明的，否则目标 roots 里的，否则工作区唯一的那个。只读的手可以不在任何仓库里：给工作区内的目录或什么都不给，以它为工作目录
     let repo: string | null = null;
+    let cwd: string | null = null;
     const fallback = goal?.roots.find((r) => this.d.workspace.repoFor(r)) ?? null;
     const r = this.d.workspace.resolveRepo(intent.repo, fallback);
     if (r.ok) repo = r.repo.path;
+    else if (intent.isolation === 'read_only' && intent.repo && this.d.workspace.contains(intent.repo) && existsSync(intent.repo)) cwd = resolve(intent.repo);
     else if (intent.isolation === 'worktree' || intent.repo) return bad(r.why);
     const now = new Date();
     const id = `hand-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
@@ -73,16 +76,16 @@ export class HandManager implements HandsPort {
       repo, verification: null,
     };
     this.d.store.insertHand(hand);
-    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智派手 ${id}${goal ? `（${goal.id}）` : ''}${repo ? `，仓库 ${repo}` : ''}：${intent.what}。为什么：${intent.why}`, meta: { isolation: intent.isolation, network: intent.network, repo } });
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智派手 ${id}${goal ? `（${goal.id}）` : ''}${repo ? `，仓库 ${repo}` : cwd ? `，目录 ${cwd}` : ''}：${intent.what}。为什么：${intent.why}`, meta: { isolation: intent.isolation, network: intent.network, repo } });
     // 起线程和装依赖可能要几十秒，不让心智的工具调用等
-    void this.launch(hand).catch((e) => {
+    void this.launch(hand, cwd).catch((e) => {
       this.d.log(`[hand] ${id} launch failed: ${e instanceof Error ? e.message : e}`);
       this.fail(id, `启动失败：${e instanceof Error ? e.message : String(e)}`);
     });
     return { ok: true as const, handId: id, repo, note: '手已派出，异步运行；它停了你会被叫醒' };
   }
 
-  private async launch(hand: Hand): Promise<void> {
+  private async launch(hand: Hand, readOnlyCwd: string | null = null): Promise<void> {
     let wt: WorktreeContext | null = null;
     let depsNote = '';
     if (hand.isolation === 'worktree') {
@@ -92,7 +95,7 @@ export class HandManager implements HandsPort {
       depsNote = await this.d.worktrees.prepareDeps(wt, this.d.codexHome);
     }
     const perms = this.d.worktrees.handPermissions(wt, hand.network);
-    const cwd = wt?.path ?? hand.repo ?? this.d.workspace.roots[0]!;
+    const cwd = wt?.path ?? hand.repo ?? readOnlyCwd ?? this.d.workspace.roots[0]!;
     const t = await this.d.appServer.threadStart({
       model: this.d.config.models.hand.model, modelProvider: this.d.config.models.hand.provider,
       cwd, approvalPolicy: 'never', ephemeral: false,
