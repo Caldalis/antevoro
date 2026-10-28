@@ -12,7 +12,7 @@ import { WorktreeManager } from './worktree.ts';
 import { matchTriggers, coalesce, TriggerPort, type TriggerMatch } from './triggers.ts';
 import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention } from './attention.ts';
-import { applyReactions, applyUndo, addUserGoal } from './reactions.ts';
+import { applyReactions, applyUndo, applyGoalPatch, landItem, addUserGoal } from './reactions.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { Workspace } from './workspace.ts';
@@ -71,7 +71,11 @@ export class Daemon {
     this.memory = new Memory(this.store, join(this.home, 'memory'));
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
-    this.inbox = new Inbox({ store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), log: this.log, discardHand: (id, why) => this.hands?.discard(id, why), nudger });
+    const reactionDeps = () => ({ store: this.store, bus: this.bus, guard: this.guard, onLanded: (repo: string) => this.sources.noteLanded(repo) });
+    this.inbox = new Inbox({
+      store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), log: this.log,
+      discardHand: (id, why) => this.hands?.discard(id, why), nudger, autoLand: (item, now) => landItem(reactionDeps(), item, now),
+    });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => this.handleRequest(r));
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
@@ -182,6 +186,10 @@ export class Daemon {
       } else if (req.kind === 'undo') {
         const o = applyUndo(deps, req);
         this.log(`[undo] ${o.itemId ?? '-'}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
+        reply = o;
+      } else if (req.kind === 'goal_patch') {
+        const o = applyGoalPatch(deps, req);
+        this.log(`[goal] ${req.goalId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
         reply = o;
       } else {
         const g = addUserGoal(this.store, req.statement, new Date().toISOString());

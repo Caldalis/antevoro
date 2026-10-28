@@ -1,0 +1,86 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store/repo.ts';
+import { Guard } from '../src/daemon/guard.ts';
+import { Inbox } from '../src/daemon/inbox.ts';
+import { Workspace } from '../src/daemon/workspace.ts';
+import { SignalBus } from '../src/daemon/bus.ts';
+import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
+import { requireLevel, observeOnly, downgrade, levelFor } from '../src/daemon/record.ts';
+import { applyGoalPatch } from '../src/daemon/reactions.ts';
+import { dispatchToolCall } from '../src/daemon/tools/index.ts';
+import { Memory } from '../src/daemon/memory.ts';
+import { DEFAULT_GUARD, type InboxItem } from '../src/shared/types.ts';
+import type { ToolContext } from '../src/daemon/tools/types.ts';
+
+function fresh() {
+  const dir = mkdtempSync(join(tmpdir(), 'antevoro-auth-'));
+  const store = new Store(join(dir, 's.sqlite'));
+  const guard = new Guard(store);
+  ensureStoreDefaults(store, guard, new Date());
+  return { dir, store, guard };
+}
+
+const hand = (id: string, extra: object = {}) => ({ id, goalId: DEFAULT_GOAL_ID, threadId: 't', state: 'finished' as const, what: 'w', why: 'y', isolation: 'worktree' as const, network: true, worktree: '/tmp/wt-x', branch: 'work/x', baseBranch: 'main', budgetTokens: null, tokensUsed: 0, startedAt: null, finishedAt: null, report: 'r', risk: null, changes: { modified: ['a.ts'], created: [], deleted: [], commits: [{ hash: 'abc', message: 'm' }] }, turnId: null, wakeId: null, disposed: false, repo: '/tmp/repo', verification: null, ...extra });
+
+test('权威：L1 不能端 decide、不能派 worktree 手；全 L0 连 finding 都不发；降级在收件箱留说明', async () => {
+  const { dir, store, guard } = fresh();
+  const now = new Date().toISOString();
+  assert.equal(requireLevel(store, null, 'files_code', 'L2', 'x'), null, '默认 L2 够');
+  const notes = downgrade(store, DEFAULT_GOAL_ID, 'files_code', '测试', now);
+  assert.deepEqual(notes, [`${DEFAULT_GOAL_ID} 的 files_code：L2 → L1`]);
+  const note = store.listItems().find((i) => i.type === 'status' && /权威降级/.test(i.title));
+  assert.ok(note && /goal authority goal-help files_code L2/.test(note.detail ?? ''), '留了恢复命令');
+  assert.match(requireLevel(store, null, 'files_code', 'L2', '派手') ?? '', /至少 L2/);
+  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), log: () => {} });
+  store.insertHand(hand('h1'));
+  const r = inbox.publish({ type: 'decide', title: 'x', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: 'h1', source: null, memoryIds: [] });
+  assert.ok(!r.ok && /至少 L2/.test(r.rejected));
+  // 工具层：worktree 手被拒，read_only 可以
+  const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, hands: { dispatch: async () => ({ ok: true, handId: 'h' }), steer: async () => ({ ok: true }), stop: async () => ({ ok: true }), status: () => ({}), workingCount: () => 0, discard: () => {} } };
+  const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
+  const d1 = JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' })).contentItems[0]!.text);
+  assert.equal(d1.ok, false); assert.match(d1.rejected, /read_only/);
+  const d2 = JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'read_only' })).contentItems[0]!.text);
+  assert.equal(d2.ok, true);
+  // 全 L0
+  const g = store.getGoal(DEFAULT_GOAL_ID)!;
+  store.updateGoal(g.id, { authority: Object.fromEntries(Object.keys(g.authority).map((k) => [k, 'L0'])) as typeof g.authority });
+  assert.equal(observeOnly(store, null), true);
+  const f = inbox.publish({ type: 'finding', title: 'f', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: 'chief', memoryIds: [] });
+  assert.ok(!f.ok && /只能观察/.test(f.rejected));
+  store.close();
+});
+
+test('用户手动调权威与归档：goal_patch 请求改账本、写 history、发 user.reacted；支付发布拒 L4', () => {
+  const { store } = fresh();
+  const bus = new SignalBus();
+  const deps = { store, bus, guard: new Guard(store) };
+  const r = applyGoalPatch(deps, { kind: 'goal_patch', id: 'p1', goalId: DEFAULT_GOAL_ID, authority: { files_code: 'L4' }, state: null, note: '我信它' });
+  assert.ok(r.ok, r.detail);
+  assert.equal(levelFor(store, null, 'files_code').level, 'L4');
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.history.at(-1)!.by, 'user');
+  assert.equal(bus.drain()[0]?.type, 'user.reacted');
+  assert.equal(applyGoalPatch(deps, { kind: 'goal_patch', id: 'p2', goalId: DEFAULT_GOAL_ID, authority: { payments_publishing: 'L4' }, state: null, note: '' }).ok, false);
+  assert.equal(applyGoalPatch(deps, { kind: 'goal_patch', id: 'p3', goalId: DEFAULT_GOAL_ID, authority: { nope: 'L1' }, state: null, note: '' }).ok, false);
+  assert.ok(applyGoalPatch(deps, { kind: 'goal_patch', id: 'p4', goalId: DEFAULT_GOAL_ID, authority: null, state: 'paused', note: '' }).ok);
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.state, 'paused');
+  store.close();
+});
+
+test('L4 自治：R1 的 decide 不问就落地，留一条带 undo 提示的 status；落地失败也留', () => {
+  const { dir, store, guard } = fresh();
+  applyGoalPatch({ store, bus: new SignalBus(), guard }, { kind: 'goal_patch', id: 'p', goalId: DEFAULT_GOAL_ID, authority: { files_code: 'L4' }, state: null, note: '' });
+  const landed: string[] = [];
+  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), log: () => {}, autoLand: (item: InboxItem) => { landed.push(item.id); return { ok: true, detail: '已落地（测试）' }; } });
+  store.insertHand(hand('h2'));
+  const r = inbox.publish({ type: 'decide', title: '自动的', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: 'h2', source: null, memoryIds: [] });
+  assert.ok(r.ok && (r as { auto_landed?: boolean }).auto_landed === true);
+  assert.deepEqual(landed, [r.ok ? r.itemId : '']);
+  const status = store.listItems().find((i) => i.type === 'status' && /L4 已自动落地/.test(i.title));
+  assert.ok(status && /antevoro undo/.test(status.detail ?? '') && status.badges.includes('L4'));
+  store.close();
+});

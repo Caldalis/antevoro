@@ -7,7 +7,7 @@ import type { InboxItem, Attention, Nudge, Capability } from '../shared/types.ts
 import { assessRisk } from './risk.ts';
 import { validateBranchDelete } from './landing.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
-import { bumpRecord } from './record.ts';
+import { bumpRecord, requireLevel, observeOnly, levelFor } from './record.ts';
 import type { Workspace } from './workspace.ts';
 import type { NudgeDeliverer } from './nudge.ts';
 import { repoOfWorktree } from './worktree.ts';
@@ -24,6 +24,7 @@ export interface InboxDeps {
   log: (line: string) => void;
   discardHand?: (handId: string, why: string) => void;   // 撤掉 decide 条目时顺手清它的 worktree
   nudger?: NudgeDeliverer | null;                        // 梯子第 3、4 档的投递
+  autoLand?: (item: InboxItem, now: string) => { ok: boolean; detail: string };   // L4：R1 动作不问就落地
 }
 
 const FIXED_OPTIONS = ['都不对', '我自己说'];
@@ -100,6 +101,12 @@ export class Inbox implements InboxPort {
       const ctx = this.d.guard.context(now, this.d.attention());
       if (ctx.candidatesToday >= g.maxCandidatesPerDay) return bad(`今天的候选目标已达上限 ${g.maxCandidatesPerDay}`);
     }
+    // 权威（product-design §5.2）：decide 要 L2 以上；全 L0 的目标连建议都不发
+    if (input.type === 'decide' && capability) {
+      const denied = requireLevel(this.d.store, goalId, capability, 'L2', '端出要你决定的动作');
+      if (denied) return bad(denied);
+    }
+    if ((input.type === 'finding' || input.type === 'candidate') && observeOnly(this.d.store, goalId)) return bad(`目标 ${goalId ?? 'goal-help'} 的权威全是 L0：只能观察，不能建议。用户可以手动调回（antevoro goal authority ${goalId ?? 'goal-help'} files_code L1）`);
     const nudge = this.clampNudge(input.nudge, now);
     const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const item: InboxItem = {
@@ -110,9 +117,22 @@ export class Inbox implements InboxPort {
     };
     this.d.store.insertItem(item);
     if (handId) this.d.store.updateHand(handId, { disposed: true });
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」，第 ${nudge} 档。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge } });
+    // L4 自治：这类能力在这个目标上已被用户升到 L4，R1 动作不问就做，做完报告（§5.2）
+    if (input.type === 'decide' && capability && rLevel === 'R1' && levelFor(this.d.store, goalId, capability).level === 'L4' && this.d.autoLand) {
+      const r = this.d.autoLand(this.d.store.getItem(id)!, now.toISOString());
+      const g = this.d.store.getGoal(goalId ?? 'goal-help');
+      this.d.store.insertItem({
+        id: `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId, reportId: null, handId: null, status: 'published',
+        title: `${r.ok ? 'L4 已自动落地' : 'L4 自动落地失败'}：${input.title.trim().slice(0, 60)}`, detail: `${r.detail}\n\n${g?.note ?? ''}\n不想要就 antevoro undo；觉得范围不对就 antevoro goal authority ${goalId ?? 'goal-help'} ${capability} L3`.trim(),
+        source: 'daemon', badges: ['L4'], rLevel: null, capability, options: null, whyNow: '这类动作你已授权不问就做', nudge: nudge as Nudge, landing: null, undo: null,
+        createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null,
+      });
+      this.renderBadge();
+      return { ok: true as const, itemId: id, nudge, badges, auto_landed: r.ok, detail: r.detail };
+    }
     this.recordNudge(item, nudge, now);
     this.renderBadge();
-    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」，第 ${nudge} 档。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge } });
     return { ok: true as const, itemId: id, nudge, badges };
   }
 

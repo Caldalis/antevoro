@@ -6,7 +6,8 @@ import { allowedReaction } from '../shared/react-syntax.ts';
 import { land, discard, parseLanding, parseBranchDelete, parseUndo, landBranchDelete, undoLanding } from './landing.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { bumpRecord, downgrade } from './record.ts';
-import type { ReactRequest, UndoRequest } from './sources/spool.ts';
+import type { ReactRequest, UndoRequest, GoalPatchRequest } from './sources/spool.ts';
+import { CAPABILITIES, type Capability, type Level } from '../shared/types.ts';
 
 // 反应的执行（architecture-v3 §8.3）。确定性，不调模型；daemon 是唯一调用者。
 // 每个字母都变成经历；心智在整理时把它们提炼成经验（§3.1）。字母也改战绩与权威（product-design §5.3、§6.3）。
@@ -135,6 +136,45 @@ function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][
   if (!answer) return { ok: false, detail: '=0 后面要跟你的答案' };
   close(k === 0 ? `=0:${answer.slice(0, 200)}` : p.reaction, { detail: `${item.detail ?? ''}\n\n答：${answer}`.trim() });
   return { ok: true, detail: `答：${answer}` };
+}
+
+// L4 自治：daemon 替用户 Y。走和 Y 一样的路，反应记 'auto'
+export function landItem(deps: ReactionDeps, item: InboxItem, now: string): { ok: boolean; detail: string } {
+  const r = applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
+  if (r.ok) deps.store.updateItem(item.id, { reaction: 'auto' });
+  deps.store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `L4 自动落地「${item.title.slice(0, 80)}」：${r.ok ? r.detail : `没有成功：${r.detail}`}`, meta: { reaction: 'auto', itemId: item.id, goalId: item.goalId, ok: r.ok } });
+  return r;
+}
+
+// 用户直接改目标账本（product-design §5.3 "你随时可以手动调"）：权威、归档、改状态
+export function applyGoalPatch(deps: ReactionDeps, req: GoalPatchRequest): { ok: boolean; detail: string } {
+  const { store, bus } = deps;
+  const now = new Date().toISOString();
+  const g = store.getGoal(req.goalId);
+  if (!g) return { ok: false, detail: `目标 ${req.goalId} 不存在` };
+  const patch: Partial<Goal> = {};
+  const words: string[] = [];
+  if (req.authority) {
+    const next = { ...g.authority };
+    for (const [cap, lvl] of Object.entries(req.authority)) {
+      if (!CAPABILITIES.includes(cap as Capability)) return { ok: false, detail: `没有叫 ${cap} 的能力类别；有：${CAPABILITIES.join('、')}` };
+      if (!/^L[0-4]$/.test(lvl)) return { ok: false, detail: `${lvl} 不是等级；L0 到 L4` };
+      if (cap === 'payments_publishing' && lvl === 'L4') return { ok: false, detail: '支付与发布永远不能到 L4' };
+      next[cap as Capability] = lvl as Level;
+      words.push(`${cap} ${g.authority[cap as Capability] ?? 'L0'} → ${lvl}`);
+    }
+    patch.authority = next;
+  }
+  if (req.state) {
+    if (!['active', 'paused', 'archived', 'done'].includes(req.state)) return { ok: false, detail: `状态只能是 active、paused、archived、done` };
+    patch.state = req.state as Goal['state'];
+    words.push(`state ${g.state} → ${req.state}`);
+  }
+  if (!words.length) return { ok: false, detail: '没有要改的' };
+  store.updateGoal(g.id, { ...patch, history: [...g.history, { ts: now, by: 'user', patch: { ...(patch.authority ? { authority: req.authority } : {}), ...(patch.state ? { state: patch.state } : {}) }, why: req.note || '用户直接改账本' }] });
+  store.appendEpisode({ ts: now, kind: 'reaction', refId: g.id, text: `用户改了目标 ${g.id}：${words.join('，')}${req.note ? `。说：${req.note}` : ''}`, meta: { goalId: g.id } });
+  bus.emit({ id: `goalpatch-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `用户改了目标「${g.statement.slice(0, 30)}」：${words.join('，')}${req.note ? `；说：${req.note}` : ''}`, salience: 2 });
+  return { ok: true, detail: words.join('，') };
 }
 
 // 用户撤销一次已落地的决定（§7.3 撤销表）：拨回、战绩 +undo、权威降一级、进经历、叫醒心智

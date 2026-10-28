@@ -1,5 +1,6 @@
 import type { ToolDef } from './types.ts';
 import { obj, str, num, bool, enumOf } from './types.ts';
+import { requireLevel } from '../record.ts';
 
 // 手四件：派、改方向、停、看（architecture-v3 §5.3、§6）。
 
@@ -26,6 +27,10 @@ export const dispatchHand: ToolDef = {
       const g = ctx.store.getGoal(a.goal_id);
       if (!g) return { ok: false, rejected: `目标 ${a.goal_id} 不存在` };
       if (g.state === 'archived' || g.state === 'done') return { ok: false, rejected: `目标 ${a.goal_id} 已是 ${g.state}` };
+    }
+    if (a.isolation === 'worktree') {
+      const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L2', '派 worktree 的手去准备改动');
+      if (denied) return { ok: false, rejected: `${denied}。现在只能派 read_only 的手观察，或发 finding 建议` };
     }
     return ctx.hands.dispatch({
       goalId: a.goal_id ?? null, repo: a.repo ?? null, what: String(a.what).trim(), why: String(a.why).trim(), isolation: a.isolation,

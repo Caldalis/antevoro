@@ -152,6 +152,7 @@ test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支�
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
   const g = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
   const { dir, store } = fresh();
+  ensureStoreDefaults(store, new Guard(store), new Date());   // 权威校验要有默认总目标
   const repo = join(dir, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', repo], { env });
   writeFileSync(join(repo, 'f'), 'a'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'init');

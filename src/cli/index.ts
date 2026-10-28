@@ -188,8 +188,28 @@ function triggers(): void {
 
 function goals(): void {
   const store = openStore();
-  for (const g of store.listGoals()) console.log(`${g.id} [${g.kind}, ${g.state}, by ${g.by}] ${g.statement}${g.hypothesis ? ` —— ${g.hypothesis.slice(0, 60)}` : ''} Y${g.record.Y} N${g.record.N} E${g.record.E}`);
+  for (const g of store.listGoals()) {
+    const auth = Object.entries(g.authority).filter(([, l]) => l !== 'L2').map(([c, l]) => `${c}=${l}`).join(' ');
+    console.log(`${g.id} [${g.kind}, ${g.state}, by ${g.by}] ${g.statement}${g.hypothesis ? ` —— ${g.hypothesis.slice(0, 60)}` : ''} Y${g.record.Y} N${g.record.N} E${g.record.E}${g.record.undo ? ` undo${g.record.undo}` : ''}${auth ? ` [${auth}]` : ''}`);
+  }
   store.close();
+}
+
+// 用户直接改目标账本：antevoro goal authority <id> <capability> <L0..L4> [为什么]；antevoro goal drop <id> [为什么]
+async function goalPatch(sub: string, args: string[]): Promise<void> {
+  const [goalId, ...rest] = args;
+  if (!goalId) { console.log('用法：antevoro goal authority <id> <capability> <L0-L4> [为什么] | antevoro goal drop <id> [为什么]'); process.exit(1); }
+  let req: { goalId: string; authority: Record<string, string> | null; state: string | null; note: string };
+  if (sub === 'authority') {
+    const [cap, level, ...why] = rest;
+    if (!cap || !level) { console.log('用法：antevoro goal authority <id> <capability> <L0-L4> [为什么]'); process.exit(1); }
+    req = { goalId, authority: { [cap]: level.toUpperCase() }, state: null, note: why.join(' ') };
+  } else {
+    req = { goalId, authority: null, state: 'archived', note: rest.join(' ') };
+  }
+  const id = writeSpoolRequest(SPOOL, { kind: 'goal_patch', ...req });
+  const r = await waitReply<{ ok: boolean; detail: string }>(id, 15_000);
+  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？');
 }
 
 const [command, sub, ...rest] = process.argv.slice(2);
@@ -212,6 +232,7 @@ switch (command) {
   }
   case 'goal':
     if (sub === 'add') await goalAdd(rest.join(' ').trim());
+    else if (sub === 'authority' || sub === 'drop') await goalPatch(sub, rest);
     else goals();
     break;
   case 'inbox':
@@ -244,7 +265,8 @@ switch (command) {
 
   daemon start            启动 daemon（在仓库根目录）
   tell <一句话>            对心智说一句（显著度 3，立刻叫醒）
-  goal add <一句话>        立一个总目标；goal 列出目标
+  goal add <一句话>        立一个总目标；goal 列出目标（含战绩与非默认权威）
+  goal authority <id> <能力> <L0-L4>   手动调权威；goal drop <id> 归档
   inbox / inbox show <n>  看收件箱 / 看一条的细节
   react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
