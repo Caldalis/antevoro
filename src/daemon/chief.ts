@@ -12,6 +12,7 @@ import type { Attention } from '../shared/types.ts';
 import { CHIEF_TOOL_SPECS, dispatchToolCall } from './tools/index.ts';
 import type { ToolContext, HandsPort, InboxPort, WakesPort } from './tools/types.ts';
 import { renderDigest, type WakeFlags } from './digest.ts';
+import type { WorkspaceSnapshot } from './sources/workspace.ts';
 import { TokenMeter } from './tokens.ts';
 
 // 心智（architecture-v3 §5）：一条持久的 app-server 线程，带十七个工具。一次唤醒就是一个 turn。
@@ -102,7 +103,7 @@ export class Chief extends EventEmitter {
   }
 
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
-  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean }): Promise<string> {
+  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; workspace?: WorkspaceSnapshot }): Promise<string> {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
@@ -123,7 +124,7 @@ export class Chief extends EventEmitter {
       endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
       toolCallCount: 0, asleep: false,
     };
-    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspaceRoot: this.d.workspaceRoot });
+    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspaceRoot: this.d.workspaceRoot, workspace: input.workspace });
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);

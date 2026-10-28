@@ -3,6 +3,7 @@ import type { Attention, Goal, Hand, InboxItem } from '../shared/types.ts';
 import type { GuardContext } from './guard.ts';
 import type { GuardValues } from '../shared/types.ts';
 import { describeToolCalls } from './tools/index.ts';
+import type { WorkspaceSnapshot } from './sources/workspace.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
@@ -18,6 +19,7 @@ export interface DigestInput {
   guard: GuardValues;
   terminalAttached: boolean;
   workspaceRoot: string;
+  workspace?: WorkspaceSnapshot;
 }
 
 export function renderDigest(store: Store, d: DigestInput): string {
@@ -43,6 +45,17 @@ export function renderDigest(store: Store, d: DigestInput): string {
     if (last.selfNote) L.push(`你留给自己的话：${last.selfNote.slice(0, 600)}`);
   }
   L.push('');
+
+  if (d.workspace) {
+    const w = d.workspace;
+    L.push('## 工作区');
+    L.push(`${d.workspaceRoot}，分支 ${w.branch}，HEAD ${w.head} "${w.headSubject.slice(0, 60)}"，未提交的文件 ${w.dirtyFiles} 个。`);
+    if (w.commitsSince.length) {
+      L.push(`自上次唤醒以来的提交（含你落地的）：`);
+      for (const c of w.commitsSince) L.push(`- ${c.hash} ${c.subject.slice(0, 70)}（${c.when}）`);
+    } else L.push('自上次唤醒没有新提交。');
+    L.push('');
+  }
 
   const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');
   L.push(`## 目标（${goals.length}）`);

@@ -14,6 +14,7 @@ import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention } from './attention.ts';
 import { applyReactions, addUserGoal } from './reactions.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
+import { WorkspaceSource } from './sources/workspace.ts';
 import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE } from './init.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
@@ -47,6 +48,7 @@ export class Daemon {
   private hands!: HandManager;
   private triggers: TriggerPort;
   private spool: SpoolSource;
+  private workspace: WorkspaceSource;
   private tickTimer: NodeJS.Timeout | null = null;
   private spoolTimer: NodeJS.Timeout | null = null;
   private memWatcher: FSWatcher | null = null;
@@ -68,6 +70,7 @@ export class Daemon {
     this.inbox = new Inbox({ store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspaceRoot: this.workspaceRoot, stateDir: join(this.home, 'state'), log: this.log });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => this.handleRequest(r));
+    this.workspace = new WorkspaceSource(this.workspaceRoot, this.bus, this.log);
   }
 
   async start(): Promise<void> {
@@ -97,6 +100,7 @@ export class Daemon {
     this.memory.renderViews();
     this.inbox.renderBadge();
     this.watchMemory();
+    this.workspace.start();
     this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: firstRun ? 'antevoro 第一次启动' : 'daemon 重启了', salience: 2 });
     this.pollSpool();
     this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
@@ -153,6 +157,7 @@ export class Daemon {
     if (this.tickTimer) clearTimeout(this.tickTimer);
     if (this.spoolTimer) clearInterval(this.spoolTimer);
     this.memWatcher?.close();
+    this.workspace.stop();
     this.appServer?.stop();
     this.store.close();
     this.log('[daemon] stopped');
@@ -166,6 +171,7 @@ export class Daemon {
       if (req.kind === 'react') {
         const outcomes = applyReactions({ store: this.store, bus: this.bus, guard: this.guard, workspaceRoot: this.workspaceRoot }, req);
         for (const o of outcomes) this.log(`[react] ${o.reaction} ${o.itemId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
+        if (outcomes.some((o) => o.ok && o.reaction === 'Y' && /已落地/.test(o.detail))) this.workspace.noteLanded();
         this.inbox.renderBadge();
         syncConsolidationTrigger(this.store, this.guard, new Date());   // 用户可能 Y 了改 consolidationAt 的条目
         reply = outcomes;
@@ -212,6 +218,7 @@ export class Daemon {
   private async tick(): Promise<void> {
     const now = new Date();
     try {
+      this.workspace.poll();
       const signals = this.bus.drain();
       for (const s of signals) this.ingest(s);
       this.attentionCache = deriveAttention(this.store, now);
@@ -261,7 +268,7 @@ export class Daemon {
           continue;
         }
         try {
-          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false });
+          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, workspace: this.workspace.snapshot(this.store.lastWakeTs()) });
         } catch (e) {
           this.log(`[daemon] wake failed: ${e instanceof Error ? e.message : e}`);
         }
