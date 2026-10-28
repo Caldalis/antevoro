@@ -25,6 +25,8 @@ interface PendingBatch { deliver: string; triggers: string[]; reasons: string[];
 const SPOOL_POLL_MS = 2000;
 const TICK_MS = 30_000;
 const CHIEF_OVERRUN_MS = 30 * 60_000;
+const CHIEF_STALL_MS = 8 * 60_000;        // 这么久没有任何工具调用或 token 进账，当作模型没响应
+const CONSOLIDATION_RETRY_MS = 10 * 60_000;
 const BACKUP_KEEP = 14;
 
 export interface DaemonOptions { config: AntevoroConfig; workspaceRoot: string; log?: (line: string) => void }
@@ -78,7 +80,17 @@ export class Daemon {
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspaceRoot: this.workspaceRoot,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, log: this.log,
     });
-    this.chief.on('finished', (e: { flags: { consolidation?: boolean }; endedWith: string }) => { if (e.flags.consolidation) this.backup(); });
+    this.chief.on('finished', (e: { flags: { consolidation?: boolean }; endedWith: string }) => {
+      if (!e.flags.consolidation) return;
+      if (e.endedWith === 'error') {
+        // 整理没做成（多半是模型没响应）：过一会儿重来，不等明天
+        this.pushDeferred({ deliver: 'chief', triggers: [CONSOLIDATION_TRIGGER_ID], reasons: ['每日整理上次没做成（模型没响应或被打断），重试'], urgent: false, alreadyFired: true });
+        this.deferredUntil = Date.now() + CONSOLIDATION_RETRY_MS;
+        this.log('[daemon] consolidation failed; retry queued');
+        return;
+      }
+      this.backup();
+    });
     this.wireAppServer();
     await this.chief.ensureThread();
     await this.hands.reconcile();
@@ -203,6 +215,7 @@ export class Daemon {
       const signals = this.bus.drain();
       for (const s of signals) this.ingest(s);
       this.attentionCache = deriveAttention(this.store, now);
+      if (signals.some((s) => s.type === 'inbox.read')) this.closeSeenStatusItems(now);
       if (signals.some((s) => s.type === 'user.told' || s.type === 'user.reacted' || s.type === 'inbox.read')) {
         this.store.insertAttention({ ts: now.toISOString(), state: 'gap', source: signals.some((s) => s.type === 'inbox.read') ? 'inbox' : 'cli', inboxReadAt: signals.some((s) => s.type === 'inbox.read') ? now.toISOString() : null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
         this.attentionCache = { state: 'gap', idleMinutes: this.attentionCache.idleMinutes };
@@ -255,7 +268,9 @@ export class Daemon {
       }
 
       const overrun = this.chief.overrunMs();
+      const stalled = this.chief.stalledMs();
       if (overrun !== null && overrun > CHIEF_OVERRUN_MS) await this.chief.interrupt(`唤醒超过 ${CHIEF_OVERRUN_MS / 60_000} 分钟`);
+      else if (stalled !== null && stalled > CHIEF_STALL_MS) await this.chief.interrupt(`${CHIEF_STALL_MS / 60_000} 分钟没有任何进展，模型可能没响应`);
       await this.hands.reconcile();
       if (!this.chief.awake && this.memory.viewsDirty()) this.memory.renderViews(now);
       this.inbox.renderBadge();
@@ -263,6 +278,13 @@ export class Daemon {
       this.log(`[daemon] tick error: ${e instanceof Error ? e.stack ?? e.message : e}`);
     }
     this.scheduleTick(this.bus.size() > 0 ? 500 : TICK_MS);
+  }
+
+  // 状态类条目不用回应：用户看过一次收件箱就关掉，不然永远占着位置（product-design §6.2）
+  private closeSeenStatusItems(now: Date): void {
+    for (const i of this.store.listItems({ status: ['published'] })) {
+      if (i.type === 'status') this.store.updateItem(i.id, { status: 'reacted', reaction: 'seen', reactedAt: now.toISOString() });
+    }
   }
 
   // 预算用完心智就不会再醒：身体自己放一条状态，每天一条，让用户知道为什么安静了

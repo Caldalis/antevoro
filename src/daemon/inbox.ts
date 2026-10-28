@@ -34,6 +34,8 @@ export class Inbox implements InboxPort {
     let rLevel: InboxItem['rLevel'] = null;
     let detail = input.detail;
     let handId = input.handId;
+    // 条目挂在哪个目标上决定战绩记给谁：心智没写就随手
+    let goalId = input.goalId ?? (handId ? this.d.store.getHand(handId)?.goalId ?? null : null);
 
     if (input.type === 'decide') {
       if (!handId) return bad('decide 必须带 hand_id：要用户决定的只能是一只手准备好的东西');
@@ -68,7 +70,7 @@ export class Inbox implements InboxPort {
     const nudge = this.clampNudge(input.nudge, now);
     const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     this.d.store.insertItem({
-      id, type: input.type, goalId: input.goalId, reportId: null, handId, status: 'published',
+      id, type: input.type, goalId, reportId: null, handId, status: 'published',
       title: input.title.trim(), detail, source: input.source ?? (handId ? `hand:${handId}` : 'chief'), badges, rLevel, capability: null,
       options: null, whyNow: input.whyNow, nudge: nudge as Nudge, landing, undo: null,
       createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null,

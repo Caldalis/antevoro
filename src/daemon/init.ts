@@ -71,6 +71,10 @@ name = "ModelBest LLM Center"
 base_url = "https://llm-center.modelbest.co/v1"
 env_key = "ANTEVORO_MODELBEST_API_KEY"
 wire_api = "responses"
+# 网关偶尔不响应：空闲 3 分钟就断开让 codex 重试，不要让一次唤醒挂半小时
+stream_idle_timeout_ms = 180000
+request_max_retries = 4
+stream_max_retries = 4
 `);
   }
   // 旧版留下的东西：world.md、known.md 现在是渲染视图；decision-set.schema.json 是第 0 步的残留

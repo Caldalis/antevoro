@@ -43,6 +43,8 @@ interface ActiveWake {
   lastMessage: string | null;
   sleepUntil: string | null;
   sleepWhy: string | null;
+  lastActivityAt: number;           // 最近一次工具调用、token 通知或条目完成，判断卡死用
+  lastError: string | null;
 }
 
 export class Chief extends EventEmitter {
@@ -125,7 +127,7 @@ export class Chief extends EventEmitter {
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);
-    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null };
+    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null };
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
@@ -144,11 +146,18 @@ export class Chief extends EventEmitter {
     if (!this.active) {
       return { contentItems: [{ type: 'inputText' as const, text: JSON.stringify({ ok: false, rejected: '没有进行中的唤醒' }) }], success: true };
     }
+    this.active.lastActivityAt = Date.now();
     return dispatchToolCall(params, this.active.ctx);
   }
 
   onNotification(method: string, params: any): void {
     if (!this.threadId || params?.threadId !== this.threadId) return;
+    if (this.active && (method === 'item/completed' || method === 'item/started' || method === 'thread/tokenUsage/updated')) this.active.lastActivityAt = Date.now();
+    if (method === 'error' || method === 'warning') {
+      const msg = params?.error?.message ?? params?.message ?? JSON.stringify(params).slice(0, 200);
+      this.d.log(`[chief] ${method}: ${msg}${params?.willRetry ? '（codex 会重试）' : ''}`);
+      if (method === 'error' && this.active) this.active.lastError = String(msg).slice(0, 300);
+    }
     if (method === 'item/completed' && params.item?.type === 'agentMessage' && this.active) {
       this.active.lastMessage = params.item.text;
     }
@@ -163,7 +172,7 @@ export class Chief extends EventEmitter {
       const status = params.turn?.status;
       const err = params.turn?.error?.message;
       if (status === 'completed') this.finish(this.active?.ctx.asleep ? 'sleep' : 'no_sleep', this.active?.ctx.asleep ? `sleep：${this.active.sleepWhy ?? ''}` : '没调 sleep 就结束了');
-      else this.finish('error', `turn ${status}${err ? `：${err}` : ''}`);
+      else this.finish('error', `turn ${status}${err ? `：${err}` : ''}${this.active?.lastError ? `；最后的错误：${this.active.lastError}` : ''}`);
     }
     if (method === 'thread/status/changed' && params.status?.type === 'systemError') {
       this.d.log('[chief] thread systemError; will rebuild on next wake');
@@ -214,8 +223,9 @@ export class Chief extends EventEmitter {
     try { await this.d.appServer.turnInterrupt(this.threadId, this.active.turnId); } catch { /* 可能已结束 */ }
   }
 
-  // 唤醒跑太久（守卫上限之外的兜底）
+  // 唤醒跑太久、或太久没有任何进展（模型没响应、网关挂了），都由 tick 打断
   overrunMs(): number | null { return this.active ? Date.now() - this.active.startedAt : null; }
+  stalledMs(): number | null { return this.active ? Date.now() - this.active.lastActivityAt : null; }
 
   static charterExists(path: string): boolean { return existsSync(path); }
 }
