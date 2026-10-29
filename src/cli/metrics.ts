@@ -19,7 +19,7 @@ export interface Metrics {
   candidateConfirmRate: number | null;
   smallGoalsSupported: { supported: number; total: number };
   tiers: Array<{ tier: number; delivered: number; reacted: number; medianDelayMin: number | null }>;
-  tokens: { chief: number; hands: number };
+  tokens: { chief: number; hands: number; replay: number };
 }
 
 const DECISION_TOOLS = new Set(['publish', 'dispatch_hand', 'propose_goal', 'ask_user', 'remember', 'schedule_wake', 'update_goal', 'forget']);
@@ -62,7 +62,7 @@ export function computeMetrics(store: Store, since: string): Metrics {
     candidateConfirmRate: candidates.length ? Math.round((candidates.filter((i) => i.reaction === 'Y').length / candidates.length) * 100) / 100 : null,
     smallGoalsSupported: { supported: smalls.filter((g) => g.record.Y > 0).length, total: smalls.length },
     tiers,
-    tokens: { chief: tokens.chief, hands: tokens.hand },
+    tokens: { chief: tokens.chief, hands: tokens.hand, replay: tokens.replay },
   };
 }
 
@@ -76,7 +76,7 @@ export function renderMetrics(m: Metrics): string {
     `点头次数 / 完成的事：${m.nodsPerCompleted ?? '-'}（落地 ${m.landed}，撤销 ${m.undone}）`,
     `发现里已知的比例 ${m.aRatio ?? '-'}；候选目标确认率 ${m.candidateConfirmRate ?? '-'}；小目标被战绩支持 ${m.smallGoalsSupported.supported} / ${m.smallGoalsSupported.total}`,
     `梯子：${m.tiers.map((t) => `第 ${t.tier} 档投 ${t.delivered} 次、反应 ${t.reacted}${t.medianDelayMin !== null ? `、中位 ${t.medianDelayMin} 分钟` : ''}`).join('；')}`,
-    `token：心智 ${fmt(m.tokens.chief)}，手 ${fmt(m.tokens.hands)}`,
+    `token：心智 ${fmt(m.tokens.chief)}，手 ${fmt(m.tokens.hands)}${m.tokens.replay ? `，回放 ${fmt(m.tokens.replay)}` : ''}`,
   ];
   return L.join('\n');
 }

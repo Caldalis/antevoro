@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { EventEmitter } from 'node:events';
 import type {
-  ThreadStartParams, ThreadStartResponse, ThreadResumeParams, TurnStartParams, TurnStartResponse,
+  ThreadStartParams, ThreadStartResponse, ThreadResumeParams, ThreadForkParams, TurnStartParams, TurnStartResponse,
 } from './types.ts';
 
 // codex app-server 的 stdio 客户端：一行一条 JSON-RPC。daemon 是它唯一的客户端（architecture-v3 §1、§9）。
@@ -104,6 +104,7 @@ export class AppServer extends EventEmitter {
   // ---- 常用请求 ----
   threadStart(p: ThreadStartParams): Promise<ThreadStartResponse> { return this.request('thread/start', p); }
   threadResume(p: ThreadResumeParams): Promise<ThreadStartResponse> { return this.request('thread/resume', p); }
+  threadFork(p: ThreadForkParams): Promise<ThreadStartResponse> { return this.request('thread/fork', p); }
   turnStart(p: TurnStartParams): Promise<TurnStartResponse> { return this.request('turn/start', p); }
   turnInterrupt(threadId: string, turnId: string): Promise<unknown> { return this.request('turn/interrupt', { threadId, turnId }); }
 

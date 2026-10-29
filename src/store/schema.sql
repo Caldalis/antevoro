@@ -124,7 +124,9 @@ CREATE TABLE IF NOT EXISTS wakes (
   flags TEXT NOT NULL DEFAULT '{}',
   tool_call_count INTEGER NOT NULL DEFAULT 0,
   ended_with TEXT CHECK(ended_with IN ('sleep', 'no_sleep', 'error')),
-  sleep_until TEXT
+  sleep_until TEXT,
+  thread_id TEXT,
+  turn_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_wakes_ts ON wakes(ts DESC);
 

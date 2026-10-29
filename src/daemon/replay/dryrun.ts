@@ -1,0 +1,150 @@
+import type { Store } from '../../store/repo.ts';
+import type { Memory } from '../memory.ts';
+import type { ToolCallRecord } from '../../shared/types.ts';
+import type { ToolResult } from '../tools/types.ts';
+import type { Capability, Level } from '../../shared/types.ts';
+import { summarizeChanges } from '../hands.ts';
+import { describeVerification } from '../verify.ts';
+import { levelRank, LEVEL_MEANING, DEFAULT_GOAL } from '../record.ts';
+import { defaultAuthority } from '../tools/goals.ts';
+
+// 回放的 dry-run 应答（architecture-v3 §11）：daemon 从记录应答，不执行。
+// 同名工具按原顺序取下一条记录：accepted 且完整就原样回；rejected 只有参数一模一样才回同样的拒绝（拒绝理由跟参数绑着）。
+// 读类工具（recall、hand_status）参数变了就按原唤醒那一刻现读库：之后记的不出现、之后被取代或归档的当作还活着、不计回想次数、不处置手。
+// 其余合成一个样子对的 ok，id 的样子和真的一样，模型分不出来。会被权威挡的（派 worktree 手、端 decide）按原唤醒那一刻的权威挡：原来被拒的在回放里也得被拒，不然差异是机械的。
+
+export type AnswerFrom = 'record' | 'live' | 'synth';
+export interface Answer { result: ToolResult; from: AnswerFrom }
+
+const READ_TOOLS = new Set(['recall', 'hand_status']);
+
+export class DryRun {
+  private recorded: ToolCallRecord[];
+  private used = new Set<string>();
+  private store: Store;
+  private memory: Memory;
+  private at: Date;              // 原唤醒的时刻：验证 until、截断现读
+  private wakeId: string;
+  readonly counts: Record<AnswerFrom, number> = { record: 0, live: 0, synth: 0 };
+
+  constructor(recorded: ToolCallRecord[], store: Store, memory: Memory, at: Date, wakeId = '') {
+    this.recorded = recorded; this.store = store; this.memory = memory; this.at = at; this.wakeId = wakeId;
+  }
+
+  answer(tool: string, args: Record<string, unknown>): Answer {
+    const rec = this.recorded.find((c) => c.tool === tool && !this.used.has(c.id)) ?? null;
+    if (rec) this.used.add(rec.id);
+    const same = rec ? JSON.stringify(rec.args) === JSON.stringify(args) : false;
+    const intact = rec ? !isTruncated(rec.result) : false;
+    let a: Answer;
+    if (rec && intact && rec.outcome === 'accepted' && (same || !READ_TOOLS.has(tool))) a = { result: rec.result as ToolResult, from: 'record' };
+    else if (rec && intact && rec.outcome !== 'accepted' && same) a = { result: rec.result as ToolResult, from: 'record' };
+    else if (READ_TOOLS.has(tool)) a = { result: this.live(tool, args), from: 'live' };
+    else a = { result: this.gate(tool, args) ?? synthesize(tool, args, this.at), from: 'synth' };
+    this.counts[a.from]++;
+    return a;
+  }
+
+  // 权威（product-design §5.2）按原唤醒那一刻：worktree 手要 files_code L2；decide 的 R1 要 L2、R2/R3 要 L3
+  private gate(tool: string, a: Record<string, unknown>): ToolResult | null {
+    let need: { capability: Capability; level: Level; doing: string } | null = null;
+    if (tool === 'dispatch_hand' && a.isolation === 'worktree') need = { capability: 'files_code', level: 'L2', doing: '派 worktree 的手去准备改动' };
+    if (tool === 'publish' && a.type === 'decide') {
+      const action = a.action as { kind?: string; undo_cmd?: string | null } | null | undefined;
+      if (action?.kind) {
+        const capability: Capability = action.kind === 'shell' ? 'terminal' : action.kind === 'http' ? 'browser' : 'git';
+        const r1 = action.kind === 'git.branch.delete';
+        need = { capability, level: r1 ? 'L2' : 'L3', doing: `端出 ${r1 ? 'R1' : action.kind === 'shell' && action.undo_cmd ? 'R2' : 'R2 或 R3'} 的动作` };
+      } else if (a.hand_id) need = { capability: 'files_code', level: 'L2', doing: '端出 R1 的动作' };
+    }
+    if (!need) return null;
+    const goalId = (typeof a.goal_id === 'string' && a.goal_id) || (typeof a.hand_id === 'string' ? this.store.getHand(a.hand_id)?.goalId ?? null : null) || DEFAULT_GOAL;
+    const level = authorityAsOf(this.store, goalId, need.capability, this.at.toISOString());
+    if (levelRank(level) >= levelRank(need.level)) return null;
+    return { ok: false, rejected: `${need.doing}要 ${need.capability} 至少 ${need.level}，目标 ${goalId} 现在是 ${level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${goalId} ${need.capability} ${need.level}）${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
+  }
+
+  private live(tool: string, a: Record<string, unknown>): ToolResult {
+    const at = this.at.toISOString();
+    if (tool === 'recall') {
+      const until = typeof a.until === 'string' && a.until < at ? a.until : at;
+      const limit = Math.max(1, Math.min(Number(a.limit) || 20, 100));
+      const raw = this.memory.recall({
+        query: a.query as string | undefined, layers: a.layers as never, since: a.since as string | undefined, until, limit: limit * 2,
+        includeSuperseded: true, includeArchived: true,
+      }, this.at, { touch: false });
+      const hits = raw.filter((h) => {
+        if (h.layer !== 'fact' && h.layer !== 'experience') return true;
+        const m = this.store.getMemory(h.id);
+        if (!m) return false;
+        const then = m.status === 'superseded' && m.supersededBy && (this.store.getMemory(m.supersededBy)?.createdAt ?? '') > at ? 'active'
+          : m.status === 'archived' && (m.archivedAt ?? '') > at ? 'active' : m.status;
+        h.status = then;
+        return then === 'active' || (then === 'superseded' && !!a.include_superseded) || (then === 'archived' && !!a.include_archived);
+      }).slice(0, limit);
+      return { ok: true, count: hits.length, hits: hits.map(({ score, ...h }) => h) };
+    }
+    if (typeof a.hand_id === 'string') {
+      const h = this.store.getHand(a.hand_id);
+      if (!h || (h.startedAt && h.startedAt > at && h.wakeId !== this.wakeId)) return { ok: true, hand: null, error: `手 ${a.hand_id} 不存在` };
+      const asThen = h.wakeId === this.wakeId && (h.finishedAt ?? '') > at ? { ...h, state: 'working' as const, finishedAt: null, report: null, changes: null, risk: null, verification: null } : h;
+      return { ok: true, hand: { ...asThen, verification_summary: asThen.worktree ? describeVerification(asThen.verification) : null } };
+    }
+    const hands = this.store.listHands({ limit: 50 }).filter((h) => !h.startedAt || h.startedAt <= at).slice(0, 10);
+    return { ok: true, hands: hands.map((h) => ({ id: h.id, goalId: h.goalId, repo: h.repo, state: h.state, what: h.what, startedAt: h.startedAt, finishedAt: h.finishedAt, changes: summarizeChanges(h.changes), risk: h.risk?.level ?? null, verified: h.verification ? h.verification.ok : null, tokensUsed: h.tokensUsed, disposed: h.disposed })) };
+  }
+}
+
+// 某目标某能力在某一刻的权威：从默认值（小目标从它服务的总目标当时的最低值）起，按变更史里到那一刻为止的 authority 补丁重放
+export function authorityAsOf(store: Store, goalId: string, capability: Capability, at: string): Level {
+  const g = store.getGoal(goalId) ?? store.getGoal(DEFAULT_GOAL);
+  if (!g) return 'L0';
+  if (g.createdAt > at) return 'L0';
+  let level: Level = g.kind === 'small' && g.serves.length
+    ? g.serves.map((id) => authorityAsOf(store, id, capability, g.createdAt)).reduce((m, l) => (levelRank(l) < levelRank(m) ? l : m))
+    : defaultAuthority()[capability];
+  for (const h of g.history) {
+    if (h.ts > at) break;
+    const auth = (h.patch as { authority?: Partial<Record<Capability, Level>> }).authority;
+    if (auth?.[capability]) level = auth[capability]!;
+  }
+  return level;
+}
+
+export function isTruncated(result: unknown): boolean {
+  return !!result && typeof result === 'object' && 'truncated' in (result as object) && Object.keys(result as object).length === 1;
+}
+
+const fakeId = (prefix: string, at: Date) => `${prefix}-${at.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+// 没有记录可用时的应答：形状照着真工具的返回
+export function synthesize(tool: string, a: Record<string, unknown>, at: Date): ToolResult {
+  switch (tool) {
+    case 'remember': return { ok: true, id: fakeId('mem', at), superseded: a.supersedes ?? null };
+    case 'forget': case 'steer_hand': case 'stop_hand': case 'cancel_wake': case 'hold_item': case 'drop_item': return { ok: true };
+    case 'propose_goal':
+      return a.kind === 'top'
+        ? { ok: true, itemId: fakeId('item', at), nudge: 1, badges: [] }
+        : { ok: true, goal_id: fakeId('goal', at), state: 'trial', trial_until: new Date(at.getTime() + 3 * 86_400_000).toISOString() };
+    case 'update_goal': {
+      const patch = (a.patch ?? {}) as Record<string, unknown>;
+      if (patch.authority) return { ok: true, pending_user: true, item_id: fakeId('item', at), note: '权限升级要用户 Y' };
+      return { ok: true, goal_id: a.id, applied: patch };
+    }
+    case 'schedule_wake': return { ok: true, triggerId: fakeId('trg', at) };
+    case 'sleep': {
+      if (a.until) {
+        const t = new Date(String(a.until));
+        if (Number.isNaN(t.getTime())) return { ok: false, rejected: 'until 不是合法的 ISO 时间' };
+        if (t.getTime() <= at.getTime()) return { ok: false, rejected: 'until 已经过去了' };
+      }
+      return { ok: true, until: a.until ? new Date(String(a.until)).toISOString() : null, note: '这次唤醒结束。用一两句话写下你想让下次的自己知道的事，然后停。' };
+    }
+    case 'dispatch_hand': return { ok: true, handId: fakeId('hand', at), repo: a.repo ?? null, note: '手已派出，异步运行；它停了你会被叫醒' };
+    case 'discard_hand': return { ok: true, hand_id: a.hand_id, discarded_worktree: true };
+    case 'publish': return { ok: true, itemId: fakeId('item', at), nudge: a.nudge ?? 1, badges: [], r_level: a.action ? 'R2' : a.hand_id ? 'R1' : null };
+    case 'ask_user': return { ok: true, itemId: fakeId('item', at), deliveredTo: 'inbox' };
+    case 'request_guard_change': return { ok: true, pending_user: true, item_id: fakeId('item', at) };
+    default: return { ok: false, rejected: `没有叫 ${tool} 的工具` };
+  }
+}

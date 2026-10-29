@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 5;
+const SCHEMA_VERSION = 6;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -46,6 +46,7 @@ export class Store {
         if (version < 3) { this.repairItemsFk(); this.rebuildAttention(); }
         if (version < 4) this.migrateV3();
         if (version < 5) this.addColumn('items', 'adversary', 'TEXT');
+        if (version < 6) { this.addColumn('wakes', 'thread_id', 'TEXT'); this.addColumn('wakes', 'turn_id', 'TEXT'); }
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -292,6 +293,11 @@ export class Store {
     `).run(wake.id, wake.ts, JSON.stringify(wake.reason), wake.urgent ? 1 : 0, wake.digestHash, JSON.stringify(wake.flags));
   }
 
+  // 唤醒跑在哪条线程的哪个 turn 上：回放要从这个 turn 之前分叉
+  setWakeTurn(id: string, threadId: string, turnId: string): void {
+    this.db.prepare('UPDATE wakes SET thread_id = ?, turn_id = ? WHERE id = ?').run(threadId, turnId, id);
+  }
+
   finishWake(id: string, patch: { selfNote: string | null; tokens: number | null; durationMs: number; outcome: string; toolCallCount: number; endedWith: WakeRecord['endedWith']; sleepUntil: string | null }): void {
     this.db.prepare(`UPDATE wakes SET self_note = ?, tokens = ?, duration_ms = ?, outcome = ?, tool_call_count = ?, ended_with = ?, sleep_until = ? WHERE id = ?`)
       .run(patch.selfNote, patch.tokens, patch.durationMs, patch.outcome, patch.toolCallCount, patch.endedWith, patch.sleepUntil, id);
@@ -501,10 +507,10 @@ export class Store {
   }
 
   // 心智与手各用了多少（ledger 的 ref 以 chief: / hand: 开头）
-  tokensByRefKind(since: string): { chief: number; hand: number; other: number } {
+  tokensByRefKind(since: string): { chief: number; hand: number; replay: number; other: number } {
     const rows = this.db.prepare(`SELECT substr(ref, 1, instr(ref, ':') - 1) k, COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ? GROUP BY k`).all(since) as Array<{ k: string | null; s: number }>;
-    const out = { chief: 0, hand: 0, other: 0 };
-    for (const r of rows) { if (r.k === 'chief') out.chief += r.s; else if (r.k === 'hand') out.hand += r.s; else out.other += r.s; }
+    const out = { chief: 0, hand: 0, replay: 0, other: 0 };
+    for (const r of rows) { if (r.k === 'chief') out.chief += r.s; else if (r.k === 'hand') out.hand += r.s; else if (r.k === 'replay') out.replay += r.s; else out.other += r.s; }
     return out;
   }
 
@@ -641,6 +647,7 @@ export class Store {
       id: r.id, ts: r.ts, reason: JSON.parse(r.reason), urgent: !!r.urgent,
       flags: r.flags ? JSON.parse(r.flags) : {}, selfNote: r.self_note, tokens: r.tokens, durationMs: r.duration_ms,
       outcome: r.outcome, toolCallCount: r.tool_call_count ?? 0, endedWith: r.ended_with ?? null, sleepUntil: r.sleep_until ?? null,
+      threadId: r.thread_id ?? null, turnId: r.turn_id ?? null,
     };
   }
 

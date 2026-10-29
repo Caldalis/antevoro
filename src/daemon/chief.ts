@@ -48,7 +48,10 @@ interface ActiveWake {
   sleepWhy: string | null;
   lastActivityAt: number;           // 最近一次工具调用、token 通知或条目完成，判断卡死用
   lastError: string | null;
+  commands: CommandRun[];           // 心智在只读沙箱里自己跑的命令（git log 之类）：回放时对照用
 }
+
+export interface CommandRun { command: string; cwd: string; exitCode: number | null }
 
 export class Chief extends EventEmitter {
   private d: ChiefDeps;
@@ -130,10 +133,11 @@ export class Chief extends EventEmitter {
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);
-    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null };
+    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, commands: [] };
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
+      this.d.store.setWakeTurn(wakeId, this.threadId!, r.turn.id);
       this.d.log(`[chief] wake ${wakeId} turn ${r.turn.id}: ${input.reasons.join('；').slice(0, 120)}`);
     } catch (e) {
       this.finish('error', `turn/start 失败：${e instanceof Error ? e.message : e}`);
@@ -163,6 +167,9 @@ export class Chief extends EventEmitter {
     }
     if (method === 'item/completed' && params.item?.type === 'agentMessage' && this.active) {
       this.active.lastMessage = params.item.text;
+    }
+    if (method === 'item/completed' && params.item?.type === 'commandExecution' && this.active) {
+      this.active.commands.push({ command: String(params.item.command ?? ''), cwd: String(params.item.cwd ?? ''), exitCode: params.item.exitCode ?? null });
     }
     if (method === 'thread/tokenUsage/updated') {
       const n = this.meter.delta(params);
@@ -201,7 +208,10 @@ export class Chief extends EventEmitter {
       text: `唤醒 ${a.wakeId}（${Object.entries(a.flags).filter(([, v]) => v).map(([k]) => k).join(',') || '常规'}）：${calls.map((c) => c.tool).join('、') || '没调工具'}；${outcome}${a.lastMessage ? `。留言：${a.lastMessage.slice(0, 300)}` : ''}`,
       meta: { endedWith, toolCallCount: calls.length, tokens: a.tokens },
     });
-    try { writeFileSync(join(this.d.wakesDir, a.wakeId, 'tool-calls.jsonl'), calls.map((c) => JSON.stringify(c)).join('\n') + '\n'); } catch { /* 目录可能没建 */ }
+    try {
+      writeFileSync(join(this.d.wakesDir, a.wakeId, 'tool-calls.jsonl'), calls.map((c) => JSON.stringify(c)).join('\n') + '\n');
+      if (a.commands.length) writeFileSync(join(this.d.wakesDir, a.wakeId, 'commands.jsonl'), a.commands.map((c) => JSON.stringify(c)).join('\n') + '\n');
+    } catch { /* 目录可能没建 */ }
     if (a.sleepUntil && a.sleepWhy) {
       // 这次唤醒里已经约过同一时刻（前后一分钟内）就不再写一条
       const untilMs = new Date(a.sleepUntil).getTime();

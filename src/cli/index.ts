@@ -12,6 +12,7 @@ import { zshHook } from './hook.ts';
 import { renderConfirm, readConfirmLetter } from './confirm.ts';
 import { Workspace } from '../daemon/workspace.ts';
 import { latestLanded } from '../daemon/reactions.ts';
+import { listReplays, renderReplay } from '../daemon/replay/index.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { execSync } from 'node:child_process';
@@ -196,6 +197,45 @@ function wakes(id?: string): void {
   store.close();
 }
 
+// 回放：antevoro replay <wakeId> [--charter 路径] [--model 名] [--fresh]；replay list <wakeId> 看以前的
+async function replay(args: string[]): Promise<void> {
+  const [first, ...rest] = args;
+  if (first === 'list' || first === 'show') {
+    const wakeId = rest[0];
+    if (!wakeId) { console.log('用法：antevoro replay list <wakeId>'); process.exit(1); }
+    const reports = listReplays(join(ANTEVORO_HOME, 'wakes'), wakeId);
+    if (!reports.length) { console.log(`${wakeId} 还没有回放过`); return; }
+    if (first === 'show') { console.log(renderReplay(reports[0]!)); return; }
+    for (const r of reports) console.log(`${r.ts.slice(0, 16)} ${r.comparison.verdict} 模型 ${r.model} 调用 ${r.calls.length}（原 ${r.original.length}）token ${r.tokens} ${r.endedWith}`);
+    return;
+  }
+  const wakeId = first;
+  if (!wakeId || !wakeId.startsWith('wake-')) { console.log('用法：antevoro replay <wakeId> [--charter 路径] [--model 名] [--fresh] | replay list <wakeId> | replay show <wakeId>'); process.exit(1); }
+  let charterPath: string | null = null, model: string | null = null, seed: 'fork' | 'fresh' | null = null;
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--charter') charterPath = rest[++i] ?? null;
+    else if (rest[i] === '--model') model = rest[++i] ?? null;
+    else if (rest[i] === '--fresh') seed = 'fresh';
+    else { console.log(`不认识的参数 ${rest[i]}`); process.exit(1); }
+  }
+  if (charterPath) {
+    charterPath = charterPath.replace(/^~(?=$|\/)/, process.env.HOME ?? '~');
+    if (!existsSync(charterPath)) { console.log(`章程 ${charterPath} 不存在`); process.exit(1); }
+    charterPath = execSync(`cd "$(dirname "${charterPath}")" && pwd`, { encoding: 'utf8' }).trim() + '/' + charterPath.split('/').pop();
+  }
+  const store = openStore();
+  const w = store.getWake(wakeId);
+  store.close();
+  if (!w) { console.log(`没有唤醒 ${wakeId}：antevoro wakes 看列表`); process.exit(1); }
+  console.log(`回放 ${wakeId}（${w.ts.slice(0, 16)}，原来 ${w.toolCallCount} 次工具调用）${seed === 'fresh' || !w.turnId ? '，新线程' : '，从原线程分叉'}${model ? `，模型 ${model}` : ''}${charterPath ? `，章程 ${charterPath}` : ''}。心智要重新想一遍，通常一到几分钟…`);
+  const id = writeSpoolRequest(SPOOL, { kind: 'replay', wakeId, charterPath, model, seed });
+  const r = await waitReply<{ ok: boolean; path?: string; verdict?: string; detail?: string }>(id, 25 * 60_000);
+  if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
+  if (!r.ok) { console.log(`✗ ${r.detail}`); return; }
+  console.log(readFileSync(r.path!, 'utf8'));
+  console.log(`已存到 ${r.path}`);
+}
+
 function tools(): void {
   const store = openStore();
   for (const c of store.listRecentToolCalls(30)) console.log(`${c.ts.slice(0, 16)} ${c.wakeId} ${c.tool} ${c.outcome}${c.whyRejected ? `：${c.whyRejected}` : ''}`);
@@ -285,6 +325,7 @@ switch (command) {
   case 'hands': hands(); break;
   case 'wakes': wakes(sub === 'show' ? rest[0] : undefined); break;
   case 'tools': tools(); break;
+  case 'replay': await replay([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'triggers': triggers(); break;
   default:
     console.log(`antevoro
@@ -301,6 +342,8 @@ switch (command) {
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率
   hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
   memory search <词>      查事实与经验；memory show <id> 看版本链
+  replay <wakeId> [--charter 路径] [--model 名] [--fresh]
+                          从原线程在那次唤醒之前分叉、同一份摘要重跑心智（工具不执行），对比工具调用序列；replay list|show <wakeId>
   hands / wakes / wakes show <id> / tools / triggers`);
     process.exit(command ? 1 : 0);
 }

@@ -32,7 +32,10 @@ export interface GoalPatchRequest { kind: 'goal_patch'; id: string; goalId: stri
 // R3 的单独确认：CLI 打印完配方、改动与对手意见、再读到一次 Y 之后才写
 export interface ConfirmRequest { kind: 'confirm'; id: string; itemId: string }
 
-export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest;
+// 回放一次唤醒（§11）：同一份摘要在临时线程重跑，工具 dry-run；可换章程、换模型
+export interface ReplayRequest { kind: 'replay'; id: string; wakeId: string; charterPath: string | null; model: string | null; seed: 'fork' | 'fresh' | null }
+
+export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest;
 
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
@@ -52,7 +55,7 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -80,8 +83,8 @@ export class SpoolSource {
       const path = join(this.dir, f);
       try {
         const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-        if (raw && (raw.kind === 'react' || raw.kind === 'goal_add' || raw.kind === 'undo' || raw.kind === 'goal_patch' || raw.kind === 'confirm')) {
-          const req = raw.kind === 'react' ? toReactRequest(raw) : raw.kind === 'undo' ? toUndoRequest(raw) : raw.kind === 'goal_patch' ? toGoalPatchRequest(raw) : raw.kind === 'confirm' ? toConfirmRequest(raw) : toGoalAddRequest(raw);
+        if (raw && typeof raw.kind === 'string' && raw.kind in PARSERS) {
+          const req = PARSERS[raw.kind as keyof typeof PARSERS]!(raw);
           if (req && this.onRequest) this.onRequest(req);
           else console.warn(`[spool] 丢弃无法处理的请求 ${f}`);
           n++;
@@ -103,6 +106,10 @@ export class SpoolSource {
     return n;
   }
 }
+
+const PARSERS: Record<SpoolRequest['kind'], (r: Record<string, unknown>) => SpoolRequest | null> = {
+  react: toReactRequest, goal_add: toGoalAddRequest, undo: toUndoRequest, goal_patch: toGoalPatchRequest, confirm: toConfirmRequest, replay: toReplayRequest,
+};
 
 function toReactRequest(r: Record<string, unknown>): ReactRequest | null {
   if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || !Array.isArray(r.picks)) return null;
@@ -156,4 +163,9 @@ function toSignal(raw: unknown, file: string): Signal | null {
     summary: r.summary.slice(0, 2000),
     salience: sal as Salience,
   };
+}
+
+function toReplayRequest(r: Record<string, unknown>): ReplayRequest | null {
+  if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.wakeId !== 'string' || !/^wake-[\w-]+$/.test(r.wakeId)) return null;
+  return { kind: 'replay', id: r.id, wakeId: r.wakeId, charterPath: typeof r.charterPath === 'string' && r.charterPath ? r.charterPath.slice(0, 1000) : null, model: typeof r.model === 'string' && r.model ? r.model.slice(0, 100) : null, seed: r.seed === 'fork' || r.seed === 'fresh' ? r.seed : null };
 }

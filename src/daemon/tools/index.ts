@@ -24,34 +24,39 @@ const ajv = new Ajv({ allErrors: true, strict: false, coerceTypes: false });
 const validators = new Map(CHIEF_TOOLS.map((t) => [t.spec.name, ajv.compile(t.spec.inputSchema as object)]));
 const byName = new Map(CHIEF_TOOLS.map((t) => [t.spec.name, t]));
 
-// 一次工具调用：找处理器、按 inputSchema 校验、执行、审计、回给模型。
+// 门禁：工具存在、sleep 之后不再执行、一次唤醒的调用上限。回放的 dry-run 也走这一套
+export function gateToolCall(tool: string, ctx: { asleep: boolean; toolCallCount: number; guard: Pick<ToolContext['guard'], 'maxToolCallsPerWake'> }): string | null {
+  if (!byName.has(tool)) return `没有叫 ${tool} 的工具`;
+  if (ctx.asleep && tool !== 'sleep') return '你已经调过 sleep，这次唤醒结束了；不再执行工具';
+  if (ctx.toolCallCount >= ctx.guard.maxToolCallsPerWake && tool !== 'sleep') return `这次唤醒的工具调用已到上限 ${ctx.guard.maxToolCallsPerWake}（守卫 maxToolCallsPerWake）。请调 sleep 收尾，说明你本来还想做什么`;
+  return null;
+}
+
+export function validateToolArgs(tool: string, args: Record<string, unknown>): string | null {
+  const validate = validators.get(tool);
+  if (!validate) return `没有叫 ${tool} 的工具`;
+  return validate(args) ? null : `参数不合规：${ajv.errorsText(validate.errors, { separator: '；' })}`;
+}
+
+// 一次工具调用：门禁、按 inputSchema 校验、执行、审计、回给模型。
 // 被拒绝也回 success:true 加 {ok:false, rejected}：模型要读到原因再调整；success:false 留给 daemon 自己出错。
 export async function dispatchToolCall(params: DynamicToolCallParams, ctx: ToolContext): Promise<DynamicToolCallResponse> {
   const t0 = Date.now();
-  const tool = byName.get(params.tool);
   const args = (params.arguments ?? {}) as Record<string, unknown>;
   let result: ToolResult;
   let outcome: 'accepted' | 'rejected' | 'failed' = 'accepted';
   let success = true;
 
-  if (!tool) {
-    result = { ok: false, rejected: `没有叫 ${params.tool} 的工具` };
-  } else if (ctx.asleep && params.tool !== 'sleep') {
-    result = { ok: false, rejected: '你已经调过 sleep，这次唤醒结束了；不再执行工具' };
-  } else if (ctx.toolCallCount >= ctx.guard.maxToolCallsPerWake && params.tool !== 'sleep') {
-    result = { ok: false, rejected: `这次唤醒的工具调用已到上限 ${ctx.guard.maxToolCallsPerWake}（守卫 maxToolCallsPerWake）。请调 sleep 收尾，说明你本来还想做什么` };
+  const gated = gateToolCall(params.tool, ctx) ?? validateToolArgs(params.tool, args);
+  if (gated) {
+    result = { ok: false, rejected: gated };
   } else {
-    const validate = validators.get(params.tool)!;
-    if (!validate(args)) {
-      result = { ok: false, rejected: `参数不合规：${ajv.errorsText(validate.errors, { separator: '；' })}` };
-    } else {
-      try {
-        result = await tool.handle(args, ctx);
-      } catch (e) {
-        result = { ok: false, rejected: `daemon 执行出错：${e instanceof Error ? e.message : String(e)}` };
-        outcome = 'failed';
-        success = false;
-      }
+    try {
+      result = await byName.get(params.tool)!.handle(args, ctx);
+    } catch (e) {
+      result = { ok: false, rejected: `daemon 执行出错：${e instanceof Error ? e.message : String(e)}` };
+      outcome = 'failed';
+      success = false;
     }
   }
   if (result.ok === false && outcome !== 'failed') outcome = 'rejected';

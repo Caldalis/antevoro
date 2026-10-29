@@ -39,7 +39,24 @@ export interface ThreadResumeParams {
   config?: Record<string, JsonValue> | null;
 }
 
-export interface ThreadInfo { id: string; ephemeral?: boolean; cwd?: string; model?: string; status?: unknown; turns?: unknown[] }
+// 从一条线程在某个 turn 之前分叉出新线程：前文一致、工具跟着线程走。ephemeral 的分叉必须 excludeTurns（0.162.1 实测）
+export interface ThreadForkParams {
+  threadId: string;
+  beforeTurnId?: string | null;                // 不含这个 turn 及之后的
+  lastTurnId?: string | null;                  // 含到这个 turn；不能与 beforeTurnId 同给
+  model?: string | null;
+  modelProvider?: string | null;
+  cwd?: string | null;
+  approvalPolicy?: AskForApproval | null;
+  sandbox?: SandboxMode | null;
+  permissions?: string | null;
+  config?: Record<string, JsonValue> | null;
+  developerInstructions?: string | null;
+  ephemeral?: boolean;
+  excludeTurns?: boolean;
+}
+
+export interface ThreadInfo { id: string; ephemeral?: boolean; cwd?: string; model?: string; status?: unknown; turns?: unknown[]; forkedFromId?: string | null }
 
 export interface ThreadStartResponse {
   thread: ThreadInfo;

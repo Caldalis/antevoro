@@ -31,6 +31,9 @@ test('协议锁：codex 版本与 v3.3 依赖的字段', (t) => {
     assert.match(read('v2/DynamicToolCallOutputContentItem.ts'), /"type": "inputText", text: string/);
     assert.match(read('v2/ToolRequestUserInputResponse.ts'), /answers: \{/);
     assert.match(read('ClientRequest.ts'), /"method": "thread\/resume"/);
+    assert.match(read('ClientRequest.ts'), /"method": "thread\/fork"/);
+    assert.match(read('v2/ThreadForkParams.ts'), /beforeTurnId\?: string \| null/);
+    assert.match(read('v2/ThreadForkParams.ts'), /excludeTurns\?: boolean/);
     assert.match(read('ClientRequest.ts'), /"method": "turn\/interrupt"/);
     assert.match(read('ServerNotification.ts'), /"method": "thread\/tokenUsage\/updated"/);
     assert.match(read('ServerNotification.ts'), /"method": "turn\/completed"/);

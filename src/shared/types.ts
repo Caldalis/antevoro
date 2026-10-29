@@ -265,4 +265,6 @@ export interface WakeRecord {
   toolCallCount: number;
   endedWith: 'sleep' | 'no_sleep' | 'error' | null;
   sleepUntil: string | null;
+  threadId: string | null;          // 跑在哪条心智线程、哪个 turn：回放从这个 turn 之前分叉
+  turnId: string | null;
 }

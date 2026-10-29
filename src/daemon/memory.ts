@@ -61,7 +61,7 @@ export class Memory {
 
   // ---- 回想 ----
 
-  recall(q: RecallQuery, now: Date = new Date()): RecallHit[] {
+  recall(q: RecallQuery, now: Date = new Date(), opts: { touch?: boolean } = {}): RecallHit[] {
     const limit = Math.max(1, Math.min(q.limit ?? 20, 100));
     const layers = q.layers?.length ? q.layers : (['fact', 'experience'] as RecallLayer[]);
     const hits: RecallHit[] = [];
@@ -107,7 +107,7 @@ export class Memory {
     const out = hits.slice(0, limit);
     const ts = now.toISOString();
     for (const h of out) {
-      if (h.layer === 'fact' || h.layer === 'experience') {
+      if (opts.touch !== false && (h.layer === 'fact' || h.layer === 'experience')) {
         this.store.updateMemory(h.id, { recallCount: (h.recallCount ?? 0) + 1, lastRecalledAt: ts });
       }
     }

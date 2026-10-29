@@ -15,6 +15,7 @@ import { deriveAttention } from './attention.ts';
 import { applyReactions, applyUndo, applyGoalPatch, applyConfirm, landItem, addUserGoal } from './reactions.ts';
 import { codexShellRunner, type Executors } from './landing/index.ts';
 import { Adversary } from './adversary.ts';
+import { Replay } from './replay/index.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { Workspace } from './workspace.ts';
@@ -52,6 +53,7 @@ export class Daemon {
   private chief!: Chief;
   private hands!: HandManager;
   private adversary!: Adversary;
+  private replay!: Replay;
   private executors!: Executors;
   private triggers: TriggerPort;
   private spool: SpoolSource;
@@ -128,6 +130,8 @@ export class Daemon {
     if (this.adversary) this.adversary.swap(this.appServer);
     else this.adversary = new Adversary({ appServer: this.appServer, config: this.cfg, charterPath: ADVERSARY_CHARTER_SOURCE, log: this.log });
     (this.inbox as unknown as { d: { adversary: Adversary | null } }).d.adversary = this.adversary;
+    if (this.replay) this.replay.swap(this.appServer);
+    else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log });
     this.hands = new HandManager({
       store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, workspace: this.workspace, codexHome: join(this.home, 'codex'),
       charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
@@ -135,7 +139,7 @@ export class Daemon {
   }
 
   private wireAppServer(): void {
-    this.appServer.onServerRequest('item/tool/call', async (p) => this.adversary.onToolCall(p) ?? (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
+    this.appServer.onServerRequest('item/tool/call', async (p) => this.adversary.onToolCall(p) ?? this.replay.onToolCall(p) ?? (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
     this.appServer.onServerRequest('item/tool/requestUserInput', (p) => this.hands.onUserInputRequest(p));
     for (const m of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'applyPatchApproval', 'execCommandApproval']) {
       this.appServer.onServerRequest(m, () => ({ decision: 'decline' }));
@@ -144,6 +148,7 @@ export class Daemon {
       this.chief.onNotification(method, params);
       this.hands.onNotification(method, params);
       this.adversary.onNotification(method, params);
+      this.replay.onNotification(method, params);
     });
     this.appServer.on('exit', () => { if (!this.stopped) void this.restartAppServer(); });
   }
@@ -207,6 +212,9 @@ export class Daemon {
         const o = applyGoalPatch(deps, req);
         this.log(`[goal] ${req.goalId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
         reply = o;
+      } else if (req.kind === 'replay') {
+        const r = await this.replay.run({ wakeId: req.wakeId, charterPath: req.charterPath, model: req.model, seed: req.seed });
+        reply = r.ok ? { ok: true, path: r.path, verdict: r.report.comparison.verdict } : { ok: false, detail: r.why };
       } else {
         const g = addUserGoal(this.store, req.statement, new Date().toISOString());
         this.bus.emit({ id: `told-${req.id}`, ts: new Date().toISOString(), source: 'user', type: 'user.told', key: g.id, summary: `用户立了总目标 ${g.id}：${g.statement}`, salience: 3 });
