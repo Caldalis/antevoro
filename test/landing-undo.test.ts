@@ -129,3 +129,16 @@ test('用户 E 接手的 worktree 不被清扫，也不能被 discard_hand 清�
   assert.match((r as { rejected: string }).rejected, /接手/);
   store.close();
 });
+
+test('undo 不带序号：最近一次落地没有撤销（R3）时如实拒绝，不悄悄撤更早的', async () => {
+  const { repo, store } = repoWithWork();
+  const now = '2026-10-29T00:00:00.000Z';
+  store.insertItem({ ...decideItem('d-old', { kind: 'git.branch.delete', repo, branch: 'x', sha: 'abc' }, null), status: 'reacted', reaction: 'Y', reactedAt: '2026-10-29T00:01:00Z', undo: JSON.stringify({ kind: 'git.branch.restore', repo, branch: 'x', sha: 'abc' }) });
+  store.insertItem({ ...decideItem('d-push', { kind: 'git.push', repo, remote: 'origin', branch: 'main', localSha: 'a', remoteSha: 'b', shared: true }, null), rLevel: 'R3', status: 'reacted', reaction: 'Y', reactedAt: '2026-10-29T00:02:00Z', undo: null });
+  const { latestLanded } = await import('../src/daemon/reactions.ts');
+  assert.equal(latestLanded(store)?.id, 'd-push');
+  const r = await applyUndo({ store, bus: new SignalBus(), guard: new Guard(store), executors: EXEC }, { kind: 'undo', id: 'u', itemId: null, note: '' });
+  assert.equal(r.ok, false); assert.match(r.detail, /没有撤销/); assert.match(r.detail, /undo <序号>/);
+  assert.equal(store.getItem('d-old')!.undoneAt ?? null, null, '更早的那条没被动');
+  store.close();
+});

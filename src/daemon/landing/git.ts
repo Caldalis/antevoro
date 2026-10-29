@@ -108,7 +108,10 @@ export function undoGit(u: GitResetUndo | BranchRestoreUndo | RemoteResetUndo): 
   if (u.workBranch && !tryGit(u.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${u.workBranch}`)) {
     if (tryGit(u.repo, 'branch', u.workBranch, u.from) !== null) kept = `，那些提交留在分支 ${u.workBranch}`;
   }
-  return { ok: true, detail: `${u.branch}：${u.from.slice(0, 7)} → ${u.to.slice(0, 7)}${kept}` };
+  // 这些提交已经推到远端的话，本地现在落后了：如实说，用户自己决定要不要也拨远端
+  const pushedTo = (tryGit(u.repo, 'branch', '-r', '--contains', u.from) ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const warn = pushedTo.length ? `。注意：${pushedTo.join('、')} 仍包含这些提交，本地 ${u.branch} 现在落后远端` : '';
+  return { ok: true, detail: `${u.branch}：${u.from.slice(0, 7)} → ${u.to.slice(0, 7)}${kept}${warn}` };
 }
 
 // 准备时核对过的分支：删之前再核一次它没动过、没被 checkout

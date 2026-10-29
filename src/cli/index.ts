@@ -123,6 +123,7 @@ async function undo(arg: string | undefined, note: string): Promise<void> {
   const item = target ? store.getItem(target) : null;
   store.close();
   if (!item) { console.log(arg ? '没有这条' : '没有可撤销的落地'); process.exit(1); }
+  if (!item.undo) { console.log(`最近一次落地「${item.title}」（${item.rLevel ?? ''}）没有撤销。要撤更早的一次：antevoro inbox 看序号后 antevoro undo <n>`); process.exit(1); }
   console.log(`撤销「${item.title}」（${item.reactedAt?.slice(0, 16) ?? ''} 落地）`);
   const id = writeSpoolRequest(SPOOL, { kind: 'undo', itemId: item.id, note });
   const r = await waitReply<{ ok: boolean; detail: string }>(id);

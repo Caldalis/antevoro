@@ -3,7 +3,7 @@ import type { SignalBus } from './bus.ts';
 import type { Guard } from './guard.ts';
 import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
-import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, type Executors } from './landing/index.ts';
+import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { bumpRecord, downgrade, propagateAuthority } from './record.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest } from './sources/spool.ts';
@@ -198,7 +198,8 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
   const now = new Date().toISOString();
   const item = req.itemId ? store.getItem(req.itemId) : latestLanded(store);
   if (!item) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
-  if (!['Y', 'auto'].includes(item.reaction ?? '') || !item.undo) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过，或落地的东西没有撤销（R3）' };
+  if (!['Y', 'auto'].includes(item.reaction ?? '')) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过' };
+  if (!item.undo) return { ok: false, itemId: item.id, title: item.title, detail: `这次落地没有撤销（${item.rLevel ?? 'R3'}：${describeRecipe(parseRecipe(item.landing)!)}）。要撤更早的一次，用 antevoro undo <序号>` };
   if (item.undoneAt) return { ok: false, itemId: item.id, title: item.title, detail: `已经在 ${item.undoneAt.slice(0, 16)} 撤销过了` };
   const u = parseUndo(item.undo);
   if (!u) return { ok: false, itemId: item.id, title: item.title, detail: '撤销说明读不出来' };
@@ -213,8 +214,9 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
   return { ok: true, itemId: item.id, title: item.title, detail: `${r.detail}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
 }
 
+// 最近一次落地，不管有没有撤销：没有撤销的（R3）也要如实告诉用户，不能悄悄跳过去撤更早的
 export function latestLanded(store: Store): InboxItem | null {
-  return store.listItems({ status: ['reacted'] }).filter((i) => ['Y', 'auto'].includes(i.reaction ?? '') && i.undo && !i.undoneAt).sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
+  return store.listItems({ status: ['reacted'] }).filter((i) => ['Y', 'auto'].includes(i.reaction ?? '') && i.landing && !i.undoneAt && parseRecipe(i.landing)?.kind !== 'goal.patch' && parseRecipe(i.landing)?.kind !== 'guard.set').sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
 }
 
 // 用户说一句（goal add）：这就是确认，不用再 Y（product-design §3.3）
