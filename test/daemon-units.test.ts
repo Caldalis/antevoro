@@ -124,7 +124,9 @@ test('收件箱：decide 必须对应有改动的手；候选受每日上限；�
   assert.ok(f.ok && f.badges.includes('未验证'));
   const q = inbox.ask({ question: '你在做哪个？', options: ['A', 'B'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false });
   assert.ok(q.ok && q.options.slice(-2).join() === '都不对,我自己说');
-  assert.match((inbox.ask({ question: '再问', options: ['A'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false }) as { rejected: string }).rejected, /一轮/);
+  assert.match((inbox.ask({ question: '再问', options: ['A'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false }) as { rejected: string }).rejected, /一次只问一道/);
+  store.updateItem((q as { itemId: string }).itemId, { status: 'reacted', reaction: '=1', reactedAt: new Date().toISOString() });
+  assert.equal(inbox.ask({ question: '答过了，新情况再问', options: ['A'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false }).ok, true, '上一道答了就能再问');
 });
 
 test('init：默认目标与两条系统触发器幂等；旧的 user-told 触发器删除；consolidationAt 改了锚点跟着动', () => {

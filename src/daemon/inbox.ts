@@ -77,6 +77,8 @@ export class Inbox implements InboxPort {
     }
     if (prepared) {
       landing = JSON.stringify(prepared.recipe);
+      const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.landing === landing);
+      if (dup) return bad(`同样的动作已经有一条在等用户决定（${dup.id}「${dup.title.slice(0, 40)}」）：同一个意图只端一条，要换说法先 drop_item 旧的`);
       rLevel = prepared.rLevel;
       capability = prepared.capability;
       badges.push(...prepared.badges);
@@ -239,8 +241,9 @@ export class Inbox implements InboxPort {
     const now = new Date();
     if (input.goalId) {
       if (!this.d.store.getGoal(input.goalId)) return { ok: false as const, rejected: `目标 ${input.goalId} 不存在` };
-      const prior = this.d.store.listItems().find((i) => i.type === 'question' && i.goalId === input.goalId);
-      if (prior) return { ok: false as const, rejected: `目标 ${input.goalId} 已经问过一轮（${prior.id}）；定向只做一轮（D42）` };
+      // 定向只做一轮、不来回（D42）：同一目标同时只能有一道开着的问题。答过之后出现新情况可以再问；默认总目标一直在，不能一辈子只问一次
+      const open = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'question' && i.goalId === input.goalId);
+      if (open) return { ok: false as const, rejected: `目标 ${input.goalId} 还有一道没答的问题（${open.id}）；一次只问一道，等它答了再问（D42）` };
     }
     const options = [...input.options.filter((o) => !FIXED_OPTIONS.includes(o)), ...FIXED_OPTIONS];
     const nudge = this.clampNudge(input.nudge, now);
