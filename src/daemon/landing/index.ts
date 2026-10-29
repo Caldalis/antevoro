@@ -5,7 +5,7 @@ import { landHttp } from './http.ts';
 
 export * from './types.ts';
 export { land, landBranchDelete, landPush, undoGit, validateBranchDelete, validatePush, pushPreview, discard } from './git.ts';
-export { validateShell, codexShellRunner, landShell, undoShell, type ShellRunner, type ShellRun } from './shell.ts';
+export { validateShell, codexShellRunner, landShell, undoShell, shellPerms, type ShellRunner, type ShellRun } from './shell.ts';
 export { validateHttp, hostAllowed, landHttp } from './http.ts';
 
 // 落地与撤销的分发：会碰世界的配方都在这里过一遍；goal.patch 与 guard.set 改的是账本，由 reactions 自己处理

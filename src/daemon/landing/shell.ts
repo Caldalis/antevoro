@@ -1,6 +1,6 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { permissionFlags, scrubEnv, type HandPermissions } from '../../codex/permissions.ts';
@@ -27,18 +27,27 @@ export function validateShell(workspace: Workspace, cwdGiven: string | null | un
   return { ok: true, cwd };
 }
 
-function perms(cwd: string, network: boolean, repos: string[]): HandPermissions {
+// 用户点头、对手看过的命令：能写 cwd，也能写 cwd 所属仓库的 .git（打 tag、改引用都要）；:workspace 默认不放 .git，要显式给。凭据仍禁读
+export function shellPerms(cwd: string, network: boolean, repos: string[]): HandPermissions {
   const h = homedir();
+  const writeRoots: string[] = [];
+  const gitDir = gitCommonDir(cwd);   // git 给的是真实路径（macOS 的 /var 是 /private/var），仓库路径也要按真实路径比
+  const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+  if (gitDir && repos.some((r) => { const rr = real(r); return gitDir === join(rr, '.git') || gitDir.startsWith(rr + '/'); })) writeRoots.push(gitDir);
   return {
-    base: ':workspace', writeRoots: [], network, envExclude: [...ENV_EXCLUDE],
+    base: ':workspace', writeRoots, network, envExclude: [...ENV_EXCLUDE],
     denyPaths: [join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'), join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'), join(h, 'Library', 'Keychains'), ...repos.map((r) => join(r, 'codex-key.md'))].filter((p) => p !== cwd),
   };
+}
+
+function gitCommonDir(cwd: string): string | null {
+  try { return execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null; } catch { return null; }
 }
 
 // 默认执行器：codex sandbox，工作区写权限只给 cwd
 export function codexShellRunner(codexHome: string, repos: () => string[]): ShellRunner {
   return async (cwd, cmd, network) => {
-    const p = perms(cwd, network, repos());
+    const p = shellPerms(cwd, network, repos());
     const args = ['sandbox', '-C', cwd, ...permissionFlags(p), '-P', 'hand', '--', '/bin/zsh', '-c', cmd];
     const t0 = Date.now();
     try {

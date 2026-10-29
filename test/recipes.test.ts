@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { validatePush, landPush, undoGit, validateShell, landShell, undoShell, validateHttp, hostAllowed, landHttp, parseRecipe, parseUndo, defaultRLevel, describeRecipe, pushPreview, type ShellRunner } from '../src/daemon/landing/index.ts';
+import { validatePush, landPush, undoGit, validateShell, landShell, undoShell, shellPerms, validateHttp, hostAllowed, landHttp, parseRecipe, parseUndo, defaultRLevel, describeRecipe, pushPreview, type ShellRunner } from '../src/daemon/landing/index.ts';
 import { needsReview } from '../src/daemon/adversary.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { Store } from '../src/store/repo.ts';
@@ -133,4 +133,17 @@ test('R3 走对手与 confirm：推主分支要 git ≥ L3、对手通过才端�
   assert.equal(store.getItem(item.id)!.undo, null, '共享分支无撤销');
   assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.record.Y, 1);
   store.close();
+});
+
+test('shell 的沙箱：cwd 在仓库里时放开那个仓库的 .git（打 tag 要写引用与对象），凭据仍禁读', async () => {
+  const { repo } = repoWithRemote();
+  const { realpathSync } = await import('node:fs');
+  const gitDir = realpathSync(join(repo, '.git'));
+  const p = shellPerms(repo, false, [repo]);
+  assert.deepEqual(p.writeRoots, [gitDir]);
+  assert.ok(p.denyPaths.some((d) => d.endsWith('/.ssh')));
+  const sub = join(repo, 'sub'); execFileSync('mkdir', ['-p', sub]);
+  assert.deepEqual(shellPerms(sub, false, [repo]).writeRoots, [gitDir], '子目录也认到所属仓库的 .git');
+  const plain = mkdtempSync(join(tmpdir(), 'antevoro-plain-'));
+  assert.deepEqual(shellPerms(plain, false, [repo]).writeRoots, [], '不是仓库就不放');
 });
