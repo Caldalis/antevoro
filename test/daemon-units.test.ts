@@ -11,13 +11,16 @@ import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
 import { ensureStoreDefaults, ensureCodexFeatures, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
 import { parseToml } from '../src/shared/toml.ts';
-import { landBranchDelete, validateBranchDelete } from '../src/daemon/landing.ts';
+import { validateBranchDelete, executeRecipe, parseRecipe } from '../src/daemon/landing/index.ts';
 import { applyReactions } from '../src/daemon/reactions.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
+
+// 测试用执行器：shell 直接本机跑
+const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync } = await import('node:child_process'); try { const stdout = execFileSync('/bin/zsh', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }; } catch (e) { const err = e as { status?: number; stdout?: string; stderr?: string }; return { exitCode: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '', durationMs: 1, timedOut: false }; } } };
 
 const fresh = () => { const dir = mkdtempSync(join(tmpdir(), 'antevoro-unit-')); return { dir, store: new Store(join(dir, 's.sqlite')) }; };
 const sig = (type: string, salience: 0 | 1 | 2 | 3 = 2, source: Signal['source'] = 'user'): Signal => ({ id: `s-${type}`, ts: new Date().toISOString(), source, type, summary: type, salience });
@@ -96,17 +99,17 @@ test('风险：只看实际改动；依赖目录与凭据文件拒绝', () => {
   assert.equal(assessRisk({ modified: ['.env'], created: [], deleted: [], commits: [] }).decision, 'reject');
 });
 
-test('收件箱：decide 必须对应有改动的手；候选受每日上限；问题固定追加两项；档位按注意截断', () => {
+test('收件箱：decide 必须对应有改动的手；候选受每日上限；问题固定追加两项；档位按注意截断', async () => {
   const { store, dir } = fresh();
   const guard = new Guard(store, { maxCandidatesPerDay: 1 });
   ensureStoreDefaults(store, guard, new Date());
-  const inbox = new Inbox({ store, guard, attention: () => 'focused', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), log: () => {} });
+  const inbox = new Inbox({ store, guard, attention: () => 'focused', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   const base = { detail: null, whyNow: 'now', nudge: 3, goalId: null, handId: null, source: null, memoryIds: [] };
-  assert.match((inbox.publish({ ...base, type: 'decide', title: 'x' }) as { rejected: string }).rejected, /hand_id/);
+  assert.match((await inbox.publish({ ...base, type: 'decide', title: 'x' }) as { rejected: string }).rejected, /hand_id/);
   store.insertHand({ id: 'h1', goalId: null, threadId: 't', state: 'finished', what: 'w', why: 'y', isolation: 'read_only', network: true, worktree: null, branch: null, baseBranch: null, budgetTokens: null, tokensUsed: 0, startedAt: null, finishedAt: null, report: null, risk: null, changes: null, turnId: null, wakeId: null, disposed: false, repo: null, verification: null });
-  assert.match((inbox.publish({ ...base, type: 'decide', title: 'x', handId: 'h1' }) as { rejected: string }).rejected, /只读/);
+  assert.match((await inbox.publish({ ...base, type: 'decide', title: 'x', handId: 'h1' }) as { rejected: string }).rejected, /只读/);
   store.insertHand({ id: 'h2', goalId: null, threadId: 't2', state: 'finished', what: 'w', why: 'y', isolation: 'worktree', network: true, worktree: '/tmp/wt', branch: 'work/x', baseBranch: 'main', budgetTokens: null, tokensUsed: 0, startedAt: null, finishedAt: null, report: '改了 README', risk: null, changes: { modified: ['README.md'], created: [], deleted: [], commits: [{ hash: 'abc', message: 'm' }] }, turnId: null, wakeId: null, disposed: false, repo: dir, verification: { command: 'pnpm test', ok: true, exitCode: 0, durationMs: 1000, tail: '', ranAt: '', limited: null } });
-  const d = inbox.publish({ ...base, type: 'decide', title: '合并 README 改动', handId: 'h2' });
+  const d = await inbox.publish({ ...base, type: 'decide', title: '合并 README 改动', handId: 'h2' });
   assert.ok(d.ok);
   const item = store.getItem(d.ok ? d.itemId : '')!;
   assert.equal(JSON.parse(item.landing!).kind, 'git.merge');
@@ -114,10 +117,10 @@ test('收件箱：decide 必须对应有改动的手；候选受每日上限；�
   assert.ok(item.badges.includes('机器✓'));
   assert.equal(item.nudge, 1, 'focused 时第 3 档截到第 1 档');
   assert.equal(store.getHand('h2')!.disposed, true);
-  assert.match((inbox.publish({ ...base, type: 'decide', title: '再来一条', handId: 'h2' }) as { rejected: string }).rejected, /已经有一条/);
-  assert.ok(inbox.publish({ ...base, type: 'candidate', title: 'c1' }).ok);
-  assert.match((inbox.publish({ ...base, type: 'candidate', title: 'c2' }) as { rejected: string }).rejected, /上限/);
-  const f = inbox.publish({ ...base, type: 'finding', title: 'f' });
+  assert.match((await inbox.publish({ ...base, type: 'decide', title: '再来一条', handId: 'h2' }) as { rejected: string }).rejected, /已经有一条/);
+  assert.ok((await inbox.publish({ ...base, type: 'candidate', title: 'c1' })).ok);
+  assert.match((await inbox.publish({ ...base, type: 'candidate', title: 'c2' }) as { rejected: string }).rejected, /上限/);
+  const f = await inbox.publish({ ...base, type: 'finding', title: 'f' });
   assert.ok(f.ok && f.badges.includes('未验证'));
   const q = inbox.ask({ question: '你在做哪个？', options: ['A', 'B'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false });
   assert.ok(q.ok && q.options.slice(-2).join() === '都不对,我自己说');
@@ -148,7 +151,7 @@ test('toml：表头、字符串、数字下划线、布尔、数组、注释', (
   assert.deepEqual(t, { models: { chief: { model: 'x', effort: 'high' } }, guard: { daily_tokens: 3000000, flag: true, roots: ['~/a', '~/b'] } });
 });
 
-test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支拒绝；分支动过不删', () => {
+test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支拒绝；分支动过不删', async () => {
   const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
   const g = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
   const { dir, store } = fresh();
@@ -163,16 +166,16 @@ test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支�
   assert.equal(validateBranchDelete(repo, 'nope', 'main').ok, false);
   const v = validateBranchDelete(repo, 'feat/old', 'main');
   assert.ok(v.ok && v.sha === sha);
-  const inbox = new Inbox({ store, guard: new Guard(store), attention: () => 'away', workspace: new Workspace([repo]), stateDir: join(dir, 'state'), log: () => {} });
-  const r = inbox.publish({ type: 'decide', title: '删旧分支', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'git.branch.delete', branch: 'feat/old' } });
+  const inbox = new Inbox({ store, guard: new Guard(store), attention: () => 'away', workspace: new Workspace([repo]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
+  const r = await inbox.publish({ type: 'decide', title: '删旧分支', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'git.branch.delete', branch: 'feat/old' } });
   assert.ok(r.ok);
   const item = store.getItem(r.ok ? r.itemId : '')!;
   assert.equal(JSON.parse(item.landing!).kind, 'git.branch.delete');
   // 分支动过：拒绝
   g(repo, 'checkout', '-q', 'feat/old'); writeFileSync(join(repo, 'f'), 'b'); g(repo, 'commit', '-qam', 'moved'); g(repo, 'checkout', '-q', 'main');
-  assert.match((landBranchDelete(JSON.parse(item.landing!)) as { why: string }).why, /动过/);
+  assert.match(((await executeRecipe(parseRecipe(item.landing!)!, EXEC)) as { why: string }).why, /动过/);
   g(repo, 'branch', '-f', 'feat/old', sha);
-  const out = applyReactions({ store, bus: new SignalBus(), guard: new Guard(store) }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
+  const out = await applyReactions({ store, bus: new SignalBus(), guard: new Guard(store), executors: EXEC }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
   assert.equal(out[0]?.ok, true, out[0]?.detail ?? '');
   assert.equal(g(repo, 'branch', '--list', 'feat/old'), '');
   assert.equal(JSON.parse(store.getItem(item.id)!.undo!).sha, sha);

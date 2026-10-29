@@ -6,7 +6,7 @@ import { obj, str, num, arr, bool, enumOf } from './types.ts';
 export const publish: ToolDef = {
   spec: {
     type: 'function', name: 'publish',
-    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动，daemon 附快进合并），要么带 action（daemon 能直接执行的动作，目前只有 {"kind":"git.branch.delete","branch":"…"} 删工作区仓库里的一条分支）；用户 Y 才落地；finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是梯子档位 0 到 4，守卫会按用户注意状态截断。',
+    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动，daemon 附快进合并，R1），要么带 action（daemon 能直接执行的动作）：git.branch.delete 删分支（R1）；git.push 推分支到 remote（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）；shell 在工作区某目录跑一条命令（给 undo_cmd 且对手认可是 R2，否则 R3）；http 请求（R3，主机要在用户的 allowed_hosts 里）。R2 要目标在那类能力上 ≥ L3，R3 还要对手复核通过、用户单独 confirm；对手否决会降权威，别拿没把握的动作去试。finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是梯子档位 0 到 4，守卫会按用户注意状态截断。',
     inputSchema: obj({
       type: enumOf(['decide', 'finding', 'candidate', 'status'], ''),
       title: str('一行'),
@@ -15,12 +15,17 @@ export const publish: ToolDef = {
       nudge: num('0 静默 1 环境 2 空档一行 3 投流 4 提醒', { minimum: 0, maximum: 4 }),
       goal_id: str(''),
       hand_id: str('decide 带手的改动时填'),
-      action: obj({ kind: enumOf(['git.branch.delete'], ''), repo: str('哪个仓库：名字或路径，工作区只有一个仓库时可不填'), branch: str('分支名') }, ['kind', 'branch']),
+      action: obj({
+        kind: enumOf(['git.branch.delete', 'git.push', 'shell', 'http'], ''),
+        repo: str('哪个仓库：名字或路径，工作区只有一个仓库时可不填'), branch: str('git.*：分支名'), remote: str('git.push：remote 名，默认 origin'),
+        cwd: str('shell：在哪个目录跑，须在工作区内，默认目标的仓库'), cmd: str('shell：命令'), undo_cmd: str('shell：能撤回它的命令'), network: bool('shell：要不要网'), expect: str('shell：输出里应含的一段文字，当后置条件'),
+        method: str('http：GET/POST/PUT/PATCH/DELETE'), url: str('http：完整 URL'), body: str('http：请求体'), expect_status: num('http：期望的状态码'),
+      }, ['kind']),
       source: str('来源，不超过一跳'),
       memory_ids: arr(str(''), '依据的记忆 id'),
     }, ['type', 'title', 'why_now', 'nudge']),
   },
-  handle(a, ctx) {
+  async handle(a, ctx) {
     if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
     return ctx.inbox.publish({
       type: a.type, title: String(a.title).trim(), detail: a.detail ?? null, whyNow: String(a.why_now), nudge: Math.round(a.nudge),

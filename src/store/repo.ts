@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 4;
+const SCHEMA_VERSION = 5;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -45,6 +45,7 @@ export class Store {
         if (version < 2) this.migrateV1();
         if (version < 3) { this.repairItemsFk(); this.rebuildAttention(); }
         if (version < 4) this.migrateV3();
+        if (version < 5) this.addColumn('items', 'adversary', 'TEXT');
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -81,12 +82,15 @@ export class Store {
     }
   }
 
+  private addColumn(table: string, col: string, decl: string): void {
+    if (this.hasTable(table) && !this.columns(table).includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`);
+  }
+
   // v3 → v4：条目记撤销时刻；手记仓库与机器验证结果
   private migrateV3(): void {
-    const add = (table: string, col: string, decl: string) => { if (this.hasTable(table) && !this.columns(table).includes(col)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${decl}`); };
-    add('items', 'undone_at', 'TEXT');
-    add('hands', 'repo', 'TEXT');
-    add('hands', 'verification', 'TEXT');
+    this.addColumn('items', 'undone_at', 'TEXT');
+    this.addColumn('hands', 'repo', 'TEXT');
+    this.addColumn('hands', 'verification', 'TEXT');
   }
 
   // items 的外键被 v2 迁移改成了指向已删除的 reports_v1：按现行 schema 重建 items，数据原样搬过去
@@ -240,14 +244,14 @@ export class Store {
       INSERT INTO items (
         id, type, goal_id, report_id, hand_id, status, title, detail, source, badges,
         r_level, capability, options, why_now, nudge, landing, undo,
-        reaction, reacted_at, undone_at, round_id, created_at, published_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reaction, reacted_at, undone_at, adversary, round_id, created_at, published_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       item.id, item.type, item.goalId ?? null, item.reportId ?? null, item.handId ?? null, item.status,
       item.title, item.detail ?? null, item.source ?? null, JSON.stringify(item.badges),
       item.rLevel ?? null, item.capability ?? null, item.options ? JSON.stringify(item.options) : null,
       item.whyNow ?? null, item.nudge ?? null, item.landing ?? null, item.undo ?? null,
-      item.reaction ?? null, item.reactedAt ?? null, item.undoneAt ?? null, null, item.createdAt, item.publishedAt ?? null
+      item.reaction ?? null, item.reactedAt ?? null, item.undoneAt ?? null, item.adversary ? JSON.stringify(item.adversary) : null, null, item.createdAt, item.publishedAt ?? null
     );
   }
 
@@ -612,6 +616,7 @@ export class Store {
       reaction: r.reaction,
       reactedAt: r.reacted_at,
       undoneAt: r.undone_at ?? null,
+      adversary: r.adversary ? JSON.parse(r.adversary) : null,
     };
   }
 

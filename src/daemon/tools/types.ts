@@ -31,11 +31,17 @@ export interface HandsPort {
   discard(handId: string, why: string): void;    // 删 worktree 与分支，手标为已处置
 }
 
-export type DecideAction = { kind: 'git.branch.delete'; repo?: string | null; branch: string };
+// 心智能请求 daemon 做的动作（architecture-v3 §7.3）：删分支、推送、命令、请求。档位与能力由 daemon 定，心智只能把档位往上调
+export interface DecideAction {
+  kind: 'git.branch.delete' | 'git.push' | 'shell' | 'http';
+  repo?: string | null; branch?: string | null; remote?: string | null;
+  cwd?: string | null; cmd?: string | null; undo_cmd?: string | null; network?: boolean | null; expect?: string | null;
+  method?: string | null; url?: string | null; body?: string | null; expect_status?: number | null;
+}
 
 // landing：daemon 自己的工具（update_goal 改总目标、升权限、request_guard_change）附的配方 JSON；chief 的 publish 工具不暴露这个字段
 export interface InboxPort {
-  publish(input: { type: 'decide' | 'finding' | 'candidate' | 'status'; title: string; detail: string | null; whyNow: string; nudge: number; goalId: string | null; handId: string | null; source: string | null; memoryIds: string[]; action?: DecideAction | null; landing?: string | null }): { ok: true; itemId: string } | { ok: false; rejected: string };
+  publish(input: { type: 'decide' | 'finding' | 'candidate' | 'status'; title: string; detail: string | null; whyNow: string; nudge: number; goalId: string | null; handId: string | null; source: string | null; memoryIds: string[]; action?: DecideAction | null; landing?: string | null }): Promise<{ ok: true; itemId: string; [k: string]: unknown } | { ok: false; rejected: string; [k: string]: unknown }>;
   ask(input: { question: string; options: string[]; why: string; nudge: number; goalId: string | null; blocking: boolean }): { ok: true; itemId: string; deliveredTo: 'terminal' | 'inbox' } | { ok: false; rejected: string };
   hold(itemId: string, until: string, why: string): { ok: true } | { ok: false; rejected: string };
   drop(itemId: string, why: string): { ok: true } | { ok: false; rejected: string };

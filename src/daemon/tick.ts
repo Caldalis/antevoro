@@ -12,13 +12,15 @@ import { WorktreeManager } from './worktree.ts';
 import { matchTriggers, coalesce, TriggerPort, type TriggerMatch } from './triggers.ts';
 import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention } from './attention.ts';
-import { applyReactions, applyUndo, applyGoalPatch, landItem, addUserGoal } from './reactions.ts';
+import { applyReactions, applyUndo, applyGoalPatch, applyConfirm, landItem, addUserGoal } from './reactions.ts';
+import { codexShellRunner, type Executors } from './landing/index.ts';
+import { Adversary } from './adversary.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { Workspace } from './workspace.ts';
 import { NudgeDeliverer } from './nudge.ts';
 import { reviewGoals } from './goals-review.ts';
-import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE } from './init.ts';
+import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE } from './init.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
 
@@ -49,6 +51,8 @@ export class Daemon {
   private appServer!: AppServer;
   private chief!: Chief;
   private hands!: HandManager;
+  private adversary!: Adversary;
+  private executors!: Executors;
   private triggers: TriggerPort;
   private spool: SpoolSource;
   private sources: WorkspaceSources;
@@ -71,13 +75,13 @@ export class Daemon {
     this.memory = new Memory(this.store, join(this.home, 'memory'));
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
-    const reactionDeps = () => ({ store: this.store, bus: this.bus, guard: this.guard, onLanded: (repo: string) => this.sources.noteLanded(repo) });
+    this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)) };
     this.inbox = new Inbox({
-      store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), log: this.log,
-      discardHand: (id, why) => this.hands?.discard(id, why), nudger, autoLand: (item, now) => landItem(reactionDeps(), item, now),
+      store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, log: this.log,
+      discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
     });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
-    this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => this.handleRequest(r));
+    this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r); });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
   }
 
@@ -116,9 +120,14 @@ export class Daemon {
     this.scheduleTick(1000);
   }
 
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo) }; }
+
   private async startAppServer(): Promise<void> {
     this.appServer = new AppServer({ codexHome: join(this.home, 'codex'), log: (l) => { if (!l.startsWith('>>') && !l.startsWith('<<')) this.log(l); } });
     await this.appServer.start();
+    if (this.adversary) this.adversary.swap(this.appServer);
+    else this.adversary = new Adversary({ appServer: this.appServer, config: this.cfg, charterPath: ADVERSARY_CHARTER_SOURCE, log: this.log });
+    (this.inbox as unknown as { d: { adversary: Adversary | null } }).d.adversary = this.adversary;
     this.hands = new HandManager({
       store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, workspace: this.workspace, codexHome: join(this.home, 'codex'),
       charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
@@ -126,7 +135,7 @@ export class Daemon {
   }
 
   private wireAppServer(): void {
-    this.appServer.onServerRequest('item/tool/call', async (p) => (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
+    this.appServer.onServerRequest('item/tool/call', async (p) => this.adversary.onToolCall(p) ?? (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
     this.appServer.onServerRequest('item/tool/requestUserInput', (p) => this.hands.onUserInputRequest(p));
     for (const m of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'applyPatchApproval', 'execCommandApproval']) {
       this.appServer.onServerRequest(m, () => ({ decision: 'decline' }));
@@ -134,6 +143,7 @@ export class Daemon {
     this.appServer.onNotification((method, params) => {
       this.chief.onNotification(method, params);
       this.hands.onNotification(method, params);
+      this.adversary.onNotification(method, params);
     });
     this.appServer.on('exit', () => { if (!this.stopped) void this.restartAppServer(); });
   }
@@ -174,18 +184,23 @@ export class Daemon {
 
   // ---- 外部请求：反应、立目标 ----
 
-  private handleRequest(req: SpoolRequest): void {
+  private async handleRequest(req: SpoolRequest): Promise<void> {
     let reply: unknown;
     try {
-      const deps = { store: this.store, bus: this.bus, guard: this.guard, onLanded: (repo: string) => this.sources.noteLanded(repo) };
+      const deps = this.reactionDeps();
       if (req.kind === 'react') {
-        const outcomes = applyReactions(deps, req);
+        const outcomes = await applyReactions(deps, req);
         for (const o of outcomes) this.log(`[react] ${o.reaction} ${o.itemId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
         this.inbox.renderBadge();
         syncConsolidationTrigger(this.store, this.guard, new Date());   // 用户可能 Y 了改 consolidationAt 的条目
         reply = outcomes;
+      } else if (req.kind === 'confirm') {
+        const o = await applyConfirm(deps, req);
+        this.log(`[confirm] ${o.itemId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
+        this.inbox.renderBadge();
+        reply = o;
       } else if (req.kind === 'undo') {
-        const o = applyUndo(deps, req);
+        const o = await applyUndo(deps, req);
         this.log(`[undo] ${o.itemId ?? '-'}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
         reply = o;
       } else if (req.kind === 'goal_patch') {

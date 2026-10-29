@@ -7,11 +7,14 @@ import { join } from 'node:path';
 import { Store } from '../src/store/repo.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { Guard } from '../src/daemon/guard.ts';
-import { land, undoLanding, parseUndo } from '../src/daemon/landing.ts';
+import { land, undoGit, parseUndo } from '../src/daemon/landing/index.ts';
 import { applyReactions, applyUndo, addUserGoal } from '../src/daemon/reactions.ts';
 import { bumpRecord, downgrade, consecutiveAccepts } from '../src/daemon/record.ts';
 import { defaultAuthority } from '../src/daemon/tools/goals.ts';
 import type { InboxItem } from '../src/shared/types.ts';
+
+// 测试用执行器：shell 直接本机跑
+const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync } = await import('node:child_process'); try { const stdout = execFileSync('/bin/zsh', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }; } catch (e) { const err = e as { status?: number; stdout?: string; stderr?: string }; return { exitCode: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '', durationMs: 1, timedOut: false }; } } };
 
 Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' });
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -42,12 +45,12 @@ test('落地带后置条件；撤销把分支拨回，手的提交留在 work/ �
   assert.equal(existsSync(wt), false);
   const u = parseUndo(JSON.stringify(r.undo))!;
   assert.equal(u.kind, 'git.reset');
-  const back = undoLanding(u);
+  const back = undoGit(u as never);
   assert.ok(back.ok, back.ok ? '' : back.why);
   assert.equal(git(repo, 'rev-parse', 'main'), before);
   assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'a\n', '用户 checkout 着 main，工作树也拨回了');
-  assert.equal(git(repo, 'rev-parse', branch), r.undo.kind === 'git.reset' ? r.undo.from : '', '手的提交留在 work/ 分支上');
-  assert.equal(undoLanding(u).ok, false, '已经拨回，再撤一次要拒绝');
+  assert.equal(git(repo, 'rev-parse', branch), r.undo?.kind === 'git.reset' ? r.undo.from : '', '手的提交留在 work/ 分支上');
+  assert.equal(undoGit(u as never).ok, false, '已经拨回，再撤一次要拒绝');
   // 分支又前进了：不敢自动拨
   writeFileSync(join(repo, 'g.txt'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'user moved');
   const r2 = land({ kind: 'git.merge', repo, worktree: wt, branch, into: 'main' });
@@ -75,7 +78,7 @@ test('战绩沿 serves 传到总目标；Y 记 lastAcceptedAt；E 与撤销降�
   store.close();
 });
 
-test('applyUndo：撤销最近一次落地，战绩 +undo、权威降级、发 user.reacted、不能撤两次', () => {
+test('applyUndo：撤销最近一次落地，战绩 +undo、权威降级、发 user.reacted、不能撤两次', async () => {
   const { repo, wt, branch, store } = repoWithWork();
   const bus = new SignalBus();
   const now = '2026-10-28T01:00:00.000Z';
@@ -83,13 +86,13 @@ test('applyUndo：撤销最近一次落地，战绩 +undo、权威降级、发 u
   store.insertItem(decideItem('d1', { kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }, top.id));
   const before = git(repo, 'rev-parse', 'main');
   const landed: string[] = [];
-  const out = applyReactions({ store, bus, guard: new Guard(store), onLanded: (r) => landed.push(r) }, { kind: 'react', id: 'r1', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
+  const out = await applyReactions({ store, bus, guard: new Guard(store), executors: EXEC, onLanded: (r) => landed.push(r) }, { kind: 'react', id: 'r1', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
   assert.equal(out[0]!.ok, true, out[0]!.detail);
   assert.match(out[0]!.detail, /后置条件/);
   assert.deepEqual(landed, [repo]);
   assert.equal(store.getGoal(top.id)!.record.Y, 1);
   bus.drain();
-  const u = applyUndo({ store, bus, guard: new Guard(store) }, { kind: 'undo', id: 'u1', itemId: null, note: '方向不对' });
+  const u = await applyUndo({ store, bus, guard: new Guard(store), executors: EXEC }, { kind: 'undo', id: 'u1', itemId: null, note: '方向不对' });
   assert.equal(u.ok, true, u.detail);
   assert.equal(git(repo, 'rev-parse', 'main'), before);
   const item = store.getItem('d1')!;
@@ -100,7 +103,7 @@ test('applyUndo：撤销最近一次落地，战绩 +undo、权威降级、发 u
   const sig = bus.drain().find((s) => s.type === 'user.reacted')!;
   assert.match(sig.summary, /撤销/); assert.match(sig.summary, /方向不对/);
   assert.equal(sig.salience, 3);
-  assert.equal(applyUndo({ store, bus, guard: new Guard(store) }, { kind: 'undo', id: 'u2', itemId: 'd1', note: '' }).ok, false);
+  assert.equal((await applyUndo({ store, bus, guard: new Guard(store), executors: EXEC }, { kind: 'undo', id: 'u2', itemId: 'd1', note: '' })).ok, false);
   const ep = store.listEpisodes({ kinds: ['reaction'], limit: 5 }).find((e) => /撤销/.test(e.text));
   assert.ok(ep, '撤销进经历');
   store.close();
@@ -111,7 +114,7 @@ test('用户 E 接手的 worktree 不被清扫，也不能被 discard_hand 清�
   const bus = new SignalBus();
   store.insertHand({ id: 'h-e', goalId: null, threadId: 't', state: 'finished', what: 'w', why: 'y', isolation: 'worktree', network: true, worktree: wt, branch, baseBranch: 'main', budgetTokens: null, tokensUsed: 0, startedAt: '2026-10-01T00:00:00Z', finishedAt: '2026-10-01T00:00:00Z', report: 'r', risk: null, changes: { modified: ['f.txt'], created: [], deleted: [], commits: [{ hash: 'a', message: 'm' }] }, turnId: null, wakeId: null, disposed: true, repo, verification: null });
   store.insertItem({ ...decideItem('d-e', { kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }, null), handId: 'h-e' });
-  const out = applyReactions({ store, bus, guard: new Guard(store) }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: 'd-e', reaction: 'E' }] });
+  const out = await applyReactions({ store, bus, guard: new Guard(store), executors: EXEC }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: 'd-e', reaction: 'E' }] });
   assert.equal(out[0]!.ok, true);
   assert.equal(existsSync(wt), true, 'E 之后 worktree 还在');
   const { HandManager } = await import('../src/daemon/hands.ts');

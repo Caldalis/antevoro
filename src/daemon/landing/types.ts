@@ -1,0 +1,98 @@
+import type { Capability, RLevel } from '../../shared/types.ts';
+
+// 落地配方（architecture-v3 §7.3）：会进入真实世界的副作用只能是这几种 daemon 能确定性执行、能分档、能撤销的原语。
+// 手造不出第八种；心智只能把档位往上调，不能往下调。
+
+export interface GitMergeRecipe { kind: 'git.merge'; repo: string; worktree: string; branch: string; into: string }
+export interface BranchDeleteRecipe { kind: 'git.branch.delete'; repo: string; branch: string; sha: string }
+export interface GitPushRecipe { kind: 'git.push'; repo: string; remote: string; branch: string; localSha: string; remoteSha: string | null; shared: boolean }
+export interface ShellRecipe { kind: 'shell'; cwd: string; cmd: string; undoCmd: string | null; network: boolean; expect: string | null }
+export interface HttpRecipe { kind: 'http'; method: string; url: string; body: string | null; expectStatus: number | null }
+export interface GoalPatchRecipe { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> }
+export interface GuardSetRecipe { kind: 'guard.set'; key: string; value: unknown }
+export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | GoalPatchRecipe | GuardSetRecipe;
+
+export interface GitResetUndo { kind: 'git.reset'; repo: string; branch: string; to: string; from: string; workBranch: string | null }
+export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
+export interface RemoteResetUndo { kind: 'git.remote.reset'; repo: string; remote: string; branch: string; to: string | null; from: string }   // to=null：远端原本没有这条分支，撤销即删
+export interface ShellUndo { kind: 'shell.undo'; cwd: string; cmd: string; network: boolean }
+export type Undo = GitResetUndo | BranchRestoreUndo | RemoteResetUndo | ShellUndo;
+
+export type LandResult = { ok: true; detail: string; undo: Undo | null; postcondition: string } | { ok: false; why: string; undone?: boolean };
+export type UndoResult = { ok: true; detail: string } | { ok: false; why: string };
+
+// 每种配方占哪类能力、默认哪一档（product-design §5.1、architecture §7.3 表）
+export function recipeCapability(r: Recipe): Capability | null {
+  switch (r.kind) {
+    case 'git.merge': return 'files_code';
+    case 'git.branch.delete': case 'git.push': return 'git';
+    case 'shell': return 'terminal';
+    case 'http': return 'browser';
+    default: return null;
+  }
+}
+
+export function defaultRLevel(r: Recipe): RLevel {
+  switch (r.kind) {
+    case 'git.merge': case 'git.branch.delete': case 'goal.patch': case 'guard.set': return 'R1';
+    case 'git.push': return r.shared ? 'R3' : 'R2';
+    case 'shell': return r.undoCmd ? 'R2' : 'R3';   // 有撤销命令且对手认可才算 R2；对手不认可由 inbox 抬回 R3
+    case 'http': return 'R3';
+  }
+}
+
+export const R_RANK: Record<RLevel, number> = { R1: 1, R2: 2, R3: 3 };
+export const maxR = (a: RLevel, b: RLevel): RLevel => (R_RANK[a] >= R_RANK[b] ? a : b);
+
+export function describeRecipe(r: Recipe): string {
+  switch (r.kind) {
+    case 'git.merge': return `快进合并：${r.branch} → ${r.into}（${r.repo}）`;
+    case 'git.branch.delete': return `删分支 ${r.branch}（${r.repo}，现在在 ${r.sha.slice(0, 7)}）`;
+    case 'git.push': return `推送：${r.branch}（${r.localSha.slice(0, 7)}）→ ${r.remote}/${r.branch}（远端${r.remoteSha ? `现在在 ${r.remoteSha.slice(0, 7)}` : '还没有这条分支'}）${r.shared ? '；共享分支，无撤销' : ''}`;
+    case 'shell': return `在 ${r.cwd} 执行：${r.cmd}${r.undoCmd ? `\n撤销命令：${r.undoCmd}` : '\n没有撤销命令'}${r.network ? '（开网）' : '（不开网）'}`;
+    case 'http': return `${r.method} ${r.url}${r.body ? `\n请求体：${r.body.slice(0, 500)}` : ''}；无撤销`;
+    case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
+    case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
+  }
+}
+
+export function describeUndo(u: Undo | null): string {
+  if (!u) return '无撤销';
+  switch (u.kind) {
+    case 'git.reset': return `${u.branch} 拨回 ${u.to.slice(0, 7)}`;
+    case 'git.branch.restore': return `重建分支 ${u.branch} 于 ${u.sha.slice(0, 7)}`;
+    case 'git.remote.reset': return u.to ? `${u.remote}/${u.branch} 拨回 ${u.to.slice(0, 7)}` : `删掉 ${u.remote}/${u.branch}`;
+    case 'shell.undo': return `在 ${u.cwd} 执行：${u.cmd}`;
+  }
+}
+
+export function parseRecipe(raw: string | null | undefined): Recipe | null {
+  if (!raw) return null;
+  let r: Partial<Record<string, unknown>>;
+  try { r = JSON.parse(raw) as Partial<Record<string, unknown>>; } catch { return null; }
+  const s = (k: string) => (typeof r[k] === 'string' ? (r[k] as string) : null);
+  switch (r.kind) {
+    case 'git.merge': return s('repo') && s('worktree') && s('branch') && s('into') ? { kind: 'git.merge', repo: s('repo')!, worktree: s('worktree')!, branch: s('branch')!, into: s('into')! } : null;
+    case 'git.branch.delete': return s('repo') && s('branch') && s('sha') ? { kind: 'git.branch.delete', repo: s('repo')!, branch: s('branch')!, sha: s('sha')! } : null;
+    case 'git.push': return s('repo') && s('remote') && s('branch') && s('localSha') ? { kind: 'git.push', repo: s('repo')!, remote: s('remote')!, branch: s('branch')!, localSha: s('localSha')!, remoteSha: s('remoteSha'), shared: !!r.shared } : null;
+    case 'shell': return s('cwd') && s('cmd') ? { kind: 'shell', cwd: s('cwd')!, cmd: s('cmd')!, undoCmd: s('undoCmd'), network: !!r.network, expect: s('expect') } : null;
+    case 'http': return s('method') && s('url') ? { kind: 'http', method: s('method')!, url: s('url')!, body: s('body'), expectStatus: typeof r.expectStatus === 'number' ? r.expectStatus : null } : null;
+    case 'goal.patch': return s('goalId') && r.patch && typeof r.patch === 'object' ? { kind: 'goal.patch', goalId: s('goalId')!, patch: r.patch as Record<string, unknown> } : null;
+    case 'guard.set': return s('key') ? { kind: 'guard.set', key: s('key')!, value: r.value } : null;
+    default: return null;
+  }
+}
+
+export function parseUndo(raw: string | null | undefined): Undo | null {
+  if (!raw) return null;
+  let u: Partial<Record<string, unknown>>;
+  try { u = JSON.parse(raw) as Partial<Record<string, unknown>>; } catch { return null; }
+  const s = (k: string) => (typeof u[k] === 'string' ? (u[k] as string) : null);
+  switch (u.kind) {
+    case 'git.reset': return s('repo') && s('branch') && s('to') && s('from') ? { kind: 'git.reset', repo: s('repo')!, branch: s('branch')!, to: s('to')!, from: s('from')!, workBranch: s('workBranch') } : null;
+    case 'git.branch.restore': return s('repo') && s('branch') && s('sha') ? { kind: 'git.branch.restore', repo: s('repo')!, branch: s('branch')!, sha: s('sha')! } : null;
+    case 'git.remote.reset': return s('repo') && s('remote') && s('branch') && s('from') ? { kind: 'git.remote.reset', repo: s('repo')!, remote: s('remote')!, branch: s('branch')!, to: s('to'), from: s('from')! } : null;
+    case 'shell.undo': return s('cwd') && s('cmd') ? { kind: 'shell.undo', cwd: s('cwd')!, cmd: s('cmd')!, network: !!u.network } : null;
+    default: return null;
+  }
+}

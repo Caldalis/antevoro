@@ -1,17 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import type { GitMergeRecipe, BranchDeleteRecipe, GitPushRecipe, GitResetUndo, BranchRestoreUndo, RemoteResetUndo, LandResult, UndoResult } from './types.ts';
 
-// 落地与撤销（architecture-v3 §7.3）：用户 Y 之后 daemon 做的确定性动作。不调模型。
-// 每种配方：校验、执行、后置条件、撤销说明。后置条件不过就当场撤销，交回给用户。
-
-export interface GitLanding { kind: 'git.merge'; repo: string; worktree: string; branch: string; into: string }
-export interface GitUndo { kind: 'git.reset'; repo: string; branch: string; to: string; from: string; workBranch: string | null }
-export interface BranchDeleteLanding { kind: 'git.branch.delete'; repo: string; branch: string; sha: string }
-export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
-export type Undo = GitUndo | BranchRestoreUndo;
-
-export type LandResult = { ok: true; detail: string; undo: Undo; postcondition: string } | { ok: false; why: string; undone?: boolean };
-export type UndoResult = { ok: true; detail: string } | { ok: false; why: string };
+// git 类配方（architecture-v3 §7.3）：快进合并、删分支、推送。校验、执行、后置条件、撤销都在这里，不调模型。
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -25,28 +16,6 @@ const errText = (e: unknown): string => {
   return (x.stderr || x.message || String(e)).toString().trim().split('\n').slice(-3).join(' ');
 };
 
-export function parseLanding(raw: string | null | undefined): GitLanding | null {
-  if (!raw) return null;
-  try {
-    const l = JSON.parse(raw) as Partial<GitLanding>;
-    if (l.kind === 'git.merge' && typeof l.repo === 'string' && typeof l.worktree === 'string'
-      && typeof l.branch === 'string' && typeof l.into === 'string') {
-      return l as GitLanding;
-    }
-  } catch { /* 坏 JSON 当作没有落地说明 */ }
-  return null;
-}
-
-export function parseUndo(raw: string | null | undefined): Undo | null {
-  if (!raw) return null;
-  try {
-    const u = JSON.parse(raw) as { kind?: string; repo?: string; branch?: string; to?: string; from?: string; sha?: string; workBranch?: string | null };
-    if (u.kind === 'git.reset' && typeof u.repo === 'string' && typeof u.branch === 'string' && typeof u.to === 'string' && typeof u.from === 'string') return { kind: 'git.reset', repo: u.repo, branch: u.branch, to: u.to, from: u.from, workBranch: u.workBranch ?? null };
-    if (u.kind === 'git.branch.restore' && typeof u.repo === 'string' && typeof u.branch === 'string' && typeof u.sha === 'string') return { kind: 'git.branch.restore', repo: u.repo, branch: u.branch, sha: u.sha };
-  } catch { /* 坏 JSON */ }
-  return null;
-}
-
 // 某分支当前在哪个工作树里被 checkout（没有则 null）
 function checkedOutAt(repo: string, branch: string): string | null {
   const out = tryGit(repo, 'worktree', 'list', '--porcelain') ?? '';
@@ -59,7 +28,7 @@ function checkedOutAt(repo: string, branch: string): string | null {
   return null;
 }
 
-export function land(l: GitLanding): LandResult {
+export function land(l: GitMergeRecipe): LandResult {
   const to = tryGit(l.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${l.branch}`);
   if (!to) return { ok: false, why: `工作分支 ${l.branch} 不存在了` };
   const from = tryGit(l.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${l.into}`);
@@ -88,11 +57,11 @@ export function land(l: GitLanding): LandResult {
     }
   }
 
-  const undo: GitUndo = { kind: 'git.reset', repo: l.repo, branch: l.into, to: from, from: to, workBranch: l.branch };
+  const undo: GitResetUndo = { kind: 'git.reset', repo: l.repo, branch: l.into, to: from, from: to, workBranch: l.branch };
   // 后置条件：分支确实指到了手的提交；用户 checkout 着的话，工作树的 HEAD 也跟上了且没有留下冲突
   const post = mergePostcondition(l, to, at);
   if (!post.ok) {
-    const u = undoLanding(undo);
+    const u = undoGit(undo);
     return { ok: false, why: `后置条件不过：${post.why}；${u.ok ? `已自动撤销（${u.detail}）` : `自动撤销也失败了：${u.why}`}`, undone: u.ok };
   }
 
@@ -105,7 +74,7 @@ export function land(l: GitLanding): LandResult {
   };
 }
 
-function mergePostcondition(l: GitLanding, to: string, at: string | null): { ok: true; detail: string } | { ok: false; why: string } {
+function mergePostcondition(l: GitMergeRecipe, to: string, at: string | null): { ok: true; detail: string } | { ok: false; why: string } {
   const now = tryGit(l.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${l.into}`);
   if (now !== to) return { ok: false, why: `${l.into} 现在在 ${(now ?? '?').slice(0, 7)}，不是 ${to.slice(0, 7)}` };
   if (at) {
@@ -117,7 +86,8 @@ function mergePostcondition(l: GitLanding, to: string, at: string | null): { ok:
 }
 
 // 撤销（§7.3 表）。git.reset：把分支拨回合并前，手的提交留在一条 work/ 分支上，不丢；分支被 checkout 时只在已跟踪文件干净时动
-export function undoLanding(u: Undo): UndoResult {
+export function undoGit(u: GitResetUndo | BranchRestoreUndo | RemoteResetUndo): UndoResult {
+  if (u.kind === 'git.remote.reset') return undoPush(u);
   if (u.kind === 'git.branch.restore') {
     if (tryGit(u.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${u.branch}`)) return { ok: false, why: `分支 ${u.branch} 已经存在` };
     try { git(u.repo, 'branch', u.branch, u.sha); } catch (e) { return { ok: false, why: `恢复失败：${errText(e)}` }; }
@@ -141,15 +111,6 @@ export function undoLanding(u: Undo): UndoResult {
   return { ok: true, detail: `${u.branch}：${u.from.slice(0, 7)} → ${u.to.slice(0, 7)}${kept}` };
 }
 
-export function parseBranchDelete(raw: string | null | undefined): BranchDeleteLanding | null {
-  if (!raw) return null;
-  try {
-    const l = JSON.parse(raw) as Partial<BranchDeleteLanding>;
-    if (l.kind === 'git.branch.delete' && typeof l.repo === 'string' && typeof l.branch === 'string' && typeof l.sha === 'string') return l as BranchDeleteLanding;
-  } catch { /* 坏 JSON */ }
-  return null;
-}
-
 // 准备时核对过的分支：删之前再核一次它没动过、没被 checkout
 export function validateBranchDelete(repo: string, branch: string, currentBranch: string | null): { ok: true; sha: string } | { ok: false; why: string } {
   if (!branch || /^(main|master)$/.test(branch) || branch === currentBranch) return { ok: false, why: `不能删 ${branch || '空分支名'}：是主分支或当前分支` };
@@ -160,7 +121,7 @@ export function validateBranchDelete(repo: string, branch: string, currentBranch
   return { ok: true, sha };
 }
 
-export function landBranchDelete(l: BranchDeleteLanding): LandResult {
+export function landBranchDelete(l: BranchDeleteRecipe): LandResult {
   const cur = tryGit(l.repo, 'symbolic-ref', '--short', 'HEAD');
   const v = validateBranchDelete(l.repo, l.branch, cur);
   if (!v.ok) return v;
@@ -175,4 +136,66 @@ export function discard(repo: string, worktree: string, branch: string): void {
   if (existsSync(worktree)) tryGit(repo, 'worktree', 'remove', '--force', worktree);
   tryGit(repo, 'worktree', 'prune');
   tryGit(repo, 'branch', '-D', branch);
+}
+
+// ---- 推送 ----
+
+// 准备时核对：remote 在仓库里、分支存在；远端有没有这条分支、它是不是本地的祖先。共享 = 主分支，或远端有本地没有的提交（推上去就是改写别人的）
+export function validatePush(repo: string, remote: string | null | undefined, branch: string | null | undefined): { ok: true; recipe: GitPushRecipe } | { ok: false; why: string } {
+  const rem = (remote ?? 'origin').trim();
+  const br = (branch ?? '').trim();
+  if (!br) return { ok: false, why: '要推哪条分支' };
+  const remotes = (tryGit(repo, 'remote') ?? '').split('\n').filter(Boolean);
+  if (!remotes.includes(rem)) return { ok: false, why: `仓库里没有叫 ${rem} 的 remote（有：${remotes.join('、') || '无'}）` };
+  const localSha = tryGit(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${br}`);
+  if (!localSha) return { ok: false, why: `本地没有分支 ${br}` };
+  const ls = tryGit(repo, 'ls-remote', '--heads', rem, br);
+  if (ls === null) return { ok: false, why: `连不上 ${rem}` };
+  const remoteSha = ls.split('\t')[0]?.trim() || null;
+  if (remoteSha === localSha) return { ok: false, why: `${rem}/${br} 已经在 ${localSha.slice(0, 7)}，没什么可推` };
+  const protectedBranch = /^(main|master|develop|release\/.*)$/.test(br);
+  let shared = protectedBranch;
+  if (remoteSha) {
+    const have = tryGit(repo, 'cat-file', '-e', `${remoteSha}^{commit}`);
+    if (have === null) shared = true;   // 远端有本地不认识的提交
+    else if (tryGit(repo, 'merge-base', '--is-ancestor', remoteSha, localSha) === null) shared = true;   // 不是快进
+  }
+  return { ok: true, recipe: { kind: 'git.push', repo, remote: rem, branch: br, localSha, remoteSha, shared } };
+}
+
+export function landPush(r: GitPushRecipe): LandResult {
+  const localNow = tryGit(r.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${r.branch}`);
+  if (localNow !== r.localSha) return { ok: false, why: `本地 ${r.branch} 在准备之后动过（${r.localSha.slice(0, 7)} → ${(localNow ?? '?').slice(0, 7)}），不推；让心智重新核对` };
+  const ls = tryGit(r.repo, 'ls-remote', '--heads', r.remote, r.branch);
+  if (ls === null) return { ok: false, why: `连不上 ${r.remote}` };
+  const remoteNow = ls.split('\t')[0]?.trim() || null;
+  if (remoteNow !== r.remoteSha) return { ok: false, why: `${r.remote}/${r.branch} 在准备之后动过（${(r.remoteSha ?? '无').slice(0, 7)} → ${(remoteNow ?? '无').slice(0, 7)}），不推` };
+  const lease = r.remoteSha ? `--force-with-lease=refs/heads/${r.branch}:${r.remoteSha}` : `--force-with-lease=refs/heads/${r.branch}:`;
+  try { git(r.repo, 'push', lease, r.remote, `${r.branch}:refs/heads/${r.branch}`); } catch (e) { return { ok: false, why: `推送失败：${errText(e)}` }; }
+  const after = (tryGit(r.repo, 'ls-remote', '--heads', r.remote, r.branch) ?? '').split('\t')[0]?.trim() || null;
+  if (after !== r.localSha) return { ok: false, why: `后置条件不过：推完远端在 ${(after ?? '无').slice(0, 7)}，不是 ${r.localSha.slice(0, 7)}` };
+  return {
+    ok: true, detail: `${r.remote}/${r.branch}：${r.remoteSha ? r.remoteSha.slice(0, 7) : '（无）'} → ${r.localSha.slice(0, 7)}`,
+    undo: r.shared ? null : { kind: 'git.remote.reset', repo: r.repo, remote: r.remote, branch: r.branch, to: r.remoteSha, from: r.localSha },
+    postcondition: `${r.remote}/${r.branch} 指向 ${r.localSha.slice(0, 7)}`,
+  };
+}
+
+// 无人共享的分支才有撤销：远端原本没有就删掉，原本在 X 就拨回 X；远端又动过就不敢动
+function undoPush(u: RemoteResetUndo): UndoResult {
+  const now = (tryGit(u.repo, 'ls-remote', '--heads', u.remote, u.branch) ?? '').split('\t')[0]?.trim() || null;
+  if (now !== u.from) return { ok: false, why: `${u.remote}/${u.branch} 在推送之后又动过（现在 ${(now ?? '无').slice(0, 7)}），不敢自动拨回` };
+  try {
+    if (u.to) git(u.repo, 'push', `--force-with-lease=refs/heads/${u.branch}:${u.from}`, u.remote, `${u.to}:refs/heads/${u.branch}`);
+    else git(u.repo, 'push', u.remote, `:refs/heads/${u.branch}`);
+  } catch (e) { return { ok: false, why: `拨回失败：${errText(e)}` }; }
+  return { ok: true, detail: u.to ? `${u.remote}/${u.branch}：${u.from.slice(0, 7)} → ${u.to.slice(0, 7)}` : `已删掉 ${u.remote}/${u.branch}（推送前它不存在）` };
+}
+
+// confirm 预览用：这次推送会带上哪些提交
+export function pushPreview(r: GitPushRecipe): string {
+  // 远端还没有这条分支：要推的是远端任何分支都没有的提交
+  const log = (r.remoteSha ? tryGit(r.repo, 'log', '--format=%h %s', '--max-count=30', `${r.remoteSha}..${r.localSha}`) : tryGit(r.repo, 'log', '--format=%h %s', '--max-count=30', r.localSha, '--not', `--remotes=${r.remote}`)) ?? '';
+  const stat = r.remoteSha ? tryGit(r.repo, 'diff', '--stat', r.remoteSha, r.localSha) ?? '' : '';
+  return [`提交（${log.split('\n').filter(Boolean).length} 个）：`, log || '（无）', stat ? `\n${stat}` : ''].join('\n').trim();
 }

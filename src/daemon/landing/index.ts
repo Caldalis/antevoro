@@ -1,0 +1,32 @@
+import type { Recipe, Undo, LandResult, UndoResult } from './types.ts';
+import { land, landBranchDelete, landPush, undoGit, discard } from './git.ts';
+import { landShell, undoShell, type ShellRunner } from './shell.ts';
+import { landHttp } from './http.ts';
+
+export * from './types.ts';
+export { land, landBranchDelete, landPush, undoGit, validateBranchDelete, validatePush, pushPreview, discard } from './git.ts';
+export { validateShell, codexShellRunner, landShell, undoShell, type ShellRunner, type ShellRun } from './shell.ts';
+export { validateHttp, hostAllowed, landHttp } from './http.ts';
+
+// 落地与撤销的分发：会碰世界的配方都在这里过一遍；goal.patch 与 guard.set 改的是账本，由 reactions 自己处理
+export interface Executors { shell: ShellRunner; fetch?: typeof fetch }
+
+export async function executeRecipe(r: Recipe, ex: Executors): Promise<LandResult> {
+  switch (r.kind) {
+    case 'git.merge': return land(r);
+    case 'git.branch.delete': return landBranchDelete(r);
+    case 'git.push': return landPush(r);
+    case 'shell': return landShell(r, ex.shell);
+    case 'http': return landHttp(r, ex.fetch);
+    default: return { ok: false, why: `${r.kind} 不是会碰世界的配方` };
+  }
+}
+
+export async function executeUndo(u: Undo, ex: Executors): Promise<UndoResult> {
+  switch (u.kind) {
+    case 'git.reset': case 'git.branch.restore': case 'git.remote.reset': return undoGit(u);
+    case 'shell.undo': return undoShell(u, ex.shell);
+  }
+}
+
+export { discard as discardWorktree };

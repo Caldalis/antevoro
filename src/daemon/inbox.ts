@@ -3,17 +3,19 @@ import { join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
-import type { InboxItem, Attention, Nudge, Capability } from '../shared/types.ts';
+import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
-import { validateBranchDelete } from './landing.ts';
+import { validateBranchDelete, validatePush, validateShell, validateHttp, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
-import { bumpRecord, requireLevel, observeOnly, levelFor } from './record.ts';
+import { bumpRecord, requireLevel, observeOnly, levelFor, downgrade, consecutiveAccepts } from './record.ts';
 import type { Workspace } from './workspace.ts';
 import type { NudgeDeliverer } from './nudge.ts';
 import { repoOfWorktree } from './worktree.ts';
+import { needsReview, type Adversary, type Evidence } from './adversary.ts';
 import { execFileSync } from 'node:child_process';
 
 // 收件箱（architecture-v3 §8）：条目只能经心智的工具进来；decide 的落地配方由这里附，心智造不出来。
+// 条目的一生：pending →（机器 / 对手验证）→ 徽章就绪 → published → 用户 react。
 
 export interface InboxDeps {
   store: Store;
@@ -21,20 +23,25 @@ export interface InboxDeps {
   attention: () => Attention;
   workspace: Workspace;
   stateDir: string;
+  allowedHosts: string[];
   log: (line: string) => void;
   discardHand?: (handId: string, why: string) => void;   // 撤掉 decide 条目时顺手清它的 worktree
   nudger?: NudgeDeliverer | null;                        // 梯子第 3、4 档的投递
-  autoLand?: (item: InboxItem, now: string) => { ok: boolean; detail: string };   // L4：R1 动作不问就落地
+  adversary?: Adversary | null;                          // 对手复核
+  autoLand?: (item: InboxItem, now: string) => Promise<{ ok: boolean; detail: string }>;   // L4：R1 动作不问就落地
 }
 
 const FIXED_OPTIONS = ['都不对', '我自己说'];
 const IGNORED_AFTER_MS = 24 * 3_600_000;   // 发出去这么久用户都没反应，撤掉时算一次"被无视"，进战绩
+const PROMOTE_AFTER = 5;
+
+type Prepared = { recipe: Recipe; rLevel: RLevel; capability: Capability | null; badges: string[]; detail: string; evidence: Pick<Evidence, 'intent' | 'diff' | 'verification' | 'cwd'> };
 
 export class Inbox implements InboxPort {
   private d: InboxDeps;
   constructor(deps: InboxDeps) { this.d = deps; }
 
-  publish(input: Parameters<InboxPort['publish']>[0]) {
+  async publish(input: Parameters<InboxPort['publish']>[0]) {
     const now = new Date();
     const bad = (rejected: string) => ({ ok: false as const, rejected });
     if (!input.title.trim()) return bad('title 不能为空');
@@ -42,59 +49,38 @@ export class Inbox implements InboxPort {
     if (input.goalId && !this.d.store.getGoal(input.goalId)) return bad(`目标 ${input.goalId} 不存在`);
     const badges: string[] = [];
     let landing: string | null = null;
-    let rLevel: InboxItem['rLevel'] = null;
+    let rLevel: RLevel | null = null;
     let capability: Capability | null = null;
     let detail = input.detail;
     let handId = input.handId;
+    let prepared: Prepared | null = null;
     // 条目挂在哪个目标上决定战绩记给谁：心智没写就随手
-    let goalId = input.goalId ?? (handId ? this.d.store.getHand(handId)?.goalId ?? null : null);
+    const goalId = input.goalId ?? (handId ? this.d.store.getHand(handId)?.goalId ?? null : null);
 
     if (input.type === 'decide' && input.action) {
       if (handId) return bad('decide 的 hand_id 和 action 只能给一个');
-      if (input.action.kind !== 'git.branch.delete') return bad(`不认识的 action ${String((input.action as { kind: string }).kind)}`);
-      const r = this.d.workspace.resolveRepo(input.action.repo);
-      if (!r.ok) return bad(r.why);
-      let cur: string | null = null;
-      try { cur = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: r.repo.path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* detached */ }
-      const v = validateBranchDelete(r.repo.path, input.action.branch, cur);
-      if (!v.ok) return bad(v.why);
-      landing = JSON.stringify({ kind: 'git.branch.delete', repo: r.repo.path, branch: input.action.branch, sha: v.sha });
-      rLevel = 'R1';
-      capability = 'git';
-      badges.push('R1', '删分支');
-      detail = [input.detail ?? '', '', `落地：删除 ${r.repo.name} 的分支 ${input.action.branch}（现在在 ${v.sha.slice(0, 7)}）。可撤销：antevoro undo`].join('\n').trim();
+      const p = this.prepareAction(input, goalId);
+      if (!p.ok) return bad(p.why);
+      prepared = p.prepared;
     } else if (input.type === 'decide' && input.landing) {
       // daemon 自己的工具附的配方：goal.patch、guard.set。改的是账本不是世界，R1，不占能力
-      let kind = '';
-      try { kind = String((JSON.parse(input.landing) as { kind?: string }).kind ?? ''); } catch { return bad('内部配方不是合法 JSON'); }
-      if (kind !== 'goal.patch' && kind !== 'guard.set') return bad(`不认识的内部配方 ${kind}`);
+      const r = parseRecipe(input.landing);
+      if (!r || (r.kind !== 'goal.patch' && r.kind !== 'guard.set')) return bad('不认识的内部配方');
       landing = input.landing;
       rLevel = 'R1';
-      badges.push('R1', kind === 'goal.patch' ? '改目标' : '改守卫');
+      badges.push('R1', r.kind === 'goal.patch' ? '改目标' : '改守卫');
     } else if (input.type === 'decide') {
       if (!handId) return bad('decide 必须带 hand_id 或 action：要用户决定的只能是一只手准备好的东西，或 daemon 能直接执行的动作');
-      const h = this.d.store.getHand(handId);
-      if (!h) return bad(`手 ${handId} 不存在`);
-      if (h.state === 'working' || h.state === 'queued') return bad(`手 ${handId} 还在跑`);
-      if (!h.worktree || !h.branch || !h.baseBranch) return bad(`手 ${handId} 是只读的，没有可落地的改动`);
-      const repo = h.repo ?? repoOfWorktree(h.worktree);
-      if (!repo) return bad(`手 ${handId} 的 worktree 找不到所属仓库`);
-      const c = h.changes;
-      if (!c || (c.modified.length + c.created.length + c.deleted.length + c.commits.length) === 0) return bad(`手 ${handId} 没有改动`);
-      const risk = assessRisk(c);
-      if (risk.decision === 'reject') return bad(`手 ${handId} 的改动被风险规则拒绝：${risk.explanation}`);
-      const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.handId === handId);
-      if (dup) return bad(`手 ${handId} 已经有一条待决定的条目 ${dup.id}`);
-      landing = JSON.stringify({ kind: 'git.merge', repo, worktree: h.worktree, branch: h.branch, into: h.baseBranch });
-      rLevel = 'R1';
-      capability = 'files_code';
-      badges.push('R1', `风险 ${risk.level}`, verificationBadge(h.verification));
-      detail = [
-        input.detail ?? '', '', formatChanges(c), '',
-        `仓库: ${repo}`, `worktree: ${h.worktree}`, `branch: ${h.branch} → ${h.baseBranch}`, `风险：${risk.explanation}`,
-        `机器验证：${describeVerification(h.verification)}${h.verification && !h.verification.ok ? `\n${h.verification.tail}` : ''}`,
-        h.report ? `\n手的报告：\n${h.report}` : '',
-      ].join('\n').trim();
+      const p = this.prepareMerge(input, handId);
+      if (!p.ok) return bad(p.why);
+      prepared = p.prepared;
+    }
+    if (prepared) {
+      landing = JSON.stringify(prepared.recipe);
+      rLevel = prepared.rLevel;
+      capability = prepared.capability;
+      badges.push(...prepared.badges);
+      detail = prepared.detail;
     }
     if (input.type === 'finding') {
       if (!handId && !input.source && !input.memoryIds.length) badges.push('未验证');
@@ -109,39 +95,144 @@ export class Inbox implements InboxPort {
       const ctx = this.d.guard.context(now, this.d.attention());
       if (ctx.candidatesToday >= g.maxCandidatesPerDay) return bad(`今天的候选目标已达上限 ${g.maxCandidatesPerDay}`);
     }
-    // 权威（product-design §5.2）：decide 要 L2 以上；全 L0 的目标连建议都不发
-    if (input.type === 'decide' && capability) {
-      const denied = requireLevel(this.d.store, goalId, capability, 'L2', '端出要你决定的动作');
+    // 权威（product-design §5.2）：R1 要 L2（准备），R2、R3 要 L3（带批准执行）；全 L0 的目标连建议都不发
+    if (input.type === 'decide' && capability && rLevel) {
+      const need: Level = rLevel === 'R1' ? 'L2' : 'L3';
+      const denied = requireLevel(this.d.store, goalId, capability, need, `端出 ${rLevel} 的动作`);
       if (denied) return bad(denied);
     }
     if ((input.type === 'finding' || input.type === 'candidate') && observeOnly(this.d.store, goalId)) return bad(`目标 ${goalId ?? 'goal-help'} 的权威全是 L0：只能观察，不能建议。用户可以手动调回（antevoro goal authority ${goalId ?? 'goal-help'} files_code L1）`);
+
+    // 对手复核（§7.2）：R3 必过，R2 抽检，R1 只在该目标快要升级时
+    let adversary: InboxItem['adversary'] = null;
+    if (prepared && rLevel && capability) {
+      const promotable = consecutiveAccepts(this.d.store, goalId ?? 'goal-help') >= PROMOTE_AFTER - 1;
+      if (needsReview(rLevel, this.d.guard.values().adversaryR2Rate, promotable)) {
+        if (!this.d.adversary) {
+          if (rLevel === 'R3') return bad('R3 的动作必须经对手复核，但对手还没接上');
+        } else {
+          const g = goalId ? this.d.store.getGoal(goalId) : this.d.store.getGoal('goal-help');
+          const r = await this.d.adversary.review({ title: input.title.trim(), goal: g ? { statement: g.statement, hypothesis: g.hypothesis, authority: g.authority } : null, recipe: describeRecipe(prepared.recipe), rLevel, capability, ...prepared.evidence });
+          if (!r.ok) {
+            if (rLevel === 'R3') return bad(`R3 的动作必须经对手复核，这次没复核成：${r.why}。稍后再 publish 一次`);
+            badges.push('对手未裁');
+          } else {
+            adversary = r.verdict;
+            badges.push(r.verdict.verdict === 'approve' ? '对手✓' : '对手✗');
+            detail = `${detail ?? ''}\n\n对手（${r.verdict.model}，${Math.round(r.verdict.durationMs / 1000)} 秒）：${r.verdict.verdict === 'approve' ? '通过' : '不通过'}\n${r.verdict.reasons.map((x) => `- ${x}`).join('\n')}${r.verdict.unverifiable.length ? `\n验不了：${r.verdict.unverifiable.join('；')}` : ''}`.trim();
+            if (r.verdict.verdict === 'reject') {
+              // 复核不过：R3 不能端出去；R2、R1 也不端，战绩记一次、相关能力降一级（product-design §5.3）
+              bumpRecord(this.d.store, goalId, 'adversaryReject', now.toISOString());
+              const notes = downgrade(this.d.store, goalId, capability, `对手复核不过：${r.verdict.reasons[0] ?? ''}`, now.toISOString());
+              this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: handId ?? null, text: `对手否决了「${input.title.slice(0, 60)}」：${r.verdict.reasons.join('；').slice(0, 400)}${notes.length ? `。权威降级：${notes.join('，')}` : ''}`, meta: { adversary: r.verdict } });
+              return { ok: false as const, rejected: `对手复核不过，没有端给用户：${r.verdict.reasons.join('；').slice(0, 600)}${notes.length ? `。权威已降级：${notes.join('，')}` : ''}。修好再发，或 discard_hand`, adversary: r.verdict };
+            }
+            // shell 有撤销命令才算 R2 的前提是对手认可那条撤销命令；对手通过即认可
+          }
+        }
+      }
+      if (rLevel === 'R3' && !adversary) {
+        // 抽不到的情形只会是 R2/R1；R3 到这里必有裁决。保险起见再挡一次
+        return bad('R3 的动作没有对手裁决，不能端出去');
+      }
+    }
+
     const nudge = this.clampNudge(input.nudge, now);
     const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const item: InboxItem = {
       id, type: input.type, goalId, reportId: null, handId, status: 'published',
       title: input.title.trim(), detail, source: input.source ?? (handId ? `hand:${handId}` : 'chief'), badges, rLevel, capability,
       options: null, whyNow: input.whyNow, nudge: nudge as Nudge, landing, undo: null,
-      createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null,
+      createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary,
     };
     this.d.store.insertItem(item);
     if (handId) this.d.store.updateHand(handId, { disposed: true });
-    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」，第 ${nudge} 档。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge } });
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」${rLevel ? `（${rLevel}${adversary ? `，对手${adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}）` : ''}，第 ${nudge} 档。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge, rLevel } });
     // L4 自治：这类能力在这个目标上已被用户升到 L4，R1 动作不问就做，做完报告（§5.2）
     if (input.type === 'decide' && capability && rLevel === 'R1' && levelFor(this.d.store, goalId, capability).level === 'L4' && this.d.autoLand) {
-      const r = this.d.autoLand(this.d.store.getItem(id)!, now.toISOString());
+      const r = await this.d.autoLand(this.d.store.getItem(id)!, now.toISOString());
       const g = this.d.store.getGoal(goalId ?? 'goal-help');
       this.d.store.insertItem({
         id: `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId, reportId: null, handId: null, status: 'published',
         title: `${r.ok ? 'L4 已自动落地' : 'L4 自动落地失败'}：${input.title.trim().slice(0, 60)}`, detail: `${r.detail}\n\n${g?.note ?? ''}\n不想要就 antevoro undo；觉得范围不对就 antevoro goal authority ${goalId ?? 'goal-help'} ${capability} L3`.trim(),
         source: 'daemon', badges: ['L4'], rLevel: null, capability, options: null, whyNow: '这类动作你已授权不问就做', nudge: nudge as Nudge, landing: null, undo: null,
-        createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null,
+        createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary: null,
       });
       this.renderBadge();
       return { ok: true as const, itemId: id, nudge, badges, auto_landed: r.ok, detail: r.detail };
     }
     this.recordNudge(item, nudge, now);
     this.renderBadge();
-    return { ok: true as const, itemId: id, nudge, badges };
+    return { ok: true as const, itemId: id, nudge, badges, r_level: rLevel, ...(rLevel === 'R3' ? { note: 'R3：用户要单独 confirm，批量 Y 不执行' } : {}) };
+  }
+
+  // 一只手的实际改动 → git.merge（R1）
+  private prepareMerge(input: Parameters<InboxPort['publish']>[0], handId: string): { ok: true; prepared: Prepared } | { ok: false; why: string } {
+    const h = this.d.store.getHand(handId);
+    if (!h) return { ok: false, why: `手 ${handId} 不存在` };
+    if (h.state === 'working' || h.state === 'queued') return { ok: false, why: `手 ${handId} 还在跑` };
+    if (!h.worktree || !h.branch || !h.baseBranch) return { ok: false, why: `手 ${handId} 是只读的，没有可落地的改动` };
+    const repo = h.repo ?? repoOfWorktree(h.worktree);
+    if (!repo) return { ok: false, why: `手 ${handId} 的 worktree 找不到所属仓库` };
+    const c = h.changes;
+    if (!c || (c.modified.length + c.created.length + c.deleted.length + c.commits.length) === 0) return { ok: false, why: `手 ${handId} 没有改动` };
+    const risk = assessRisk(c);
+    if (risk.decision === 'reject') return { ok: false, why: `手 ${handId} 的改动被风险规则拒绝：${risk.explanation}` };
+    const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.handId === handId);
+    if (dup) return { ok: false, why: `手 ${handId} 已经有一条待决定的条目 ${dup.id}` };
+    const recipe: Recipe = { kind: 'git.merge', repo, worktree: h.worktree, branch: h.branch, into: h.baseBranch };
+    let diff: string | null = null;
+    try { diff = execFileSync('git', ['diff', `${h.baseBranch}...${h.branch}`], { cwd: repo, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); } catch { /* 拿不到就不给 */ }
+    const detail = [
+      input.detail ?? '', '', formatChanges(c), '',
+      `仓库: ${repo}`, `worktree: ${h.worktree}`, `branch: ${h.branch} → ${h.baseBranch}`, `风险：${risk.explanation}`,
+      `机器验证：${describeVerification(h.verification)}${h.verification && !h.verification.ok ? `\n${h.verification.tail}` : ''}`,
+      h.report ? `\n手的报告：\n${h.report}` : '',
+    ].join('\n').trim();
+    return { ok: true, prepared: { recipe, rLevel: 'R1', capability: 'files_code', badges: ['R1', `风险 ${risk.level}`, verificationBadge(h.verification)], detail, evidence: { intent: `${h.what}\n为什么：${h.why}`, diff, verification: h.verification ? `${describeVerification(h.verification)}\n${h.verification.tail}` : null, cwd: h.worktree } } };
+  }
+
+  // 心智请求的 daemon 动作：删分支（R1）、推送（R2/R3）、shell（R2/R3）、http（R3）
+  private prepareAction(input: Parameters<InboxPort['publish']>[0], goalId: string | null): { ok: true; prepared: Prepared } | { ok: false; why: string } {
+    const a = input.action!;
+    const goal = goalId ? this.d.store.getGoal(goalId) : null;
+    const repoFallback = goal?.roots.find((r) => this.d.workspace.repoFor(r)) ?? null;
+    const intent = `${input.title.trim()}\n${input.detail ?? ''}\n为什么现在：${input.whyNow}`;
+    if (a.kind === 'git.branch.delete') {
+      const r = this.d.workspace.resolveRepo(a.repo, repoFallback);
+      if (!r.ok) return { ok: false, why: r.why };
+      let cur: string | null = null;
+      try { cur = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { cwd: r.repo.path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* detached */ }
+      const v = validateBranchDelete(r.repo.path, a.branch ?? '', cur);
+      if (!v.ok) return { ok: false, why: v.why };
+      const recipe: Recipe = { kind: 'git.branch.delete', repo: r.repo.path, branch: a.branch!, sha: v.sha };
+      return { ok: true, prepared: { recipe, rLevel: 'R1', capability: 'git', badges: ['R1', '删分支'], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}。可撤销：antevoro undo`].join('\n').trim(), evidence: { intent, diff: null, verification: null, cwd: r.repo.path } } };
+    }
+    if (a.kind === 'git.push') {
+      const r = this.d.workspace.resolveRepo(a.repo, repoFallback);
+      if (!r.ok) return { ok: false, why: r.why };
+      const v = validatePush(r.repo.path, a.remote, a.branch);
+      if (!v.ok) return { ok: false, why: v.why };
+      const rLevel = defaultRLevel(v.recipe);
+      const preview = pushPreview(v.recipe);
+      let diff: string | null = null;
+      try { diff = execFileSync('git', ['diff', v.recipe.remoteSha ? `${v.recipe.remoteSha}..${v.recipe.localSha}` : `${v.recipe.localSha}~1..${v.recipe.localSha}`], { cwd: r.repo.path, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); } catch { /* 第一次推或没有父提交 */ }
+      return { ok: true, prepared: { recipe: v.recipe, rLevel, capability: 'git', badges: [rLevel, v.recipe.shared ? '共享分支' : '推送'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, preview, rLevel === 'R3' ? '\nR3：要你单独 confirm，批量 Y 不执行；共享分支推上去没有撤销' : '\n可撤销：antevoro undo（远端拨回）'].join('\n').trim(), evidence: { intent, diff: `${preview}\n\n${diff ?? ''}`, verification: null, cwd: r.repo.path } } };
+    }
+    if (a.kind === 'shell') {
+      const v = validateShell(this.d.workspace, a.cwd, a.cmd, repoFallback);
+      if (!v.ok) return { ok: false, why: v.why };
+      const recipe: Recipe = { kind: 'shell', cwd: v.cwd, cmd: String(a.cmd).trim(), undoCmd: a.undo_cmd?.trim() || null, network: !!a.network, expect: a.expect?.trim() || null };
+      const rLevel = defaultRLevel(recipe);
+      return { ok: true, prepared: { recipe, rLevel, capability: 'terminal', badges: [rLevel, '命令'], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, rLevel === 'R3' ? '\nR3（没有撤销命令）：要你单独 confirm，批量 Y 不执行' : '\n有撤销命令，对手认可后按 R2：Y 即执行，antevoro undo 跑撤销命令'].join('\n').trim(), evidence: { intent, diff: null, verification: null, cwd: v.cwd } } };
+    }
+    if (a.kind === 'http') {
+      const v = validateHttp(this.d.allowedHosts, a.method, a.url);
+      if (!v.ok) return { ok: false, why: v.why };
+      const recipe: Recipe = { kind: 'http', method: v.method, url: v.url, body: a.body ?? null, expectStatus: typeof a.expect_status === 'number' ? a.expect_status : null };
+      return { ok: true, prepared: { recipe, rLevel: 'R3', capability: 'browser', badges: ['R3', '请求'], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, '\nR3：要你单独 confirm，批量 Y 不执行；无撤销'].join('\n').trim(), evidence: { intent, diff: recipe.body, verification: null, cwd: null } } };
+    }
+    return { ok: false, why: `不认识的 action ${String((a as { kind: string }).kind)}` };
   }
 
   ask(input: Parameters<InboxPort['ask']>[0]) {
@@ -158,7 +249,7 @@ export class Inbox implements InboxPort {
       id, type: 'question', goalId: input.goalId, reportId: null, handId: null, status: 'published',
       title: input.question, detail: input.why, source: 'chief', badges: input.blocking ? ['阻塞'] : [], rLevel: null, capability: null,
       options, whyNow: input.why, nudge: nudge as Nudge, landing: null, undo: null,
-      createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null,
+      createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary: null,
     };
     this.d.store.insertItem(item);
     this.recordNudge(item, nudge, now);

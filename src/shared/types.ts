@@ -107,7 +107,10 @@ export interface InboxItem {
   reaction: string | null;          // 'Y' | 'N' | 'E' | 'L' | 'A' | 'B' | 'C' | 'D' | '=2' | '=0:…'
   reactedAt: string | null;
   undoneAt?: string | null;         // 落地之后被撤销（用户 undo 或后置条件失败）的时刻
+  adversary?: AdversaryVerdict | null;   // 对手复核的裁决（R3 必有，R2 抽检）
 }
+
+export interface AdversaryVerdict { verdict: 'approve' | 'reject'; reasons: string[]; checked: string[]; unverifiable: string[]; model: string; durationMs: number; tokens: number | null }
 
 
 export interface AttentionEntry {
@@ -140,6 +143,7 @@ export interface GuardValues {
   maxToolCallsPerWake: number;      // 一次唤醒的工具调用上限
   minTrialDays: number;             // 试用中的小目标多少天内不许改向；0 关掉
   consolidationAt: string;          // 每日整理的时刻，"HH:MM" 本地
+  adversaryR2Rate: number;          // R2 动作被对手抽检的比例，0 到 1；R3 必过，R1 不过
 }
 
 export const DEFAULT_GUARD: GuardValues = {
@@ -161,6 +165,7 @@ export const DEFAULT_GUARD: GuardValues = {
   maxToolCallsPerWake: 80,
   minTrialDays: 3,
   consolidationAt: '03:30',
+  adversaryR2Rate: 0.5,
 };
 
 

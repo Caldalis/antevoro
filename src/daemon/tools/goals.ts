@@ -44,7 +44,7 @@ export const proposeGoal: ToolDef = {
       why: str('为什么现在提'),
     }, ['kind', 'statement', 'why']),
   },
-  handle(a, ctx) {
+  async handle(a, ctx) {
     const statement = String(a.statement).trim();
     if (!statement) return { ok: false, rejected: 'statement 不能为空' };
     const now = ctx.now();
@@ -81,7 +81,7 @@ export const proposeGoal: ToolDef = {
     };
     ctx.store.insertGoal(goal);
     ctx.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智提出小目标 ${id}：${statement}（假设：${goal.hypothesis}）`, meta: { why: a.why } });
-    ctx.inbox?.publish({ type: 'status', title: `新的小目标：${statement}`, detail: `假设：${goal.hypothesis}\n服务于：${serves.join('、')}\n为什么：${a.why}`, whyNow: a.why, nudge: 0, goalId: id, handId: null, source: 'chief', memoryIds: [] });
+    await ctx.inbox?.publish({ type: 'status', title: `新的小目标：${statement}`, detail: `假设：${goal.hypothesis}\n服务于：${serves.join('、')}\n为什么：${a.why}`, whyNow: a.why, nudge: 0, goalId: id, handId: null, source: 'chief', memoryIds: [] });
     return { ok: true, goal_id: id, state: 'trial', trial_until: goal.trialUntil };
   },
 };
@@ -104,7 +104,7 @@ export const updateGoal: ToolDef = {
       why: str('为什么改'),
     }, ['id', 'patch', 'why']),
   },
-  handle(a, ctx) {
+  async handle(a, ctx) {
     const g = ctx.store.getGoal(a.id);
     if (!g) return { ok: false, rejected: `目标 ${a.id} 不存在` };
     if (a.patch.authority) return proposePromotion(a, g, ctx);
@@ -121,7 +121,7 @@ export const updateGoal: ToolDef = {
     const now = ctx.now();
     if (g.kind === 'top' && (patch.statement !== undefined || patch.state === 'archived' || patch.state === 'done')) {
       if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
-      const r = ctx.inbox.publish({
+      const r = await ctx.inbox.publish({
         type: 'decide', title: `改总目标「${g.statement.slice(0, 40)}」：${Object.entries(patch).map(([k, v]) => `${k} → ${JSON.stringify(v)}`).join('，')}`,
         detail: `为什么：${a.why}`, whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
         landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch }),
@@ -140,7 +140,7 @@ export const updateGoal: ToolDef = {
 
 // 升级要用户点头（product-design §5.3）：战绩够、只升一级、不越过所服务的总目标、支付发布永远不到 L4
 // 升回 L2 只是恢复默认的"准备"能力，用户 Y 一下就够；L3、L4 才要战绩
-function proposePromotion(a: any, g: Goal, ctx: ToolContext): ToolResult {
+async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<ToolResult> {
   const want = a.patch.authority as Record<string, unknown>;
   const accepts = consecutiveAccepts(ctx.store, g.id);
   const next: Record<string, Level> = { ...g.authority };
@@ -167,7 +167,7 @@ function proposePromotion(a: any, g: Goal, ctx: ToolContext): ToolResult {
   if (!changes.length) return { ok: false, rejected: 'authority 为空' };
   if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
   const scope = String(a.scope ?? '').trim();
-  const r = ctx.inbox.publish({
+  const r = await ctx.inbox.publish({
     type: 'decide', title: `给「${g.statement.slice(0, 30)}」升权限：${changes.join('，')}${scope ? `；范围：${scope}` : ''}`,
     detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}${scope ? `\n范围：${scope}` : ''}\n${Object.values(next).includes('L4') ? 'L4 的意思：这类动作在这个范围内它不再问你，做完报告。' : changes.some((c) => /→ L2$/.test(c)) ? 'L2 的意思：它可以在 worktree 里准备好改动，落地仍要你点头。' : ''}`.trim(),
     whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],

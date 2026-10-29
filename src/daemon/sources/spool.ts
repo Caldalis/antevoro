@@ -29,7 +29,10 @@ export interface UndoRequest { kind: 'undo'; id: string; itemId: string | null; 
 // 用户直接改目标账本：权威等级、状态
 export interface GoalPatchRequest { kind: 'goal_patch'; id: string; goalId: string; authority: Record<string, string> | null; state: string | null; note: string }
 
-export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest;
+// R3 的单独确认：CLI 打印完配方、改动与对手意见、再读到一次 Y 之后才写
+export interface ConfirmRequest { kind: 'confirm'; id: string; itemId: string }
+
+export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest;
 
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
@@ -49,7 +52,7 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -77,8 +80,8 @@ export class SpoolSource {
       const path = join(this.dir, f);
       try {
         const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
-        if (raw && (raw.kind === 'react' || raw.kind === 'goal_add' || raw.kind === 'undo' || raw.kind === 'goal_patch')) {
-          const req = raw.kind === 'react' ? toReactRequest(raw) : raw.kind === 'undo' ? toUndoRequest(raw) : raw.kind === 'goal_patch' ? toGoalPatchRequest(raw) : toGoalAddRequest(raw);
+        if (raw && (raw.kind === 'react' || raw.kind === 'goal_add' || raw.kind === 'undo' || raw.kind === 'goal_patch' || raw.kind === 'confirm')) {
+          const req = raw.kind === 'react' ? toReactRequest(raw) : raw.kind === 'undo' ? toUndoRequest(raw) : raw.kind === 'goal_patch' ? toGoalPatchRequest(raw) : raw.kind === 'confirm' ? toConfirmRequest(raw) : toGoalAddRequest(raw);
           if (req && this.onRequest) this.onRequest(req);
           else console.warn(`[spool] 丢弃无法处理的请求 ${f}`);
           n++;
@@ -130,6 +133,11 @@ function toGoalPatchRequest(r: Record<string, unknown>): GoalPatchRequest | null
   if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.goalId !== 'string') return null;
   const authority = r.authority && typeof r.authority === 'object' ? Object.fromEntries(Object.entries(r.authority as Record<string, unknown>).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.slice(0, 40), String(v).slice(0, 4)])) : null;
   return { kind: 'goal_patch', id: r.id, goalId: r.goalId.slice(0, 80), authority, state: typeof r.state === 'string' ? r.state.slice(0, 20) : null, note: typeof r.note === 'string' ? r.note.slice(0, 2000) : '' };
+}
+
+function toConfirmRequest(r: Record<string, unknown>): ConfirmRequest | null {
+  if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.itemId !== 'string' || !r.itemId) return null;
+  return { kind: 'confirm', id: r.id, itemId: r.itemId.slice(0, 80) };
 }
 
 function toSignal(raw: unknown, file: string): Signal | null {

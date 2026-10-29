@@ -9,6 +9,7 @@ import type { InboxItem } from '../shared/types.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
 import { renderStatus } from './status.ts';
 import { zshHook } from './hook.ts';
+import { renderConfirm, readConfirmLetter } from './confirm.ts';
 import { Workspace } from '../daemon/workspace.ts';
 import { latestLanded } from '../daemon/reactions.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -24,6 +25,7 @@ const LAST_INBOX = join(ANTEVORO_HOME, 'cli', 'last-inbox.json');
 const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'] as const;
 const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
 const HINT: Record<string, string> = { decide: 'Y/N/E/L', question: '=编号，或 =0 自己说', finding: 'A/B/C/D', candidate: 'Y/N', status: '' };
+const hintFor = (it: InboxItem): string => (it.type === 'decide' && it.rLevel === 'R3' ? 'confirm <n> / N / E / L' : HINT[it.type] ?? '');
 
 // 工作区：config 的 [workspaces] roots；没配就用当前仓库（或当前目录）
 function workspaceRoots(roots: string[]): string[] {
@@ -64,7 +66,7 @@ function showInbox(): void {
 function printLine(n: number, it: InboxItem): void {
   const held = it.status === 'held' ? '（以后）' : '';
   const badges = it.badges.length ? ` [${it.badges.join('] [')}]` : '';
-  console.log(`${String(n).padStart(2)}. [${TYPE_LABEL[it.type]}${HINT[it.type] ? ` ${HINT[it.type]}` : ''}]${held}${badges} ${it.title}`);
+  console.log(`${String(n).padStart(2)}. [${TYPE_LABEL[it.type]}${hintFor(it) ? ` ${hintFor(it)}` : ''}]${held}${badges} ${it.title}`);
   if (it.whyNow) console.log(`    为什么现在：${it.whyNow}`);
   if (it.type === 'question' && it.options?.length) it.options.forEach((o, k) => console.log(`    ${k + 1}) ${o}`));
 }
@@ -94,6 +96,25 @@ async function react(input: string): Promise<void> {
   if (!outcomes) { console.log('daemon 60 秒内没有回执。它在运行吗？请求留在 spool 里，daemon 起来后会处理'); return; }
   for (const o of outcomes) console.log(`${o.ok ? '✓' : '✗'} ${o.reaction} ${o.title.slice(0, 50)}：${o.detail}`);
   if (note) console.log(`已记下反馈：${note}`);
+}
+
+// R3：先看全貌，再单独 Y 一次
+async function confirm(n: number): Promise<void> {
+  const id = itemAt(n);
+  if (!id) { console.log(`没有第 ${n} 条：先运行 antevoro inbox`); process.exit(1); }
+  const store = openStore();
+  const it = store.getItem(id);
+  store.close();
+  if (!it) { console.log('这条已经不存在'); process.exit(1); }
+  if (it.type !== 'decide' || it.rLevel !== 'R3') { console.log(`第 ${n} 条不是 R3 的决定，用 antevoro react "${n}Y"`); process.exit(1); }
+  if (it.status !== 'published' && it.status !== 'held') { console.log(`这条已经处理过（${it.reaction ?? it.status}）`); process.exit(1); }
+  console.log(renderConfirm(it));
+  if (it.adversary?.verdict !== 'approve') { console.log('对手没有通过，这条不能执行'); process.exit(1); }
+  if (!(await readConfirmLetter())) { console.log('放弃，条目留在收件箱'); return; }
+  const reqId = writeSpoolRequest(SPOOL, { kind: 'confirm', itemId: it.id });
+  const r = await waitReply<{ ok: boolean; detail: string }>(reqId, 15 * 60_000);
+  if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
+  console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
 }
 
 async function undo(arg: string | undefined, note: string): Promise<void> {
@@ -245,6 +266,10 @@ switch (command) {
   case 'undo':
     await undo(sub, rest.join(' ').trim());
     break;
+  case 'confirm':
+    if (!sub || !/^\d+$/.test(sub)) { console.log('用法：antevoro confirm <n>（n 来自 antevoro inbox）'); process.exit(1); }
+    await confirm(Number(sub));
+    break;
   case 'metrics': metrics(sub); break;
   case 'status': status(); break;
   case 'hook':
@@ -269,6 +294,7 @@ switch (command) {
   goal authority <id> <能力> <L0-L4>   手动调权威；goal drop <id> 归档
   inbox / inbox show <n>  看收件箱 / 看一条的细节
   react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈
+  confirm <n>             R3 的单独确认：看配方、改动、对手意见，再 Y 一次
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
   status                  手、预算、守卫、注意状态、下次会醒
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率

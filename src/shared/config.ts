@@ -14,6 +14,7 @@ export interface AntevoroConfig {
   workspaces: { roots: string[]; excludedApps: string[] };
   chief: { rotate: 'daily' | 'never' };
   nudge: NudgeConfig;
+  landing: { allowedHosts: string[] };      // http 配方允许请求的主机；空即一律拒
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
 }
 
@@ -37,6 +38,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   const ws = obj(raw.workspaces);
   const chief = obj(raw.chief);
   const nudge = obj(raw.nudge);
+  const landing = obj(raw.landing);
   const guard: Record<string, number | string> = {};
   for (const [k, v] of Object.entries(obj(raw.guard))) {
     if (typeof v === 'number' || typeof v === 'string') guard[k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
@@ -50,6 +52,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
     },
     chief: { rotate: str(chief.rotate) === 'never' ? 'never' : 'daily' },
     nudge: { tier3: str(nudge.tier3) === 'lark' ? 'lark' : 'notification', larkChatId: str(nudge.lark_chat_id) ?? null, larkUserId: str(nudge.lark_user_id) ?? null },
+    landing: { allowedHosts: strs(landing.allowed_hosts) },
     guard,
   };
 }

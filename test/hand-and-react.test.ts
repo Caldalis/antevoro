@@ -8,10 +8,13 @@ import { parseReact, allowedReaction } from '../src/shared/react-syntax.ts';
 import { permissionFlags, permissionConfig, scrubEnv } from '../src/codex/permissions.ts';
 import { WorktreeManager } from '../src/daemon/worktree.ts';
 import { Guard } from '../src/daemon/guard.ts';
-import { land, parseLanding } from '../src/daemon/landing.ts';
+import { land, parseRecipe } from '../src/daemon/landing/index.ts';
 import { applyReactions } from '../src/daemon/reactions.ts';
 import { Store } from '../src/store/repo.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
+
+// 测试用执行器：shell 直接本机跑
+const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync } = await import('node:child_process'); try { const stdout = execFileSync('/bin/zsh', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }; } catch (e) { const err = e as { status?: number; stdout?: string; stderr?: string }; return { exitCode: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '', durationMs: 1, timedOut: false }; } } };
 
 // 测试里的 git 不读用户配置，也不跑用户的钩子
 const GIT_ENV = { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -76,17 +79,17 @@ test('land：快进合并，删掉 worktree 和分支，给出撤销点', () => 
   assert.equal(readFileSync(join(repo, 'f.txt'), 'utf8'), 'a\nb\n');
   assert.equal(existsSync(wt), false);
   assert.equal(git(repo, 'branch', '--list', branch), '');
-  if (r.ok && r.undo.kind === 'git.reset') assert.equal(r.undo.to, before);
+  if (r.ok && r.undo?.kind === 'git.reset') assert.equal(r.undo.to, before);
   rmSync(root, { recursive: true, force: true });
 });
 
-test('applyReactions：Y 落不了地时也发 user.reacted 信号并带原因', () => {
+test('applyReactions：Y 落不了地时也发 user.reacted 信号并带原因', async () => {
   const { root, repo, wt, branch } = repoWithWork();
   writeFileSync(join(repo, 'g.txt'), 'x'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'main moved');
   const store = new Store(join(root, 's.sqlite'));
   const bus = new SignalBus();
   store.insertItem({ id: 'd1', type: 'decide', goalId: null, reportId: null, handId: null, status: 'published', title: '改动', detail: null, source: null, badges: [], rLevel: null, capability: null, options: null, whyNow: null, nudge: 1, landing: JSON.stringify({ kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }), undo: null, createdAt: '', publishedAt: null, reaction: null, reactedAt: null });
-  const out = applyReactions({ store, bus, guard: new Guard(store) }, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
+  const out = await applyReactions({ store, bus, guard: new Guard(store), executors: EXEC }, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
   assert.equal(out[0]?.ok, false);
   assert.equal(store.getItem('d1')?.status, 'published', '条目仍开着');
   const sig = bus.drain()[0];
@@ -131,13 +134,13 @@ test('commitLeftovers：普通改动补提交，依赖目录拒绝且不提交',
   rmSync(root, { recursive: true, force: true });
 });
 
-test('parseLanding：坏输入返回 null', () => {
-  assert.equal(parseLanding(null), null);
-  assert.equal(parseLanding('{'), null);
-  assert.equal(parseLanding('{"kind":"deploy"}'), null);
+test('parseRecipe：坏输入返回 null', () => {
+  assert.equal(parseRecipe(null), null);
+  assert.equal(parseRecipe('{'), null);
+  assert.equal(parseRecipe('{"kind":"deploy"}'), null);
 });
 
-test('applyReactions：Y 落地、A 记为经历、错字母被拒、重复反应被拒、时机反馈入经历', () => {
+test('applyReactions：Y 落地、A 记为经历、错字母被拒、重复反应被拒、时机反馈入经历', async () => {
   const { root, repo, wt, branch } = repoWithWork();
   const store = new Store(join(root, 's.sqlite'));
   const bus = new SignalBus();
@@ -148,7 +151,7 @@ test('applyReactions：Y 落地、A 记为经历、错字母被拒、重复反�
   });
   item('d1', 'decide', JSON.stringify({ kind: 'git.merge', repo, worktree: wt, branch, into: 'main' }));
   item('f1', 'finding', null);
-  const out = applyReactions({ store, bus, guard: new Guard(store) }, {
+  const out = await applyReactions({ store, bus, guard: new Guard(store), executors: EXEC }, {
     kind: 'react', id: 'r1', note: '太早了',
     picks: [{ itemId: 'd1', reaction: 'Y' }, { itemId: 'f1', reaction: 'A' }, { itemId: 'f1', reaction: 'Y' }],
   });

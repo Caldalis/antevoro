@@ -3,10 +3,10 @@ import type { SignalBus } from './bus.ts';
 import type { Guard } from './guard.ts';
 import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
-import { land, discard, parseLanding, parseBranchDelete, parseUndo, landBranchDelete, undoLanding } from './landing.ts';
+import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { bumpRecord, downgrade, propagateAuthority } from './record.ts';
-import type { ReactRequest, UndoRequest, GoalPatchRequest } from './sources/spool.ts';
+import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest } from './sources/spool.ts';
 import { CAPABILITIES, type Capability, type Level } from '../shared/types.ts';
 
 // 反应的执行（architecture-v3 §8.3）。确定性，不调模型；daemon 是唯一调用者。
@@ -17,9 +17,9 @@ export interface ReactOutcome { itemId: string; title: string; reaction: string;
 const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
 
-export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; onLanded?: (repo: string) => void }
+export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void }
 
-export function applyReactions(deps: ReactionDeps, req: ReactRequest): ReactOutcome[] {
+export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Promise<ReactOutcome[]> {
   const { store, bus } = deps;
   const now = new Date().toISOString();
   const out: ReactOutcome[] = [];
@@ -29,8 +29,8 @@ export function applyReactions(deps: ReactionDeps, req: ReactRequest): ReactOutc
     if (!item) { out.push({ ...base, ok: false, detail: '条目不存在' }); continue; }
     if (!OPEN.includes(item.status)) { out.push({ ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` }); continue; }
     if (!allowedReaction(item.type, p.reaction, item.options?.length ?? 0)) { out.push({ ...base, ok: false, detail: `这类条目（${item.type}）不接受 ${p.reaction}` }); continue; }
-    if (item.rLevel === 'R3' && p.reaction === 'Y') { out.push({ ...base, ok: false, detail: 'R3 需要单独确认，批量 Y 不执行' }); continue; }
-    const r = applyOne(deps, item, p, now);
+    if (item.rLevel === 'R3' && p.reaction === 'Y') { out.push({ ...base, ok: false, detail: 'R3 需要单独确认：antevoro confirm <序号>，看完配方、改动和对手意见再 Y 一次' }); continue; }
+    const r = await applyOne(deps, item, p, now);
     out.push({ ...base, ...r });
     // 成功和失败都记：用户点了 Y 但落不了地（main 前进了、worktree 不干净），正是心智该知道的事
     store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户对「${item.title.slice(0, 80)}」（${item.type}）反应 ${p.reaction}${p.text ? `：${p.text}` : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: p.reaction, type: item.type, itemId: item.id, goalId: item.goalId, handId: item.handId, ok: r.ok } });
@@ -53,60 +53,73 @@ export function applyReactions(deps: ReactionDeps, req: ReactRequest): ReactOutc
   return out;
 }
 
-function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string): { ok: boolean; detail: string } {
+// R3 的单独确认（§8.3 confirm）：CLI 已打印配方、改动与对手意见并再读了一次 Y；这里只认 R3 且对手通过的条目
+export async function applyConfirm(deps: ReactionDeps, req: ConfirmRequest): Promise<ReactOutcome> {
+  const { store, bus } = deps;
+  const now = new Date().toISOString();
+  const item = store.getItem(req.itemId);
+  const base = { itemId: req.itemId, title: item?.title ?? '', reaction: 'Y' };
+  if (!item) return { ...base, ok: false, detail: '条目不存在' };
+  if (!OPEN.includes(item.status)) return { ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` };
+  if (item.type !== 'decide' || item.rLevel !== 'R3') return { ...base, ok: false, detail: '只有 R3 的决定走 confirm；其余用 react' };
+  if (item.adversary?.verdict !== 'approve') return { ...base, ok: false, detail: '这条没有对手复核通过的记录，不能执行' };
+  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
+  store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户单独确认了 R3「${item.title.slice(0, 80)}」。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok } });
+  bus.emit({ id: `confirm-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `confirm「${item.title.slice(0, 40)}」${r.ok ? '' : `（${r.detail}）`}`, salience: 2 });
+  return { ...base, ...r };
+}
+
+async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string): Promise<{ ok: boolean; detail: string }> {
   const { store } = deps;
   const close = (reaction: string, extra: Partial<InboxItem> = {}) => store.updateItem(item.id, { status: 'reacted', reaction, reactedAt: now, ...extra });
 
   if (item.type === 'decide') {
-    const landing = parseLandingAny(item.landing);
+    const recipe = parseRecipe(item.landing);
     if (p.reaction === 'L') { store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
-      if (!landing) return { ok: false, detail: '这条没有落地说明，无法执行' };
-      if (landing.kind === 'git.merge' || landing.kind === 'git.branch.delete') {
-        const r = landing.kind === 'git.merge' ? land(landing) : landBranchDelete(landing);
-        if (!r.ok) {
-          store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${now.slice(0, 16)}）：${r.why}` });
-          if (r.undone) {
-            // 落地了又被后置条件打回：算一次撤销，权威降一级（product-design §5.3）
-            bumpRecord(store, item.goalId, 'undo', now);
-            const notes = downgrade(store, item.goalId, item.capability, `后置条件失败：${r.why}`, now);
-            return { ok: false, detail: `落地失败：${r.why}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
-          }
-          return { ok: false, detail: `落地失败：${r.why}` };
+      if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
+      if (recipe.kind === 'goal.patch') {
+        const g = store.getGoal(recipe.goalId);
+        if (!g) return { ok: false, detail: `目标 ${recipe.goalId} 不存在了` };
+        store.updateGoal(g.id, { ...recipe.patch, history: [...g.history, { ts: now, by: 'user', patch: recipe.patch, why: '用户 Y 了心智的提议' }] } as Partial<Goal>);
+        close('Y');
+        const notes = recipe.patch.authority ? propagateAuthority(store, g.id, now, '用户 Y 了升级提议') : [];
+        return { ok: true, detail: `目标已改：${JSON.stringify(recipe.patch)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
+      }
+      if (recipe.kind === 'guard.set') {
+        deps.guard.set(recipe.key as never, recipe.value);
+        close('Y');
+        return { ok: true, detail: `守卫 ${recipe.key} 已改为 ${JSON.stringify(recipe.value)}` };
+      }
+      const r = await executeRecipe(recipe, deps.executors);
+      if (!r.ok) {
+        store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${now.slice(0, 16)}）：${r.why}` });
+        if (r.undone) {
+          // 落地了又被后置条件打回：算一次撤销，权威降一级（product-design §5.3）
+          bumpRecord(store, item.goalId, 'undo', now);
+          const notes = downgrade(store, item.goalId, item.capability, `后置条件失败：${r.why}`, now);
+          return { ok: false, detail: `落地失败：${r.why}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
         }
-        close('Y', { undo: JSON.stringify(r.undo) });
-        if (landing.kind === 'git.merge' && item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
-        bumpRecord(store, item.goalId, 'Y', now);
-        deps.onLanded?.(landing.repo);
-        return { ok: true, detail: `已落地，${r.detail}；后置条件：${r.postcondition}。撤销：antevoro undo` };
+        return { ok: false, detail: `落地失败：${r.why}` };
       }
-      if (landing.kind === 'goal.patch') {
-        const g = store.getGoal(landing.goalId);
-        if (!g) return { ok: false, detail: `目标 ${landing.goalId} 不存在了` };
-        store.updateGoal(g.id, { ...landing.patch, history: [...g.history, { ts: now, by: 'user', patch: landing.patch, why: '用户 Y 了心智的提议' }] } as Partial<Goal>);
-        close('Y');
-        const notes = landing.patch.authority ? propagateAuthority(store, g.id, now, '用户 Y 了升级提议') : [];
-        return { ok: true, detail: `目标已改：${JSON.stringify(landing.patch)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
-      }
-      if (landing.kind === 'guard.set') {
-        deps.guard.set(landing.key as never, landing.value);
-        close('Y');
-        return { ok: true, detail: `守卫 ${landing.key} 已改为 ${JSON.stringify(landing.value)}` };
-      }
-      return { ok: false, detail: `不认识的落地方式 ${String((landing as { kind: string }).kind)}` };
+      close('Y', { undo: r.undo ? JSON.stringify(r.undo) : null });
+      if (recipe.kind === 'git.merge' && item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
+      bumpRecord(store, item.goalId, 'Y', now);
+      if ('repo' in recipe) deps.onLanded?.(recipe.repo);
+      return { ok: true, detail: `已落地，${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}` };
     }
     if (p.reaction === 'N') {
-      if (landing?.kind === 'git.merge') discard(landing.repo, landing.worktree, landing.branch);
-      if (landing?.kind === 'git.branch.delete') { close('N'); bumpRecord(store, item.goalId, 'N', now); return { ok: true, detail: '不删，分支留着' }; }
+      if (recipe?.kind === 'git.merge') discardWorktree(recipe.repo, recipe.worktree, recipe.branch);
+      if (recipe?.kind === 'git.branch.delete') { close('N'); bumpRecord(store, item.goalId, 'N', now); return { ok: true, detail: '不删，分支留着' }; }
       if (item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
       close('N');
       bumpRecord(store, item.goalId, 'N', now);
-      return { ok: true, detail: landing?.kind === 'git.merge' ? '已丢弃，worktree 和分支已删除' : '已拒绝' };
+      return { ok: true, detail: recipe?.kind === 'git.merge' ? '已丢弃，worktree 和分支已删除' : '已拒绝' };
     }
     close('E');
     bumpRecord(store, item.goalId, 'E', now);
     const notes = downgrade(store, item.goalId, item.capability, '用户 E 接手', now);
-    const where = landing?.kind === 'git.merge' ? `交给你：cd ${landing.worktree}（分支 ${landing.branch}，从 ${landing.into} 出发）` : '交给你';
+    const where = recipe?.kind === 'git.merge' ? `交给你：cd ${recipe.worktree}（分支 ${recipe.branch}，从 ${recipe.into} 出发）` : '交给你';
     return { ok: true, detail: `${where}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
   }
 
@@ -140,8 +153,8 @@ function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][
 }
 
 // L4 自治：daemon 替用户 Y。走和 Y 一样的路，反应记 'auto'
-export function landItem(deps: ReactionDeps, item: InboxItem, now: string): { ok: boolean; detail: string } {
-  const r = applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
+export async function landItem(deps: ReactionDeps, item: InboxItem, now: string): Promise<{ ok: boolean; detail: string }> {
+  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
   if (r.ok) deps.store.updateItem(item.id, { reaction: 'auto' });
   deps.store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `L4 自动落地「${item.title.slice(0, 80)}」：${r.ok ? r.detail : `没有成功：${r.detail}`}`, meta: { reaction: 'auto', itemId: item.id, goalId: item.goalId, ok: r.ok } });
   return r;
@@ -180,43 +193,28 @@ export function applyGoalPatch(deps: ReactionDeps, req: GoalPatchRequest): { ok:
 }
 
 // 用户撤销一次已落地的决定（§7.3 撤销表）：拨回、战绩 +undo、权威降一级、进经历、叫醒心智
-export function applyUndo(deps: ReactionDeps, req: UndoRequest): { ok: boolean; itemId: string | null; title: string; detail: string } {
+export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{ ok: boolean; itemId: string | null; title: string; detail: string }> {
   const { store, bus } = deps;
   const now = new Date().toISOString();
   const item = req.itemId ? store.getItem(req.itemId) : latestLanded(store);
   if (!item) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
-  if (item.reaction !== 'Y' || !item.undo) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过，没什么可撤销' };
+  if (!['Y', 'auto'].includes(item.reaction ?? '') || !item.undo) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过，或落地的东西没有撤销（R3）' };
   if (item.undoneAt) return { ok: false, itemId: item.id, title: item.title, detail: `已经在 ${item.undoneAt.slice(0, 16)} 撤销过了` };
   const u = parseUndo(item.undo);
   if (!u) return { ok: false, itemId: item.id, title: item.title, detail: '撤销说明读不出来' };
-  const r = undoLanding(u);
+  const r = await executeUndo(u, deps.executors);
   store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户撤销了「${item.title.slice(0, 80)}」的落地${req.note ? `：${req.note}` : ''}。${r.ok ? r.detail : `没有撤销成功：${r.why}`}`, meta: { reaction: 'undo', itemId: item.id, goalId: item.goalId, ok: r.ok, note: req.note } });
   if (!r.ok) return { ok: false, itemId: item.id, title: item.title, detail: r.why };
   store.updateItem(item.id, { undoneAt: now });
   bumpRecord(store, item.goalId, 'undo', now);
   const notes = downgrade(store, item.goalId, item.capability, `用户撤销了「${item.title.slice(0, 40)}」`, now);
-  if (u.kind === 'git.reset') deps.onLanded?.(u.repo);
+  if ('repo' in u) deps.onLanded?.(u.repo);
   bus.emit({ id: `undo-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `撤销「${item.title.slice(0, 40)}」：${r.detail}${req.note ? `；用户说：${req.note}` : ''}${notes.length ? `；权威降级 ${notes.join('，')}` : ''}`, salience: 3 });
   return { ok: true, itemId: item.id, title: item.title, detail: `${r.detail}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
 }
 
 export function latestLanded(store: Store): InboxItem | null {
-  return store.listItems({ status: ['reacted'] }).filter((i) => i.reaction === 'Y' && i.undo && !i.undoneAt).sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
-}
-
-type AnyLanding = ReturnType<typeof parseLanding> | ReturnType<typeof parseBranchDelete> | { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> } | { kind: 'guard.set'; key: string; value: unknown };
-function parseLandingAny(raw: string | null | undefined): AnyLanding | null {
-  if (!raw) return null;
-  const git = parseLanding(raw);
-  if (git) return git;
-  const del = parseBranchDelete(raw);
-  if (del) return del;
-  try {
-    const l = JSON.parse(raw) as { kind?: string; goalId?: string; patch?: Record<string, unknown>; key?: string; value?: unknown };
-    if (l.kind === 'goal.patch' && typeof l.goalId === 'string' && l.patch && typeof l.patch === 'object') return { kind: 'goal.patch', goalId: l.goalId, patch: l.patch };
-    if (l.kind === 'guard.set' && typeof l.key === 'string') return { kind: 'guard.set', key: l.key, value: l.value };
-  } catch { /* 坏 JSON */ }
-  return null;
+  return store.listItems({ status: ['reacted'] }).filter((i) => ['Y', 'auto'].includes(i.reaction ?? '') && i.undo && !i.undoneAt).sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
 }
 
 // 用户说一句（goal add）：这就是确认，不用再 Y（product-design §3.3）

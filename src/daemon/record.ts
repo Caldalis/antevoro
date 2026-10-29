@@ -7,10 +7,11 @@ import { CAPABILITIES } from '../shared/types.ts';
 
 export type RecordKey = keyof GoalRecord;
 const LEVELS: Level[] = ['L0', 'L1', 'L2', 'L3', 'L4'];
+export const DEFAULT_GOAL = 'goal-help';
 
+// 没挂目标的条目归默认总目标"帮助我"（D52）：战绩、降级、权威校验都按它算
 export function goalAndTops(store: Store, goalId: string | null): Goal[] {
-  if (!goalId) return [];
-  const g = store.getGoal(goalId);
+  const g = store.getGoal(goalId ?? DEFAULT_GOAL);
   if (!g) return [];
   const out = [g];
   if (g.kind === 'small') for (const id of g.serves) { const t = store.getGoal(id); if (t) out.push(t); }
@@ -64,8 +65,6 @@ function noteDowngrade(store: Store, notes: string[], capability: Capability, go
 export const LEVEL_MEANING = 'L0 只看；L1 只建议（发现、候选目标）；L2 在 worktree 里准备好等你点头；L3 你点头后执行有代价的动作；L4 窄范围的可撤销动作不问就做、做完报告。';
 
 // 权威约束（product-design §5.2）：手能不能准备、条目能不能端出来，看目标在那类能力上的等级。没挂目标的按默认总目标算
-export const DEFAULT_GOAL = 'goal-help';
-
 export function levelFor(store: Store, goalId: string | null, capability: Capability): { goalId: string; level: Level } {
   const id = goalId ?? DEFAULT_GOAL;
   return { goalId: id, level: store.getGoal(id)?.authority[capability] ?? 'L0' };

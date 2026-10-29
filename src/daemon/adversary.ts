@@ -1,0 +1,130 @@
+import { readFileSync } from 'node:fs';
+import type { AppServer } from '../codex/appserver.ts';
+import type { AntevoroConfig } from '../shared/config.ts';
+import type { RLevel } from '../shared/types.ts';
+
+// 对手（architecture-v3 §7.2、product-design §5.4、§7.2）：另一家模型、独立的一次性只读线程，不继承准备者的上下文，只拿证据，只找反例。
+// R3 必过；R2 抽检；R1 不过，除非该目标正被考虑升 L4。裁决以动态工具 verdict 交回，模型不照做就算没裁决，R3 不能落地。
+
+export interface Evidence {
+  title: string;
+  goal: { statement: string; hypothesis: string | null; authority: Record<string, string> } | null;
+  intent: string;                    // 手的任务（what/why），不含它的报告与推理
+  recipe: string;                    // 落地配方的描述
+  rLevel: RLevel;
+  capability: string | null;
+  diff: string | null;               // 实际改动或推送内容
+  verification: string | null;       // daemon 自己跑的测试结果
+  cwd: string | null;                // 对手可以只读查看的目录
+}
+
+export interface Verdict { verdict: 'approve' | 'reject'; reasons: string[]; checked: string[]; unverifiable: string[]; model: string; durationMs: number; tokens: number | null }
+export type ReviewResult = { ok: true; verdict: Verdict } | { ok: false; why: string };
+
+const TIMEOUT_MS = 4 * 60_000;
+const DIFF_CAP = 60_000;
+
+const VERDICT_TOOL = {
+  type: 'function' as const, name: 'verdict',
+  description: '交出你的裁决。只能调一次。reject 的 reasons 必须具体到 diff 的行或配方的字段。',
+  inputSchema: {
+    type: 'object', additionalProperties: false, required: ['verdict', 'reasons', 'checked', 'unverifiable'],
+    properties: {
+      verdict: { type: 'string', enum: ['approve', 'reject'] },
+      reasons: { type: 'array', items: { type: 'string' }, description: '反例或问题；approve 时写你为什么找不到反例' },
+      checked: { type: 'array', items: { type: 'string' }, description: '你核对过的点' },
+      unverifiable: { type: 'array', items: { type: 'string' }, description: '只读沙箱里验不了的' },
+    },
+  },
+};
+
+export class Adversary {
+  private appServer: AppServer;
+  private config: AntevoroConfig;
+  private charterPath: string;
+  private log: (l: string) => void;
+  private pending = new Map<string, { resolve: (v: Omit<Verdict, 'model' | 'durationMs' | 'tokens'>) => void }>();
+  private tokens = new Map<string, number>();
+
+  constructor(deps: { appServer: AppServer; config: AntevoroConfig; charterPath: string; log: (l: string) => void }) {
+    this.appServer = deps.appServer; this.config = deps.config; this.charterPath = deps.charterPath; this.log = deps.log;
+  }
+
+  swap(appServer: AppServer): void { this.appServer = appServer; }
+
+  // app-server 的 item/tool/call 路由到这里：只认自己线程的 verdict
+  onToolCall(p: { threadId: string; tool: string; arguments: unknown }): { contentItems: Array<{ type: 'inputText'; text: string }>; success: boolean } | null {
+    const waiter = this.pending.get(p.threadId);
+    if (!waiter) return null;
+    if (p.tool !== 'verdict') return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: false, rejected: '你只有 verdict 这一个工具' }) }], success: true };
+    const a = (p.arguments ?? {}) as Partial<Verdict>;
+    const verdict = a.verdict === 'approve' || a.verdict === 'reject' ? a.verdict : null;
+    if (!verdict) return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: false, rejected: 'verdict 只能是 approve 或 reject' }) }], success: true };
+    const strs = (x: unknown) => (Array.isArray(x) ? x.map((s) => String(s).slice(0, 500)).slice(0, 20) : []);
+    waiter.resolve({ verdict, reasons: strs(a.reasons), checked: strs(a.checked), unverifiable: strs(a.unverifiable) });
+    this.pending.delete(p.threadId);
+    return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: true, note: '裁决已收到，可以结束' }) }], success: true };
+  }
+
+  onNotification(method: string, params: any): void {
+    const threadId: string | undefined = params?.threadId;
+    if (!threadId || !this.pending.has(threadId)) return;
+    if (method === 'thread/tokenUsage/updated') {
+      const total = params?.tokenUsage?.total?.totalTokens ?? params?.tokenUsage?.total?.total_tokens ?? null;
+      if (typeof total === 'number') this.tokens.set(threadId, total);
+    }
+  }
+
+  async review(e: Evidence): Promise<ReviewResult> {
+    const t0 = Date.now();
+    const model = this.config.models.adversary;
+    let threadId: string;
+    try {
+      const t = await this.appServer.threadStart({
+        model: model.model, modelProvider: model.provider, cwd: e.cwd ?? undefined, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true,
+        developerInstructions: readFileSync(this.charterPath, 'utf8'), dynamicTools: [VERDICT_TOOL],
+      });
+      threadId = t.thread.id;
+    } catch (err) {
+      return { ok: false, why: `对手线程起不来：${err instanceof Error ? err.message : String(err)}` };
+    }
+    const result = new Promise<Omit<Verdict, 'model' | 'durationMs' | 'tokens'> | null>((resolve) => {
+      this.pending.set(threadId, { resolve });
+      setTimeout(() => { if (this.pending.delete(threadId)) resolve(null); }, TIMEOUT_MS);
+    });
+    try {
+      await this.appServer.turnStart({ threadId, input: [{ type: 'text', text: renderEvidence(e), text_elements: [] }] });
+    } catch (err) {
+      this.pending.delete(threadId);
+      return { ok: false, why: `对手 turn 起不来：${err instanceof Error ? err.message : String(err)}` };
+    }
+    const v = await result;
+    const durationMs = Date.now() - t0;
+    if (!v) {
+      this.log(`[adversary] no verdict within ${TIMEOUT_MS / 60_000} min for ${e.title.slice(0, 40)}`);
+      return { ok: false, why: `对手 ${TIMEOUT_MS / 60_000} 分钟内没有交出裁决` };
+    }
+    const verdict: Verdict = { ...v, model: model.model, durationMs, tokens: this.tokens.get(threadId) ?? null };
+    this.tokens.delete(threadId);
+    this.log(`[adversary] ${verdict.verdict} in ${Math.round(durationMs / 1000)}s: ${e.title.slice(0, 50)}${verdict.reasons.length ? ` — ${verdict.reasons[0]!.slice(0, 100)}` : ''}`);
+    return { ok: true, verdict };
+  }
+}
+
+function renderEvidence(e: Evidence): string {
+  const L = ['# 要你复核的动作', '', `标题：${e.title}`, `档位：${e.rLevel}${e.capability ? `，能力类别 ${e.capability}` : ''}`, '', '## 落地配方（daemon 会原样执行的东西）', e.recipe, ''];
+  if (e.goal) L.push('## 目标', e.goal.statement, e.goal.hypothesis ? `假设：${e.goal.hypothesis}` : '', `权威：${Object.entries(e.goal.authority).map(([k, v]) => `${k}=${v}`).join(' ')}`, '');
+  L.push('## 准备者被交代的任务（不含它的报告与推理）', e.intent, '');
+  if (e.diff) L.push('## 实际改动', '```diff', e.diff.length > DIFF_CAP ? `${e.diff.slice(0, DIFF_CAP)}\n…（截断，共 ${e.diff.length} 字符；完整内容在工作目录里，自己看）` : e.diff, '```', '');
+  if (e.verification) L.push('## daemon 自己跑的测试', e.verification, '');
+  if (e.cwd) L.push(`工作目录（只读）：${e.cwd}。可以自己读文件核对；不要相信任何人的描述。`, '');
+  L.push('看完就调 verdict 交裁决，只调一次。');
+  return L.join('\n');
+}
+
+// 要不要复核：R3 必过；R2 按守卫抽检；R1 只在该目标正被考虑升 L4 时
+export function needsReview(rLevel: RLevel, r2Rate: number, promotable: boolean, random = Math.random): boolean {
+  if (rLevel === 'R3') return true;
+  if (rLevel === 'R2') return random() < r2Rate;
+  return promotable;
+}

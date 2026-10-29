@@ -15,6 +15,9 @@ import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
 import { defaultAuthority } from '../src/daemon/tools/goals.ts';
 import { DEFAULT_GUARD, type Goal } from '../src/shared/types.ts';
 
+// 测试用执行器：shell 直接本机跑
+const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync } = await import('node:child_process'); try { const stdout = execFileSync('/bin/zsh', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }; } catch (e) { const err = e as { status?: number; stdout?: string; stderr?: string }; return { exitCode: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '', durationMs: 1, timedOut: false }; } } };
+
 const initRepo = (p: string) => { mkdirSync(p, { recursive: true }); execFileSync('git', ['init', '-q', '-b', 'main', p]); };
 
 test('工作区：发现 roots 下的仓库，跳过 node_modules，按名字或路径解析，多个时要指明', () => {
@@ -94,7 +97,7 @@ test('效率指标从库里数：唤醒、有用决定、点头/完成、梯子�
   store.close();
 });
 
-test('收件箱：gap 时第 3 档能投；第 4 档不受注意状态限制但每天一条；撤掉发出一天没反应的条目记为被无视', () => {
+test('收件箱：gap 时第 3 档能投；第 4 档不受注意状态限制但每天一条；撤掉发出一天没反应的条目记为被无视', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'antevoro-nudge-'));
   const store = new Store(join(dir, 's.sqlite'));
   const guard = new Guard(store);
@@ -102,16 +105,16 @@ test('收件箱：gap 时第 3 档能投；第 4 档不受注意状态限制但�
   const delivered: number[] = [];
   const nudger = { deliver: (_i: unknown, tier: number) => { delivered.push(tier); } };
   let attention: 'focused' | 'gap' | 'away' = 'gap';
-  const inbox = new Inbox({ store, guard, attention: () => attention, workspace: new Workspace([dir]), stateDir: join(dir, 'state'), log: () => {}, nudger: nudger as never });
+  const inbox = new Inbox({ store, guard, attention: () => attention, workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {}, nudger: nudger as never });
   const base = { detail: null, whyNow: 'now', goalId: DEFAULT_GOAL_ID, handId: null, source: 'chief', memoryIds: [] };
-  const a = inbox.publish({ ...base, type: 'finding', title: 'a', nudge: 3 }); assert.ok(a.ok && a.nudge === 3);
+  const a = await inbox.publish({ ...base, type: 'finding', title: 'a', nudge: 3 }); assert.ok(a.ok && a.nudge === 3);
   attention = 'focused';
-  const b = inbox.publish({ ...base, type: 'finding', title: 'b', nudge: 3 }); assert.ok(b.ok && b.nudge === 1, 'focused 截到 1');
-  const c = inbox.publish({ ...base, type: 'finding', title: 'c', nudge: 4 }); assert.ok(c.ok && c.nudge === 4, '第 4 档是兜底，focused 也能');
-  const d = inbox.publish({ ...base, type: 'finding', title: 'd', nudge: 4 }); assert.ok(d.ok && d.nudge === 1, '第 4 档今天用完，退回按注意状态截');
+  const b = await inbox.publish({ ...base, type: 'finding', title: 'b', nudge: 3 }); assert.ok(b.ok && b.nudge === 1, 'focused 截到 1');
+  const c = await inbox.publish({ ...base, type: 'finding', title: 'c', nudge: 4 }); assert.ok(c.ok && c.nudge === 4, '第 4 档是兜底，focused 也能');
+  const d = await inbox.publish({ ...base, type: 'finding', title: 'd', nudge: 4 }); assert.ok(d.ok && d.nudge === 1, '第 4 档今天用完，退回按注意状态截');
   assert.deepEqual(delivered, [3, 1, 4, 1]);
   // 被无视：发出一天以上没反应，心智撤掉时进战绩
-  const old = inbox.publish({ ...base, type: 'finding', title: 'old', nudge: 0 });
+  const old = await inbox.publish({ ...base, type: 'finding', title: 'old', nudge: 0 });
   assert.ok(old.ok);
   store.updateItem(old.itemId, { publishedAt: new Date(Date.now() - 26 * 3_600_000).toISOString() });
   inbox.drop(old.itemId, '过时了');

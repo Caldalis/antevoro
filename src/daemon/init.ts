@@ -11,6 +11,7 @@ import { defaultAuthority } from './tools/goals.ts';
 
 export const CHARTER_SOURCE = fileURLToPath(new URL('../../charter/charter-v3.md', import.meta.url));
 export const HAND_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/hand-charter-v3.md', import.meta.url));
+export const ADVERSARY_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/adversary.md', import.meta.url));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export const DEFAULT_GOAL_ID = 'goal-help';
@@ -47,6 +48,10 @@ rotate = "daily"
 [nudge]
 tier3 = "notification"
 # lark_user_id = "ou_xxx"
+
+# http 配方允许请求的主机名（支持 *.example.com）。空即一律拒绝
+[landing]
+allowed_hosts = []
 
 [guard]
 max_chief_wakes_per_hour = 4

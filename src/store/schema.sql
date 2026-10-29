@@ -1,4 +1,4 @@
--- antevoro 状态存储 schema v4（architecture-v3.md v3.3 §3.2）
+-- antevoro 状态存储 schema v5（architecture-v3.md v3.3 §3.2）
 -- 新装直接建到这个形状；旧库由 repo.ts 的 migrate() 按 user_version 升。
 
 CREATE TABLE IF NOT EXISTS goals (
@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS items (
   reaction TEXT,
   reacted_at TEXT,
   undone_at TEXT,
+  adversary TEXT,
   round_id TEXT,
   created_at TEXT NOT NULL,
   published_at TEXT,
