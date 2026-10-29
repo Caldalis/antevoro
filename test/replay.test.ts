@@ -224,7 +224,7 @@ test('回放全链路：临时线程、同一份摘要、工具从记录应答�
   assert.equal(store.listToolCalls('wake-a').length, 3, '原记录不动');
   assert.equal(store.listEpisodes({ limit: 1000 }).length, episodesBefore, '不进经历');
   assert.equal(store.listHands().length, 0, '没有真派手');
-  assert.equal(store.tokensSince(new Date(0).toISOString()), 1234, 'token 进账本');
+  assert.equal(store.tokensByRefKind(new Date(0).toISOString()).replay, 1234, 'token 进账本'); assert.equal(store.tokensSince(new Date(0).toISOString()), 0, '回放不占预算');
   assert.ok(existsSync(r.path) && r.path.endsWith('.md'));
   const md = readFileSync(r.path, 'utf8');
   assert.match(md, /## 结论：决定不同/); assert.match(md, /命令：心智自己跑的.*原唤醒 没记；回放 git log --oneline -3/); assert.match(md, /回放做了、原唤醒没做/); assert.match(md, /醒着时收到 1 条追加消息/); assert.match(md, /\| \*\*≠\*\* — \| recall sleep 之后 ✗ \| 门禁 \|/);

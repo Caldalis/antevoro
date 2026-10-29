@@ -502,16 +502,17 @@ export class Store {
 
   // ---- 守卫要的真实计数 ----
 
+  // 守卫的预算只算自主花的：心智、手、对手。回放是用户亲手跑的实验，记账但不占预算，不然跑几次回放心智就休眠一天
   tokensSince(ts: string): number {
-    const r = this.db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ?`).get(ts) as { s: number };
+    const r = this.db.prepare(`SELECT COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ? AND (ref IS NULL OR ref NOT LIKE 'replay:%')`).get(ts) as { s: number };
     return r.s;
   }
 
-  // 心智与手各用了多少（ledger 的 ref 以 chief: / hand: 开头）
-  tokensByRefKind(since: string): { chief: number; hand: number; replay: number; other: number } {
+  // 各角色用了多少（ledger 的 ref 以 chief: / hand: / adversary: / replay: 开头）
+  tokensByRefKind(since: string): { chief: number; hand: number; adversary: number; replay: number; other: number } {
     const rows = this.db.prepare(`SELECT substr(ref, 1, instr(ref, ':') - 1) k, COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ? GROUP BY k`).all(since) as Array<{ k: string | null; s: number }>;
-    const out = { chief: 0, hand: 0, replay: 0, other: 0 };
-    for (const r of rows) { if (r.k === 'chief') out.chief += r.s; else if (r.k === 'hand') out.hand += r.s; else if (r.k === 'replay') out.replay += r.s; else out.other += r.s; }
+    const out = { chief: 0, hand: 0, adversary: 0, replay: 0, other: 0 };
+    for (const r of rows) { if (r.k === 'chief') out.chief += r.s; else if (r.k === 'hand') out.hand += r.s; else if (r.k === 'adversary') out.adversary += r.s; else if (r.k === 'replay') out.replay += r.s; else out.other += r.s; }
     return out;
   }
 

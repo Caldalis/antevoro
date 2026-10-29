@@ -126,6 +126,7 @@ export class Inbox implements InboxPort {
             badges.push('对手未裁');
           } else {
             adversary = r.verdict;
+            if (r.verdict.tokens) this.d.store.insertLedgerEntry(now.toISOString(), 'tokens', goalId, r.verdict.tokens, `adversary:${input.title.trim().slice(0, 40)}`);
             badges.push(r.verdict.verdict === 'approve' ? '对手✓' : '对手✗');
             detail = `${detail ?? ''}\n\n对手（${r.verdict.model}，${Math.round(r.verdict.durationMs / 1000)} 秒）：${r.verdict.verdict === 'approve' ? '通过' : '不通过'}\n${r.verdict.reasons.map((x) => `- ${x}`).join('\n')}${r.verdict.unverifiable.length ? `\n验不了：${r.verdict.unverifiable.join('；')}` : ''}`.trim();
             if (r.verdict.verdict === 'reject') {

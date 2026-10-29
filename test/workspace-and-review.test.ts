@@ -85,7 +85,8 @@ test('效率指标从库里数：唤醒、有用决定、点头/完成、梯子�
   item('d1', 'decide', 'Y', { undo: '{"kind":"git.reset"}' }); item('d2', 'decide', 'N'); item('f1', 'finding', 'A'); item('f2', 'finding', 'C'); item('c1', 'candidate', 'Y'); item('c2', 'candidate', null);
   store.insertAttention({ ts: since, state: 'gap', source: 'nudge', inboxReadAt: null, nudgeTier: 2, nudgeItemId: 'd1', reactedAfterMs: 120_000 });
   store.insertAttention({ ts: since, state: 'gap', source: 'nudge', inboxReadAt: null, nudgeTier: 2, nudgeItemId: 'd2', reactedAfterMs: null });
-  store.insertLedgerEntry(since, 'tokens', null, 1000, 'chief:t1'); store.insertLedgerEntry(since, 'tokens', null, 500, 'hand:h1'); store.insertLedgerEntry(since, 'tokens', null, 70, 'replay:w1');
+  store.insertLedgerEntry(since, 'tokens', null, 1000, 'chief:t1'); store.insertLedgerEntry(since, 'tokens', null, 500, 'hand:h1'); store.insertLedgerEntry(since, 'tokens', null, 70, 'replay:w1'); store.insertLedgerEntry(since, 'tokens', null, 30, 'adversary:x');
+  assert.equal(store.tokensSince(since), 1530, '预算只算心智、手、对手，回放不占');
   const m = computeMetrics(store, since);
   assert.equal(m.wakes, 3); assert.equal(m.wakesWithoutDecision, 1); assert.equal(m.urgentWakes, 1); assert.equal(m.noSleepWakes, 1);
   assert.equal(m.wakesPerUsefulDecision, 1, '有用决定 3 个（Y、C、候选 Y）');
@@ -93,7 +94,7 @@ test('效率指标从库里数：唤醒、有用决定、点头/完成、梯子�
   assert.equal(m.landed, 1); assert.equal(m.nodsPerCompleted, 2);
   assert.equal(m.aRatio, 0.5); assert.equal(m.candidateConfirmRate, 1);
   assert.deepEqual(m.tiers[1], { tier: 2, delivered: 2, reacted: 1, medianDelayMin: 2 });
-  assert.deepEqual(m.tokens, { chief: 1000, hands: 500, replay: 70 });
+  assert.deepEqual(m.tokens, { chief: 1000, hands: 500, adversary: 30, replay: 70 });
   store.close();
 });
 
