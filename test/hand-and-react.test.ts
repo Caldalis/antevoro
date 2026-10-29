@@ -92,6 +92,7 @@ test('applyReactions：Y 落不了地时也发 user.reacted 信号并带原因',
   const out = await applyReactions({ store, bus, guard: new Guard(store), executors: EXEC }, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }] });
   assert.equal(out[0]?.ok, false);
   assert.equal(store.getItem('d1')?.status, 'published', '条目仍开着');
+  assert.ok(store.getItem('d1')!.badges.includes('落地失败'), '带上落地失败的徽章，心智下次醒来看得见');
   const sig = bus.drain()[0];
   assert.equal(sig?.type, 'user.reacted');
   assert.match(sig!.summary, /前进了/);

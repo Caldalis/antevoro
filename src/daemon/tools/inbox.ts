@@ -23,6 +23,7 @@ export const publish: ToolDef = {
       }, ['kind']),
       source: str('来源，不超过一跳'),
       memory_ids: arr(str(''), '依据的记忆 id'),
+      replaces: str('这条取代收件箱里哪一条（item id）：落地失败后换个法子重端、或换个说法。旧的那条会被撤掉，收件箱里一个意图只留一条'),
     }, ['type', 'title', 'why_now', 'nudge']),
   },
   async handle(a, ctx) {
@@ -30,7 +31,7 @@ export const publish: ToolDef = {
     return ctx.inbox.publish({
       type: a.type, title: String(a.title).trim(), detail: a.detail ?? null, whyNow: String(a.why_now), nudge: Math.round(a.nudge),
       goalId: a.goal_id ?? null, handId: a.hand_id ?? null, source: a.source ?? null, memoryIds: a.memory_ids ?? [],
-      action: a.action ?? null,
+      action: a.action ?? null, replaces: a.replaces ?? null,
     });
   },
 };

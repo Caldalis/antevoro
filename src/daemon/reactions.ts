@@ -93,7 +93,8 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       }
       const r = await executeRecipe(recipe, deps.executors);
       if (!r.ok) {
-        store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${now.slice(0, 16)}）：${r.why}` });
+        // 条目留在收件箱里（用户可以再 Y、E 或 N），但带上徽章：心智下次醒来看得见它失败过，该换个法子 replaces 它或撤掉它
+        store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${now.slice(0, 16)}）：${r.why}`, badges: [...item.badges.filter((b) => b !== '落地失败'), '落地失败'] });
         if (r.undone) {
           // 落地了又被后置条件打回：算一次撤销，权威降一级（product-design §5.3）
           bumpRecord(store, item.goalId, 'undo', now);

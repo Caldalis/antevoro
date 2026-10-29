@@ -126,6 +126,12 @@ test('R3 走对手与 confirm：推主分支要 git ≥ L3、对手通过才端�
   assert.equal(item.rLevel, 'R3'); assert.ok(item.badges.includes('对手✓')); assert.equal(item.adversary?.verdict, 'approve');
   const again = await mk(fakeAdversary('approve', [])).publish({ ...base, title: '换个说法再端一次' });
   assert.ok(!again.ok && /同一个意图只端一条/.test(again.rejected), '同样的动作开着一条就不能再端');
+  const swapped = await mk(fakeAdversary('approve', ['同上'])).publish({ ...base, title: '取代前一条', replaces: item.id });
+  assert.ok(swapped.ok, (swapped as { rejected?: string }).rejected ?? '');
+  assert.equal(store.getItem(item.id)!.status, 'dropped', 'replaces：旧的被撤掉');
+  assert.ok(!(await mk(fakeAdversary('approve', [])).publish({ ...base, title: 'x', replaces: item.id })).ok, '已撤的不能再被取代');
+  const item2 = store.getItem(swapped.ok ? swapped.itemId : '')!;
+  Object.assign(item, item2);
   const batch = await applyReactions({ store, bus, guard, executors: EXEC }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
   assert.ok(!batch[0]!.ok && /confirm/.test(batch[0]!.detail));
   assert.equal(store.getItem(item.id)!.status, 'published');

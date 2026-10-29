@@ -47,6 +47,9 @@ export class Inbox implements InboxPort {
     if (!input.title.trim()) return bad('title 不能为空');
     if (!input.whyNow.trim()) return bad('why_now 必填：这是你的时机判断，用户要看到');
     if (input.goalId && !this.d.store.getGoal(input.goalId)) return bad(`目标 ${input.goalId} 不存在`);
+    const replaced = input.replaces ? this.d.store.getItem(input.replaces) : null;
+    if (input.replaces && !replaced) return bad(`replaces 指向的 ${input.replaces} 不存在`);
+    if (replaced && !['pending', 'published', 'held'].includes(replaced.status)) return bad(`${replaced.id} 已经 ${replaced.reaction ?? replaced.status}，不能被取代`);
     const badges: string[] = [];
     let landing: string | null = null;
     let rLevel: RLevel | null = null;
@@ -77,7 +80,7 @@ export class Inbox implements InboxPort {
     }
     if (prepared) {
       landing = JSON.stringify(prepared.recipe);
-      const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.landing === landing);
+      const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.landing === landing && i.id !== replaced?.id);
       if (dup) return bad(`同样的动作已经有一条在等用户决定（${dup.id}「${dup.title.slice(0, 40)}」）：同一个意图只端一条，要换说法先 drop_item 旧的`);
       rLevel = prepared.rLevel;
       capability = prepared.capability;
@@ -149,6 +152,7 @@ export class Inbox implements InboxPort {
     };
     this.d.store.insertItem(item);
     if (handId) this.d.store.updateHand(handId, { disposed: true });
+    if (replaced) this.drop(replaced.id, `被新条目 ${id}「${input.title.trim().slice(0, 40)}」取代`);
     this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」${rLevel ? `（${rLevel}${adversary ? `，对手${adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}）` : ''}，第 ${nudge} 档。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge, rLevel } });
     // L4 自治：这类能力在这个目标上已被用户升到 L4，R1 动作不问就做，做完报告（§5.2）
     if (input.type === 'decide' && capability && rLevel === 'R1' && levelFor(this.d.store, goalId, capability).level === 'L4' && this.d.autoLand) {
