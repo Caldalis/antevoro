@@ -27,6 +27,10 @@ export ANTEVORO_MODELBEST_API_KEY=...
 # 看它在想什么
 ./bin/antevoro wakes / wakes show <id> / tools / hands / triggers / goal
 ./bin/antevoro memory search <词> / memory show <id>
+
+# 回放一次唤醒：从心智线程在那次唤醒之前分叉，同一份摘要重跑，工具不执行，对比它做的决定
+./bin/antevoro replay <wakeId> [--charter 另一份章程] [--model 另一个模型] [--fresh]
+./bin/antevoro replay list <wakeId>
 ```
 
 首次启动会建好 `~/.antevoro/`：`config.toml`（模型按角色、守卫初值、整理时刻）、`store.sqlite`、`codex/`（独立的 CODEX_HOME）、`memory/`（`charter.md` 章程，`world.md`、`known.md` 两份渲染视图，你可以直接改）、`worktrees/`、`wakes/`、`spool/`、`backups/`。
@@ -55,13 +59,16 @@ export ANTEVORO_MODELBEST_API_KEY=...
 - R3 要单独确认：`antevoro confirm <n>` 打印配方、要推的提交或命令、对手的理由，再读一次 Y 才执行；`react "nY"` 对 R3 不执行。R2 要目标在那类能力上 ≥ L3，R1 要 ≥ L2
 - 撤销是真的：`antevoro undo [n]` 把分支拨回落地前，手的提交留在 `work/` 分支上不丢；分支被用户 checkout 时只在已跟踪文件干净时动；之后又前进过就拒绝自动拨回；撤销进经历、叫醒心智、战绩 +undo
 - `antevoro status`（手、预算、守卫、注意状态、下次会醒）、`antevoro metrics [today|7d]`（每个有用决定背后的唤醒数、点头/完成、发现已知率、候选确认率、小目标支持率、每档投递的反应率与中位延迟、心智与手的 token）
+- 回放：`antevoro replay <wakeId>` 从心智线程在那次唤醒之前 `thread/fork` 一条临时线程（前文一致、工具一样、章程与模型可换），喂同一份态势摘要，工具由 daemon 从记录应答、读类工具按当时的记忆与权威应答、不执行、不留痕；按要点对比工具调用序列，结论分一致、决定一致、决定不同，报告落在 `wakes/<wakeId>/`。改章程、换模型、查漂移的尺
 - 身体的刹车：唤醒 8 分钟没有任何进展即打断；整理失败 10 分钟后重试；落不了地的 Y 也进经历、也叫醒心智；撤掉的决定条目顺手清 worktree
 
 **端到端已验证：** 本地克隆上的完整链路；模拟仓库上跑了两轮，第二轮的第三幕走通了 R3：用户点名推 main → 心智申请 git L3（一条 decide）→ Y → 推送条目经对手复核（106 秒，理由四条、核过七项）→ 批量 Y 被拒 → `antevoro confirm 1` 预览后再 Y → 推送、后置条件、无撤销。对手探针三个构造案例全对（`experiments/adversary-probe/RESULTS.md`）。第一轮（`experiments/sim-shortlink/`，配合的用户）：33 次唤醒、10 只手、7 次落地全部正确。第二轮（`experiments/sim-round2/`，两个仓库、不配合的用户：N、E、undo、改 world.md、往 main 提交、away、整理换线程）：22 次唤醒、6 只手、2 次落地、1 次撤销拨回正确、权威两次自动降级两次经 decide 升回，用户写 prompt 0 次。两轮记录各在其目录的 `log.md`。
 
 shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）→ Y 在沙箱里执行 → `antevoro undo` 跑撤销命令、降权威。
 
-**下一步：** replay；第 3、4 档真投出去时的反应率；两个仓库同时有活时的调度；`fs.apply` 与非 git 目录的手；`lark.send` 配方；unix socket 接口。
+回放在第二轮模拟的唤醒上真跑了 12 次（`experiments/replay-probe/RESULTS.md`）：同一次唤醒连跑三次都"决定一致"；仓库后来变了的唤醒"决定不同"，理由就是现在的仓库状态；章程改一句，回放能看到它改走别的路。
+
+**下一步：** 第 3、4 档真投出去时的反应率；两个仓库同时有活时的调度；`fs.apply` 与非 git 目录的手；`lark.send` 配方；unix socket 接口。
 
 ## 开发
 
