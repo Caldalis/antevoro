@@ -101,6 +101,16 @@ test('dry-run 的权威按原唤醒那一刻：当时被拒的 decide 回放里�
   assert.equal(del.result.ok, true, 'R1 只要 L2');
   assert.equal(dry.answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, true, '那一刻 files_code L2 能派 worktree 手');
   assert.equal(new DryRun([], store, memory, { id: 'wake-y', ts: t(-1.5), durationMs: 0 }).answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, false);
+  // 和真 daemon 一样的两条约束：worktree 手一件事；落地失败的同类动作要 replaces。失败与撤掉都按原唤醒那一刻从经历里认
+  assert.match((dry.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'worktree' }).result as any).rejected, /一只手一件事/);
+  assert.equal(dry.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'read_only' }).result.ok, true, '只读手可以列清单');
+  store.insertItem({ id: 'item-failed', type: 'decide', goalId: null, reportId: null, handId: null, status: 'dropped', title: '删旧分支', detail: null, source: null, badges: ['R1'], rLevel: 'R1', capability: 'git', options: null, whyNow: null, nudge: 1, landing: JSON.stringify({ kind: 'git.branch.delete', repo: '/repo', branch: 'old', sha: 'abc' }), undo: null, createdAt: t(-0.5), publishedAt: t(-0.5), reaction: null, reactedAt: null, undoneAt: null, adversary: null });
+  store.appendEpisode({ ts: t(-0.2), kind: 'reaction', refId: 'item-failed', text: '用户对「删旧分支」（decide）反应 Y。没有执行成功：落地失败', meta: { reaction: 'Y', ok: false, itemId: 'item-failed' } });
+  store.appendEpisode({ ts: t(2), kind: 'system', refId: 'item-failed', text: '心智撤掉了「删旧分支」：换法子', meta: {} });
+  const retry = dry.answer('publish', { type: 'decide', title: '再删', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', repo: '/repo', branch: 'old' } });
+  assert.match((retry.result as any).rejected, /replaces: "item-failed"/, '当时那条还开着且 Y 过失败：要 replaces');
+  assert.equal(dry.answer('publish', { type: 'decide', title: '再删', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', repo: '/repo', branch: 'old' }, replaces: 'item-failed' }).result.ok, true);
+  assert.equal(new DryRun([], store, memory, { id: 'wake-z', ts: t(3), durationMs: 0 }).answer('publish', { type: 'decide', title: '再删', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', repo: '/repo', branch: 'old' } }).result.ok, true, '撤掉之后的唤醒不受它影响');
   store.close();
 });
 

@@ -80,8 +80,11 @@ export class Inbox implements InboxPort {
     }
     if (prepared) {
       landing = JSON.stringify(prepared.recipe);
-      const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.landing === landing && i.id !== replaced?.id);
+      const open = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).filter((i) => i.type === 'decide' && i.id !== replaced?.id);
+      const dup = open.find((i) => i.landing === landing);
       if (dup) return bad(`同样的动作已经有一条在等用户决定（${dup.id}「${dup.title.slice(0, 40)}」）：同一个意图只端一条，要换说法先 drop_item 旧的`);
+      const failedTwin = failedTwinOf(open, prepared.recipe);
+      if (failedTwin) return bad(`收件箱里有一条用户 Y 过但落地失败的同类动作（${failedTwin.id}「${failedTwin.title.slice(0, 40)}」）：换个法子重端要带 replaces: "${failedTwin.id}"，不打算再做就先 drop_item 它。一个意图只留一条`);
       rLevel = prepared.rLevel;
       capability = prepared.capability;
       badges.push(...prepared.badges);
@@ -328,4 +331,16 @@ export function formatChanges(c: { modified: string[]; created: string[]; delete
   if (c.created.length) L.push(`新增的文件：${c.created.join('、')}`);
   if (c.deleted.length) L.push(`删除的文件：${c.deleted.join('、')}`);
   return L.join('\n');
+}
+
+// 落地失败后换个法子重端，和失败那条是同一个意图：同类动作、同一个目标（仓库、目录或主机）。回放调章程时 8 次回放没有一次撤旧的，所以做成约束
+export function failedTwinOf(open: InboxItem[], recipe: Recipe): InboxItem | null {
+  return open.find((i) => i.badges.includes('落地失败') && sameTarget(parseRecipe(i.landing), recipe)) ?? null;
+}
+
+function sameTarget(a: Recipe | null, b: Recipe): boolean {
+  if (!a || a.kind !== b.kind) return false;
+  if (a.kind === 'shell' && b.kind === 'shell') return a.cwd === b.cwd;
+  if (a.kind === 'http' && b.kind === 'http') return new URL(a.url).host === new URL(b.url).host;
+  return 'repo' in a && 'repo' in b && a.repo === b.repo;
 }

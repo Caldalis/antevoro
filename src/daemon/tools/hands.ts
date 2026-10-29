@@ -4,6 +4,17 @@ import { requireLevel } from '../record.ts';
 
 // 手四件：派、改方向、停、看（architecture-v3 §5.3、§6）。
 
+// 一只手一件事（product-design 契约 4 的落地要点头，要点的是一个能独立判断的改动；第二轮模拟用户对 4 文件说"这个粒度对"、对 7 文件 E）。what 里列了三件以上就拒绝，让心智只派第一件。
+// 回放调章程时发现"收个尾"这类话两版章程都压不住（8 次回放 0 次收敛），所以做成约束；步骤本来就不该写，手自己规划
+export const MAX_ENUMERATED = 2;
+export function countEnumerated(text: string): number {
+  return (text.match(/(?:^|[\s；;：:，,。])(?:\d{1,2}(?:[)）、]|\.(?!\d))|[-*•]\s)/g) ?? []).length;
+}
+export function tooManyConcerns(what: string): string | null {
+  const n = countEnumerated(what);
+  return n > MAX_ENUMERATED ? `一只手一件事：what 里列了 ${n} 件。只派第一件，其余等用户 Y 了再派；步骤不用写，手自己规划` : null;
+}
+
 export const dispatchHand: ToolDef = {
   spec: {
     type: 'function', name: 'dispatch_hand',
@@ -31,6 +42,8 @@ export const dispatchHand: ToolDef = {
     if (a.isolation === 'worktree') {
       const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L2', '派 worktree 的手去准备改动');
       if (denied) return { ok: false, rejected: `${denied}。现在只能派 read_only 的手观察，或发 finding 建议` };
+      const bundled = tooManyConcerns(String(a.what));
+      if (bundled) return { ok: false, rejected: bundled };
     }
     return ctx.hands.dispatch({
       goalId: a.goal_id ?? null, repo: a.repo ?? null, what: String(a.what).trim(), why: String(a.why).trim(), isolation: a.isolation,

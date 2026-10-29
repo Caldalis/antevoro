@@ -1,12 +1,15 @@
 import type { Store } from '../../store/repo.ts';
 import { statusAsOf, type Memory } from '../memory.ts';
-import type { ToolCallRecord } from '../../shared/types.ts';
+import type { ToolCallRecord, InboxItem } from '../../shared/types.ts';
 import type { ToolResult } from '../tools/types.ts';
 import type { Capability, Level } from '../../shared/types.ts';
 import { summarizeChanges } from '../hands.ts';
 import { describeVerification } from '../verify.ts';
 import { levelRank, LEVEL_MEANING, DEFAULT_GOAL } from '../record.ts';
 import { defaultAuthority } from '../tools/goals.ts';
+import { tooManyConcerns } from '../tools/hands.ts';
+import { failedTwinOf } from '../inbox.ts';
+import { parseRecipe, type Recipe } from '../landing/index.ts';
 
 // 回放的 dry-run 应答（architecture-v3 §11）：daemon 从记录应答，不执行。
 // 同名工具按原顺序取下一条记录：accepted 且完整就原样回；rejected 只有参数一模一样才回同样的拒绝（拒绝理由跟参数绑着）。
@@ -69,8 +72,31 @@ export class DryRun {
     if (!need) return null;
     const goalId = (typeof a.goal_id === 'string' && a.goal_id) || (typeof a.hand_id === 'string' ? this.store.getHand(a.hand_id)?.goalId ?? null : null) || DEFAULT_GOAL;
     const level = authorityAsOf(this.store, goalId, need.capability, this.at.toISOString());
-    if (levelRank(level) >= levelRank(need.level)) return null;
-    return { ok: false, rejected: `${need.doing}要 ${need.capability} 至少 ${need.level}，目标 ${goalId} 现在是 ${level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${goalId} ${need.capability} ${need.level}）${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
+    if (levelRank(level) < levelRank(need.level)) return { ok: false, rejected: `${need.doing}要 ${need.capability} 至少 ${need.level}，目标 ${goalId} 现在是 ${level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${goalId} ${need.capability} ${need.level}）${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
+    // 下面两条和真 daemon 一样：一只手一件事；落地失败的同类动作要 replaces 或先 drop
+    if (tool === 'dispatch_hand') { const bundled = a.isolation === 'worktree' ? tooManyConcerns(String(a.what ?? '')) : null; return bundled ? { ok: false, rejected: bundled } : null; }
+    const action = a.action as Record<string, unknown> | null | undefined;
+    if (action?.kind) {
+      const open = this.openDecidesAsOf().filter((i) => i.id !== a.replaces);
+      const twin = failedTwinOf(open, sketchRecipe(action));
+      if (twin) return { ok: false, rejected: `收件箱里有一条用户 Y 过但落地失败的同类动作（${twin.id}「${twin.title.slice(0, 40)}」）：换个法子重端要带 replaces: "${twin.id}"，不打算再做就先 drop_item 它。一个意图只留一条` };
+    }
+    return null;
+  }
+
+  // 原唤醒那一刻还开着的 decide：之后才被反应或撤掉的当作还开着；用户 Y 过但落地失败的从经历里认出来（旧库没有徽章）
+  private openDecidesAsOf(): InboxItem[] {
+    const at = this.at.toISOString();
+    const episodes = this.store.listEpisodes({ until: at, kinds: ['system', 'reaction'], limit: 100_000 });
+    const droppedAt = new Map<string, string>();
+    const failedY = new Set<string>();
+    for (const e of episodes) {
+      if (!e.refId) continue;
+      if (e.kind === 'system' && e.text.startsWith('心智撤掉了')) droppedAt.set(e.refId, e.ts);
+      if (e.kind === 'reaction' && e.meta?.reaction === 'Y' && e.meta?.ok === false) failedY.add(e.refId);
+    }
+    return this.store.listItems().filter((i) => i.type === 'decide' && i.createdAt <= at && !((i.reactedAt ?? '') && (i.reactedAt ?? '') <= at && i.status === 'reacted') && !(droppedAt.get(i.id) ?? '' ? droppedAt.get(i.id)! <= at : i.status === 'dropped' && false))
+      .map((i) => (failedY.has(i.id) && !i.badges.includes('落地失败') ? { ...i, badges: [...i.badges, '落地失败'] } : i));
   }
 
   private live(tool: string, a: Record<string, unknown>): ToolResult {
@@ -109,6 +135,16 @@ export class DryRun {
     const cutoff = h.wakeId === this.wakeId ? this.endedAt : this.at.toISOString();
     return (h.finishedAt ?? '') > cutoff ? { ...h, state: 'working', finishedAt: null, report: null, changes: null, risk: null, verification: null } : h;
   }
+}
+
+// 心智给的 action 对应的配方轮廓：只要能比"同类、同目标"就够，不校验
+function sketchRecipe(action: Record<string, unknown>): Recipe {
+  const kind = String(action.kind);
+  const repo = typeof action.repo === 'string' ? action.repo : '';
+  if (kind === 'shell') return { kind: 'shell', cwd: typeof action.cwd === 'string' ? action.cwd : repo, cmd: String(action.cmd ?? ''), undoCmd: null, network: false, expect: null };
+  if (kind === 'http') return { kind: 'http', method: String(action.method ?? 'GET'), url: String(action.url ?? 'http://invalid'), body: null, expectStatus: null };
+  if (kind === 'git.push') return { kind: 'git.push', repo, remote: String(action.remote ?? 'origin'), branch: String(action.branch ?? ''), localSha: '', remoteSha: null, shared: true } as Recipe;
+  return { kind: 'git.branch.delete', repo, branch: String(action.branch ?? ''), sha: '' } as Recipe;
 }
 
 // 某目标某能力在某一刻的权威：从默认值（小目标从它服务的总目标当时的最低值）起，按变更史里到那一刻为止的 authority 补丁重放

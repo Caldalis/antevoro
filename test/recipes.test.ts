@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { validatePush, landPush, undoGit, validateShell, landShell, undoShell, shellPerms, validateHttp, hostAllowed, landHttp, parseRecipe, parseUndo, defaultRLevel, describeRecipe, pushPreview, type ShellRunner } from '../src/daemon/landing/index.ts';
 import { needsReview } from '../src/daemon/adversary.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
+import { tooManyConcerns } from '../src/daemon/tools/hands.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -74,6 +75,34 @@ test('shell 配方：cwd 要在工作区内；退出码与 expect 当后置条�
   const miss = await landShell({ kind: 'shell', cwd: dir, cmd: 'touch again && echo nope', undoCmd: 'rm again', network: false, expect: 'yes' }, localShell);
   assert.ok(!miss.ok && miss.undone === true && !existsSync(join(dir, 'again')), 'expect 不过就跑撤销命令');
   assert.equal(defaultRLevel({ kind: 'shell', cwd: dir, cmd: 'x', undoCmd: null, network: false, expect: null }), 'R3');
+});
+
+test('落地失败的同类动作：不带 replaces 就拒绝重端，带 replaces 旧的被撤；worktree 手的 what 列三件以上被拒', async () => {
+  const { root, repo } = repoWithRemote();
+  const store = new Store(join(root, 's.sqlite'));
+  const guard = new Guard(store);
+  ensureStoreDefaults(store, guard, new Date());
+  const bus = new SignalBus();
+  const deps = { store, bus, guard, executors: EXEC };
+  applyGoalPatch(deps, { kind: 'goal_patch', id: 'p', goalId: DEFAULT_GOAL_ID, authority: { terminal: 'L3' }, state: null, note: '' });
+  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([root]), stateDir: join(root, 'state'), allowedHosts: [], log: () => {}, adversary: fakeAdversary('approve', []) });
+  const shell = (cmd: string, extra: Record<string, unknown> = {}) => ({ type: 'decide' as const, title: `跑 ${cmd}`, detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'shell' as const, cwd: repo, cmd, undo_cmd: 'true' }, ...extra });
+  const first = await inbox.publish(shell('exit 3'));
+  assert.ok(first.ok, (first as { rejected?: string }).rejected ?? '');
+  const y = await applyReactions(deps, { kind: 'react', id: 'r', note: '', picks: [{ itemId: first.itemId, reaction: 'Y' }] });
+  assert.ok(!y[0]!.ok && /落地失败/.test(y[0]!.detail));
+  assert.ok(store.getItem(first.itemId)!.status === 'published' && store.getItem(first.itemId)!.badges.includes('落地失败'));
+  if (store.getGoal(DEFAULT_GOAL_ID)!.authority.terminal !== 'L3') applyGoalPatch(deps, { kind: 'goal_patch', id: 'p2', goalId: DEFAULT_GOAL_ID, authority: { terminal: 'L3' }, state: null, note: '' });
+  const again = await inbox.publish(shell('exit 0'));
+  assert.ok(!again.ok && /replaces/.test(again.rejected), '同类动作要 replaces');
+  const swapped = await inbox.publish(shell('exit 0', { replaces: first.itemId }));
+  assert.ok(swapped.ok, (swapped as { rejected?: string }).rejected ?? '');
+  assert.equal(store.getItem(first.itemId)!.status, 'dropped');
+  assert.equal(tooManyConcerns('修好 slug 冲突重试，补测试'), null);
+  assert.equal(tooManyConcerns('收尾：1) 坏 JSON 返回 400 2) DB 目录自动创建'), null, '两件还行');
+  assert.match(tooManyConcerns('收尾：1) 坏 JSON 返回 400；2) DB 目录自动创建；3) 版本升到 0.5.1')!, /列了 3 件/);
+  assert.match(tooManyConcerns('做三件事：\n- a\n- b\n- c')!, /一只手一件事/);
+  store.close();
 });
 
 test('http 配方：主机白名单（支持通配）、方法、状态码后置条件；没有撤销', async () => {
