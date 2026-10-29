@@ -93,7 +93,7 @@ const PROMOTE_AFTER = 5;
 export const updateGoal: ToolDef = {
   spec: {
     type: 'function', name: 'update_goal',
-    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升回 L2（准备）用户 Y 就行；升到 L3、L4 要连续 5 次被 Y 且无 E/N/撤销；升到 L4 必须给 scope 说清哪类动作、什么范围。被降级后用户又点名要做某事时，用这个申请升回 L2，不要用 ask_user 问。',
+    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升到 L2（准备）或 L3（你点头后执行 R2、R3）用户 Y 就行；升到 L4（不问就做）要连续 5 次被 Y 且无 E/N/撤销，还要给 scope 说清哪类动作、什么范围。权限不够做用户点名的事时，用这个申请，不要用 ask_user 问、也不要让用户自己敲命令。',
     inputSchema: obj({
       id: str('目标 id'),
       patch: obj({
@@ -149,9 +149,10 @@ async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<Tool
     if (!CAPABILITIES.includes(cap as Capability)) return { ok: false, rejected: `没有叫 ${cap} 的能力类别` };
     const cur = g.authority[cap as Capability] ?? 'L0';
     if (lvl !== levelUp(cur)) return { ok: false, rejected: `${cap} 现在是 ${cur}，只能提议升到 ${levelUp(cur)}` };
-    if (levelRank(lvl as Level) > 2) {
-      if (accepts < PROMOTE_AFTER) return { ok: false, rejected: `升到 ${lvl} 要战绩：${g.id} 连续被 Y 只有 ${accepts} 次（期间无 E/N/撤销），要满 ${PROMOTE_AFTER} 次。升回 L2 不用` };
-      if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升到 L3 以上' };
+    // L3 仍是每个动作都要用户点头，提议本身就是一条 decide，不要战绩；L4 把用户从环里拿掉，要连续 5 次 Y 且无否定
+    if (lvl === 'L4') {
+      if (accepts < PROMOTE_AFTER) return { ok: false, rejected: `升到 L4 要战绩：${g.id} 连续被 Y 只有 ${accepts} 次（期间无 E/N/撤销），要满 ${PROMOTE_AFTER} 次。升到 L3 不用` };
+      if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升到 L4' };
     }
     if (cap === 'payments_publishing' && lvl === 'L4') return { ok: false, rejected: '支付与发布永远不能到 L4' };
     if (lvl === 'L4' && !String(a.scope ?? '').trim()) return { ok: false, rejected: '升到 L4 必须给 scope：哪类动作、什么范围' };

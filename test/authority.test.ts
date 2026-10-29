@@ -106,7 +106,10 @@ test('升回 L2 不要战绩：降级后 update_goal(authority L2) 直接变成 
   await applyReactions({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
   assert.equal(levelFor(store, null, 'files_code').level, 'L2');
   const r3 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L3' } }, why: 'x' })).contentItems[0]!.text);
-  assert.equal(r3.ok, false); assert.match(r3.rejected, /要战绩/);
+  assert.equal(r3.ok, true, 'L3 仍是逐个点头，提议不要战绩');
+  await applyReactions({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'react', id: 'r3', note: '', picks: [{ itemId: r3.item_id, reaction: 'Y' }] });
+  const r4 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L4' } }, scope: 'x', why: 'x' })).contentItems[0]!.text);
+  assert.equal(r4.ok, false); assert.match(r4.rejected, /要战绩/);
   store.close();
 });
 
