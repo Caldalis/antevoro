@@ -16,6 +16,7 @@ import { parseRecipe, type Recipe } from '../landing/index.ts';
 // 读类工具（recall、hand_status）参数变了就按原唤醒那一刻现读库：之后记的不出现、之后被取代或归档的当作还活着、不计回想次数、不处置手。
 // 这次唤醒自己派的手按它在原唤醒结束前到达的状态应答（手常常在心智醒着时就跑完了）；回放里新派的手是合成的，hand_status 看到它一直在跑。
 // 其余合成一个样子对的 ok，id 的样子和真的一样，模型分不出来。会被权威挡的（派 worktree 手、端 decide）按原唤醒那一刻的权威挡：原来被拒的在回放里也得被拒，不然差异是机械的。
+// 现在的 daemon 多出来的约束（一只手一件事、落地失败的同类动作要 replaces）放在取记录之前：当时接受过不代表现在还接受，回放要答的是"现在的规则下它会怎么走"。
 
 export type AnswerFrom = 'record' | 'live' | 'synth';
 export interface Answer { result: ToolResult; from: AnswerFrom }
@@ -45,10 +46,12 @@ export class DryRun {
     const same = rec ? JSON.stringify(rec.args) === JSON.stringify(args) : false;
     const intact = rec ? !isTruncated(rec.result) : false;
     let a: Answer;
-    if (rec && intact && rec.outcome === 'accepted' && (same || !READ_TOOLS.has(tool))) a = { result: rec.result as ToolResult, from: 'record' };
+    const constrained = READ_TOOLS.has(tool) ? null : this.constraints(tool, args);
+    if (constrained) a = { result: constrained, from: 'synth' };
+    else if (rec && intact && rec.outcome === 'accepted' && (same || !READ_TOOLS.has(tool))) a = { result: rec.result as ToolResult, from: 'record' };
     else if (rec && intact && rec.outcome !== 'accepted' && same) a = { result: rec.result as ToolResult, from: 'record' };
     else if (READ_TOOLS.has(tool)) a = { result: this.live(tool, args), from: 'live' };
-    else a = { result: this.gate(tool, args) ?? synthesize(tool, args, this.at), from: 'synth' };
+    else a = { result: this.authority(tool, args) ?? synthesize(tool, args, this.at), from: 'synth' };
     if (tool === 'dispatch_hand' && a.from === 'synth' && a.result.ok) {
       const id = String(a.result.handId);
       this.synthHands.set(id, { id, goalId: args.goal_id ?? null, repo: args.repo ?? null, state: 'working', what: args.what, why: args.why, isolation: args.isolation, network: args.network ?? true, startedAt: this.at.toISOString(), finishedAt: null, report: null, changes: null, risk: null, verification: null, tokensUsed: 0, disposed: false, worktree: null, branch: null });
@@ -57,8 +60,19 @@ export class DryRun {
     return a;
   }
 
+  // 现在的 daemon 的约束，和 tools/hands.ts、inbox.ts 同一份判断：worktree 手一件事；落地失败的同类动作要 replaces 或先 drop
+  private constraints(tool: string, a: Record<string, unknown>): ToolResult | null {
+    if (tool === 'dispatch_hand') { const bundled = a.isolation === 'worktree' ? tooManyConcerns(String(a.what ?? '')) : null; return bundled ? { ok: false, rejected: bundled } : null; }
+    if (tool !== 'publish' || a.type !== 'decide') return null;
+    const action = a.action as Record<string, unknown> | null | undefined;
+    if (!action?.kind) return null;
+    const open = this.openDecidesAsOf().filter((i) => i.id !== a.replaces);
+    const twin = failedTwinOf(open, sketchRecipe(action));
+    return twin ? { ok: false, rejected: `收件箱里有一条用户 Y 过但落地失败的同类动作（${twin.id}「${twin.title.slice(0, 40)}」）：换个法子重端要带 replaces: "${twin.id}"，不打算再做就先 drop_item 它。一个意图只留一条` } : null;
+  }
+
   // 权威（product-design §5.2）按原唤醒那一刻：worktree 手要 files_code L2；decide 的 R1 要 L2、R2/R3 要 L3
-  private gate(tool: string, a: Record<string, unknown>): ToolResult | null {
+  private authority(tool: string, a: Record<string, unknown>): ToolResult | null {
     let need: { capability: Capability; level: Level; doing: string } | null = null;
     if (tool === 'dispatch_hand' && a.isolation === 'worktree') need = { capability: 'files_code', level: 'L2', doing: '派 worktree 的手去准备改动' };
     if (tool === 'publish' && a.type === 'decide') {
@@ -72,16 +86,8 @@ export class DryRun {
     if (!need) return null;
     const goalId = (typeof a.goal_id === 'string' && a.goal_id) || (typeof a.hand_id === 'string' ? this.store.getHand(a.hand_id)?.goalId ?? null : null) || DEFAULT_GOAL;
     const level = authorityAsOf(this.store, goalId, need.capability, this.at.toISOString());
-    if (levelRank(level) < levelRank(need.level)) return { ok: false, rejected: `${need.doing}要 ${need.capability} 至少 ${need.level}，目标 ${goalId} 现在是 ${level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${goalId} ${need.capability} ${need.level}）${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
-    // 下面两条和真 daemon 一样：一只手一件事；落地失败的同类动作要 replaces 或先 drop
-    if (tool === 'dispatch_hand') { const bundled = a.isolation === 'worktree' ? tooManyConcerns(String(a.what ?? '')) : null; return bundled ? { ok: false, rejected: bundled } : null; }
-    const action = a.action as Record<string, unknown> | null | undefined;
-    if (action?.kind) {
-      const open = this.openDecidesAsOf().filter((i) => i.id !== a.replaces);
-      const twin = failedTwinOf(open, sketchRecipe(action));
-      if (twin) return { ok: false, rejected: `收件箱里有一条用户 Y 过但落地失败的同类动作（${twin.id}「${twin.title.slice(0, 40)}」）：换个法子重端要带 replaces: "${twin.id}"，不打算再做就先 drop_item 它。一个意图只留一条` };
-    }
-    return null;
+    if (levelRank(level) >= levelRank(need.level)) return null;
+    return { ok: false, rejected: `${need.doing}要 ${need.capability} 至少 ${need.level}，目标 ${goalId} 现在是 ${level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${goalId} ${need.capability} ${need.level}）${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
   }
 
   // 原唤醒那一刻还开着的 decide：之后才被反应或撤掉的当作还开着；用户 Y 过但落地失败的从经历里认出来（旧库没有徽章）

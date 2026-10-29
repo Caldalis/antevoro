@@ -54,6 +54,9 @@ test('dry-run：同名工具按顺序取记录；读类工具参数变了现读�
   assert.equal(a3.from, 'record'); assert.equal((a3.result as any).ok, false);
   const a4 = dry.answer('publish', { type: 'finding', title: '另一条', why_now: 'y', nudge: 1 });
   assert.equal(a4.from, 'synth', '拒绝记录参数不同就不复用，合成一个 ok'); assert.equal((a4.result as any).ok, true); assert.match((a4.result as any).itemId, /^item-/);
+  const wideRec = new DryRun([rec(9, 'dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'worktree' }, { ok: true, handId: 'hand-wide', note: 'n' })], store, memory, { id: 'wake-a', ts: AT.toISOString(), durationMs: 0 });
+  const wide = wideRec.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'worktree' });
+  assert.equal(wide.result.ok, false, '当时接受过的宽任务，现在的约束照样拦：回放答的是现在的规则'); assert.equal(wide.from, 'synth');
   const a5 = dry.answer('remember', { layer: 'experience', text: '不一样', source: { type: 'web' }, confidence: 0.5 });
   assert.equal(a5.from, 'record', '写类工具参数不同也用记录：回放只关心它决定做什么'); assert.equal((a5.result as any).id, 'mem-rec');
   const a6 = dry.answer('sleep', { why: 'x', until: '2026-10-28T00:00:00Z' });
