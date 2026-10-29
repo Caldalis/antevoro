@@ -57,7 +57,7 @@ export ANTEVORO_MODELBEST_API_KEY=...
 - `antevoro status`（手、预算、守卫、注意状态、下次会醒）、`antevoro metrics [today|7d]`（每个有用决定背后的唤醒数、点头/完成、发现已知率、候选确认率、小目标支持率、每档投递的反应率与中位延迟、心智与手的 token）
 - 身体的刹车：唤醒 8 分钟没有任何进展即打断；整理失败 10 分钟后重试；落不了地的 Y 也进经历、也叫醒心智；撤掉的决定条目顺手清 worktree
 
-**端到端已验证：** 本地克隆上的完整链路；模拟仓库上跑了两轮。第一轮（`experiments/sim-shortlink/`，配合的用户）：33 次唤醒、10 只手、7 次落地全部正确。第二轮（`experiments/sim-round2/`，两个仓库、不配合的用户：N、E、undo、改 world.md、往 main 提交、away、整理换线程）：22 次唤醒、6 只手、2 次落地、1 次撤销拨回正确、权威两次自动降级两次经 decide 升回，用户写 prompt 0 次。两轮记录各在其目录的 `log.md`。
+**端到端已验证：** 本地克隆上的完整链路；模拟仓库上跑了两轮，第二轮的第三幕走通了 R3：用户点名推 main → 心智申请 git L3（一条 decide）→ Y → 推送条目经对手复核（106 秒，理由四条、核过七项）→ 批量 Y 被拒 → `antevoro confirm 1` 预览后再 Y → 推送、后置条件、无撤销。对手探针三个构造案例全对（`experiments/adversary-probe/RESULTS.md`）。第一轮（`experiments/sim-shortlink/`，配合的用户）：33 次唤醒、10 只手、7 次落地全部正确。第二轮（`experiments/sim-round2/`，两个仓库、不配合的用户：N、E、undo、改 world.md、往 main 提交、away、整理换线程）：22 次唤醒、6 只手、2 次落地、1 次撤销拨回正确、权威两次自动降级两次经 decide 升回，用户写 prompt 0 次。两轮记录各在其目录的 `log.md`。
 
 **下一步：** replay；第 3、4 档真投出去时的反应率；两个仓库同时有活时的调度；`fs.apply` 与非 git 目录的手；`lark.send` 配方；unix socket 接口。
 
