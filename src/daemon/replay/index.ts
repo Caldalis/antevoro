@@ -7,8 +7,8 @@ import type { Memory } from '../memory.ts';
 import type { Guard } from '../guard.ts';
 import type { AntevoroConfig } from '../../shared/config.ts';
 import type { ToolCallRecord } from '../../shared/types.ts';
-import type { CommandRun } from '../chief.ts';
-import { CHIEF_TOOL_SPECS, gateToolCall, validateToolArgs } from '../tools/index.ts';
+import { commandRun, type CommandRun } from '../chief.ts';
+import { CHIEF_TOOL_SPECS, chiefToolsHash, gateToolCall, validateToolArgs } from '../tools/index.ts';
 import { TokenMeter } from '../tokens.ts';
 import { DryRun, type AnswerFrom } from './dryrun.ts';
 import { compareCalls, asCallLike, type CallLike, type Comparison } from './compare.ts';
@@ -20,6 +20,7 @@ export { renderReplay, listReplays } from './report.ts';
 // 临时线程默认从原线程在那次唤醒的 turn 之前分叉（thread/fork）：前文一致，工具跟着线程走，章程可换。记不到 turn 的旧唤醒、或要 --fresh，才起新线程。
 // 用来调章程（换一份章程再跑）、换模型、查漂移（同一份摘要隔些日子再跑，看它还会不会做同样的决定）。
 // 回放不进 wakes 表、不进经历：心智不该知道自己被回放过。token 记在账本上（ref replay:），那是真花的钱。
+// 心智的工作目录是记忆目录，它会自己 cat world.md、known.md：回放给它一份按原唤醒那一刻渲染的视图（wakes/<wakeId>/memory-asof/），不是现在的。
 
 export interface ReplayDeps {
   appServer: Pick<AppServer, 'threadStart' | 'threadFork' | 'turnStart' | 'turnInterrupt'>;
@@ -98,13 +99,16 @@ export class Replay {
     const model = input.model || this.d.config.models.chief.model;
     const charter = readFileSync(charterPath, 'utf8');
     const t0 = Date.now();
-    const common = { model, modelProvider: this.d.config.models.chief.provider, cwd: this.d.memoryDir, sandbox: 'read-only' as const, approvalPolicy: 'never' as const, ephemeral: true, developerInstructions: charter };
+    const cwd = this.asOfMemoryDir(wake, charter);
+    const common = { model, modelProvider: this.d.config.models.chief.provider, cwd, sandbox: 'read-only' as const, approvalPolicy: 'never' as const, ephemeral: true, developerInstructions: charter };
     let threadId: string | null = null;
     let seed: ReplaySeed = 'fresh';
     let seedNote: string | null = null;
     if (input.seed !== 'fresh') {
       if (!wake.threadId || !wake.turnId) seedNote = '这次唤醒没记下 turn（旧库），只能起新线程';
       else {
+        if (wake.toolsHash && wake.toolsHash !== chiefToolsHash()) seedNote = '分叉带的是那次唤醒时的工具清单，和现在不同：之后加的工具它没有';
+        else if (!wake.toolsHash) seedNote = '那次唤醒没记工具清单（旧库）；分叉带的是当时的';
         try {
           const t = await this.d.appServer.threadFork({ ...common, threadId: wake.threadId, beforeTurnId: wake.turnId, excludeTurns: true });
           threadId = t.thread.id; seed = 'fork';
@@ -124,7 +128,7 @@ export class Replay {
     const maxToolCalls = this.d.guard.values().maxToolCallsPerWake;
     const finished = new Promise<{ endedWith: ReplayReport['endedWith']; outcome: string }>((done) => {
       this.active = {
-        threadId, turnId: null, wakeId: wake.id, dry: new DryRun(recorded, this.d.store, this.d.memory, new Date(wake.ts), wake.id),
+        threadId, turnId: null, wakeId: wake.id, dry: new DryRun(recorded, this.d.store, this.d.memory, wake),
         ctx: { asleep: false, toolCallCount: 0, guard: { maxToolCallsPerWake: maxToolCalls } }, calls: [], commands: [], tokens: 0, lastMessage: null, lastError: null, done,
       };
     });
@@ -160,6 +164,16 @@ export class Replay {
     const path = this.save(report);
     this.d.log(`[replay] ${wake.id} ${end.endedWith}: ${report.comparison.verdict}；${a.calls.length} 次调用（记录 ${report.answers.record}、现读 ${report.answers.live}、合成 ${report.answers.synth}），${a.tokens} token，${Math.round(report.durationMs / 1000)}s`);
     return { ok: true, report, path };
+  }
+
+  // 当时的记忆视图：world.md、known.md 按原唤醒那一刻渲染，章程是这次用的那份
+  private asOfMemoryDir(wake: { id: string; ts: string }, charter: string): string {
+    const dir = join(this.d.wakesDir, wake.id, 'memory-asof');
+    mkdirSync(dir, { recursive: true });
+    const views = this.d.memory.renderViewsAsOf(new Date(wake.ts));
+    for (const [f, text] of Object.entries(views)) writeFileSync(join(dir, f), text);
+    writeFileSync(join(dir, 'charter.md'), charter);
+    return dir;
   }
 
   // 原唤醒在持久线程里有多少前文，是回放的新线程没有的；醒着时递进去的消息也只有原唤醒收到了
@@ -198,7 +212,7 @@ export class Replay {
     const a = this.active;
     if (!a || params?.threadId !== a.threadId) return;
     if (method === 'item/completed' && params.item?.type === 'agentMessage') a.lastMessage = params.item.text;
-    if (method === 'item/completed' && params.item?.type === 'commandExecution') a.commands.push({ command: String(params.item.command ?? ''), cwd: String(params.item.cwd ?? ''), exitCode: params.item.exitCode ?? null });
+    if (method === 'item/completed' && params.item?.type === 'commandExecution') a.commands.push(commandRun(params.item));
     if (method === 'error') a.lastError = String(params?.error?.message ?? params?.message ?? '').slice(0, 300);
     if (method === 'thread/tokenUsage/updated') a.tokens += this.meter.delta(params);
     if (method === 'turn/completed') {

@@ -1,5 +1,4 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { AppServer } from '../codex/appserver.ts';
@@ -9,7 +8,7 @@ import type { Memory } from './memory.ts';
 import type { Guard, GuardContext } from './guard.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Attention } from '../shared/types.ts';
-import { CHIEF_TOOL_SPECS, dispatchToolCall } from './tools/index.ts';
+import { CHIEF_TOOL_SPECS, chiefToolsHash, dispatchToolCall } from './tools/index.ts';
 import type { ToolContext, HandsPort, InboxPort, WakesPort } from './tools/types.ts';
 import { renderDigest, type WakeFlags } from './digest.ts';
 import type { RepoSnapshot } from './sources/workspace.ts';
@@ -51,7 +50,8 @@ interface ActiveWake {
   commands: CommandRun[];           // 心智在只读沙箱里自己跑的命令（git log 之类）：回放时对照用
 }
 
-export interface CommandRun { command: string; cwd: string; exitCode: number | null }
+export interface CommandRun { command: string; cwd: string; exitCode: number | null; output: string | null }
+export const commandRun = (item: Record<string, unknown>): CommandRun => ({ command: String(item.command ?? ''), cwd: String(item.cwd ?? ''), exitCode: (item.exitCode as number | null) ?? null, output: typeof item.aggregatedOutput === 'string' ? item.aggregatedOutput.slice(0, 4000) : null });
 
 export class Chief extends EventEmitter {
   private d: ChiefDeps;
@@ -69,7 +69,7 @@ export class Chief extends EventEmitter {
   get activeWakeId(): string | null { return this.active?.wakeId ?? null; }
 
   private charter(): string { return readFileSync(this.d.charterPath, 'utf8'); }
-  private toolsHash(): string { return createHash('sha256').update(JSON.stringify(CHIEF_TOOL_SPECS)).digest('hex').slice(0, 16); }
+  private toolsHash(): string { return chiefToolsHash(); }
 
   // 启动或恢复线程。工具清单变了就换新线程：工具随线程持久化，旧线程不知道新工具。
   async ensureThread(): Promise<void> {
@@ -137,7 +137,7 @@ export class Chief extends EventEmitter {
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
-      this.d.store.setWakeTurn(wakeId, this.threadId!, r.turn.id);
+      this.d.store.setWakeTurn(wakeId, this.threadId!, r.turn.id, this.toolsHash());
       this.d.log(`[chief] wake ${wakeId} turn ${r.turn.id}: ${input.reasons.join('；').slice(0, 120)}`);
     } catch (e) {
       this.finish('error', `turn/start 失败：${e instanceof Error ? e.message : e}`);
@@ -169,7 +169,7 @@ export class Chief extends EventEmitter {
       this.active.lastMessage = params.item.text;
     }
     if (method === 'item/completed' && params.item?.type === 'commandExecution' && this.active) {
-      this.active.commands.push({ command: String(params.item.command ?? ''), cwd: String(params.item.cwd ?? ''), exitCode: params.item.exitCode ?? null });
+      this.active.commands.push(commandRun(params.item));
     }
     if (method === 'thread/tokenUsage/updated') {
       const n = this.meter.delta(params);

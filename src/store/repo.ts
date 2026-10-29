@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -47,6 +47,7 @@ export class Store {
         if (version < 4) this.migrateV3();
         if (version < 5) this.addColumn('items', 'adversary', 'TEXT');
         if (version < 6) { this.addColumn('wakes', 'thread_id', 'TEXT'); this.addColumn('wakes', 'turn_id', 'TEXT'); }
+        if (version < 7) this.addColumn('wakes', 'tools_hash', 'TEXT');
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -293,9 +294,9 @@ export class Store {
     `).run(wake.id, wake.ts, JSON.stringify(wake.reason), wake.urgent ? 1 : 0, wake.digestHash, JSON.stringify(wake.flags));
   }
 
-  // 唤醒跑在哪条线程的哪个 turn 上：回放要从这个 turn 之前分叉
-  setWakeTurn(id: string, threadId: string, turnId: string): void {
-    this.db.prepare('UPDATE wakes SET thread_id = ?, turn_id = ? WHERE id = ?').run(threadId, turnId, id);
+  // 唤醒跑在哪条线程的哪个 turn 上、当时的工具清单：回放从这个 turn 之前分叉，分叉带的是当时的工具
+  setWakeTurn(id: string, threadId: string, turnId: string, toolsHash: string): void {
+    this.db.prepare('UPDATE wakes SET thread_id = ?, turn_id = ?, tools_hash = ? WHERE id = ?').run(threadId, turnId, toolsHash, id);
   }
 
   finishWake(id: string, patch: { selfNote: string | null; tokens: number | null; durationMs: number; outcome: string; toolCallCount: number; endedWith: WakeRecord['endedWith']; sleepUntil: string | null }): void {
@@ -647,7 +648,7 @@ export class Store {
       id: r.id, ts: r.ts, reason: JSON.parse(r.reason), urgent: !!r.urgent,
       flags: r.flags ? JSON.parse(r.flags) : {}, selfNote: r.self_note, tokens: r.tokens, durationMs: r.duration_ms,
       outcome: r.outcome, toolCallCount: r.tool_call_count ?? 0, endedWith: r.ended_with ?? null, sleepUntil: r.sleep_until ?? null,
-      threadId: r.thread_id ?? null, turnId: r.turn_id ?? null,
+      threadId: r.thread_id ?? null, turnId: r.turn_id ?? null, toolsHash: r.tools_hash ?? null,
     };
   }
 

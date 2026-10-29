@@ -267,4 +267,5 @@ export interface WakeRecord {
   sleepUntil: string | null;
   threadId: string | null;          // 跑在哪条心智线程、哪个 turn：回放从这个 turn 之前分叉
   turnId: string | null;
+  toolsHash: string | null;         // 当时的工具清单；和现在不同就不能分叉
 }

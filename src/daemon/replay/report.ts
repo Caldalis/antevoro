@@ -8,11 +8,11 @@ import type { ReplayReport, ReplayCall } from './index.ts';
 export function renderReplay(r: ReplayReport): string {
   const L = [`# 回放 ${r.wakeId}（${r.ts.slice(0, 16)}）`, '', `模型 ${r.model}；章程 ${r.charter}；${Math.round(r.durationMs / 1000)}s，${r.tokens} token；${r.endedWith}${r.outcome !== r.endedWith ? `（${r.outcome}）` : ''}`];
   const ctx: string[] = [];
-  if (r.seed === 'fork') ctx.push('从原线程在这次唤醒之前分叉，前文一致');
+  if (r.seed === 'fork') ctx.push(`从原线程在这次唤醒之前分叉，前文一致${r.seedNote ? `（${r.seedNote}）` : ''}`);
   else ctx.push(`新线程${r.context.priorWakesInThread !== null && r.context.priorWakesInThread > 0 ? `，原唤醒前同一线程里还有 ${r.context.priorWakesInThread} 次唤醒的上下文，回放没有` : ''}${r.seedNote ? `（${r.seedNote}）` : ''}`);
   if (r.context.midWakeMessages) ctx.push(`原唤醒醒着时收到 ${r.context.midWakeMessages} 条追加消息，回放没有`);
   L.push(`线程：${ctx.join('；')}`);
-  if (r.commands.replay.length) L.push(`命令：回放里心智自己跑了 ${r.commands.replay.length} 条（${r.commands.original ? `原唤醒 ${r.commands.original.length} 条` : '原唤醒没记'}），看到的是现在的仓库，不是当时的：${r.commands.replay.map((c) => cutCmd(c.command)).join('；')}`);
+  if (r.commands.replay.length || r.commands.original?.length) L.push(`命令：心智自己跑的，看到的是现在的仓库，不是当时的。原唤醒 ${r.commands.original ? r.commands.original.map((c) => cutCmd(c.command)).join('；') || '0 条' : '没记'}；回放 ${r.commands.replay.map((c) => cutCmd(c.command)).join('；') || '0 条'}`);
   L.push(`应答：记录 ${r.answers.record}、现读 ${r.answers.live}、合成 ${r.answers.synth}`, '', `## 结论：${r.comparison.verdict}`, '');
   const c = r.comparison;
   L.push(`对外的动作：原唤醒 ${c.decisions.original.length}，回放 ${c.decisions.replay.length}${c.verdict === '决定一致' && c.decisions.original.length ? '，相同' : ''}；对齐 ${c.sameTools} 步（要点不同 ${c.gistDiffers}），只有原唤醒 ${c.onlyOriginal} 步，只有回放 ${c.onlyReplay} 步`);

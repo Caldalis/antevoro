@@ -1,4 +1,5 @@
 import { Ajv } from 'ajv';
+import { createHash } from 'node:crypto';
 import type { DynamicToolCallParams, DynamicToolCallResponse, DynamicToolSpec } from '../../codex/types.ts';
 import type { ToolContext, ToolDef, ToolResult } from './types.ts';
 import { recall, remember, forget } from './memory.ts';
@@ -19,6 +20,9 @@ export const CHIEF_TOOLS: ToolDef[] = [
 ];
 
 export const CHIEF_TOOL_SPECS: DynamicToolSpec[] = CHIEF_TOOLS.map((t) => t.spec);
+
+// 工具随线程持久化：清单变了心智要换线程，回放也不能从旧线程分叉
+export const chiefToolsHash = (): string => createHash('sha256').update(JSON.stringify(CHIEF_TOOL_SPECS)).digest('hex').slice(0, 16);
 
 const ajv = new Ajv({ allErrors: true, strict: false, coerceTypes: false });
 const validators = new Map(CHIEF_TOOLS.map((t) => [t.spec.name, ajv.compile(t.spec.inputSchema as object)]));

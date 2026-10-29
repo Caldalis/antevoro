@@ -10,6 +10,7 @@ import { DryRun, synthesize, isTruncated, authorityAsOf } from '../src/daemon/re
 import { ensureStoreDefaults } from '../src/daemon/init.ts';
 import { compareCalls, gist } from '../src/daemon/replay/compare.ts';
 import { Replay, listReplays, renderReplay } from '../src/daemon/replay/index.ts';
+import { chiefToolsHash } from '../src/daemon/tools/index.ts';
 import type { ToolCallRecord } from '../src/shared/types.ts';
 import type { AntevoroConfig } from '../src/shared/config.ts';
 import type { ReplayDeps } from '../src/daemon/replay/index.ts';
@@ -39,12 +40,15 @@ test('dry-run：同名工具按顺序取记录；读类工具参数变了现读�
     rec(3, 'remember', { layer: 'fact', text: 'a', source: { type: 'web' }, confidence: 0.5 }, { ok: true, id: 'mem-rec', superseded: null }),
     rec(4, 'sleep', { why: 'done' }, { ok: true, until: null, note: 'n' }),
   ];
-  const dry = new DryRun(recorded, store, memory, AT);
+  const dry = new DryRun(recorded, store, memory, { id: 'wake-a', ts: AT.toISOString(), durationMs: 60_000 });
   const a1 = dry.answer('recall', { query: 'shortlink' });
   assert.equal(a1.from, 'record'); assert.deepEqual((a1.result as any).hits[0].id, 'mem-old');
   const a2 = dry.answer('recall', { query: '仓库', layers: ['fact', 'experience'] });
   assert.equal(a2.from, 'live', '参数不同的读：现读库');
   assert.deepEqual((a2.result as any).hits.map((h: any) => `${h.status} ${h.text}`).sort(), ['active 仓库 mdnotes 早上别动', 'active 仓库 mdnotes 的测试命令是 pytest', 'active 用户的仓库叫 shortlink'], '按原唤醒那一刻：之后记的不出现，之后被取代或归档的还活着');
+  const views = memory.renderViewsAsOf(AT);
+  assert.match(views['world.md'], /测试命令是 pytest/); assert.doesNotMatch(views['world.md'], /make test|回放之后才记/); assert.match(views['known.md'], /早上别动/);
+  assert.doesNotMatch(memory.renderViewsAsOf(new Date(AT.getTime() + 86_400_000))['world.md'], /是 pytest/);
   assert.equal(store.listMemory({ status: ['active'] }).find((m) => m.text.includes('shortlink'))!.recallCount, 0, '回放的现读不计回想次数');
   const a3 = dry.answer('publish', { type: 'finding', title: 'x', why_now: 'y', nudge: 1 });
   assert.equal(a3.from, 'record'); assert.equal((a3.result as any).ok, false);
@@ -60,6 +64,19 @@ test('dry-run：同名工具按顺序取记录；读类工具参数变了现读�
   assert.ok(isTruncated({ truncated: 'x' })); assert.ok(!isTruncated({ ok: true, truncated: 'x' }));
   const hs = dry.answer('hand_status', { hand_id: 'hand-nope' });
   assert.equal(hs.from, 'live'); assert.equal((hs.result as any).hand, null);
+  // 这次唤醒派的手：原唤醒结束前就停了的按停了算，之后才停的还在跑；别的唤醒的手按原唤醒那一刻算
+  const hand = (id: string, wakeId: string, startedAt: Date, finishedAt: Date | null) => store.insertHand({ id, goalId: null, threadId: null, state: finishedAt ? 'finished' : 'working', what: 'w', why: 'y', isolation: 'read_only', network: false, worktree: null, branch: null, baseBranch: null, budgetTokens: null, tokensUsed: 0, startedAt: startedAt.toISOString(), finishedAt: finishedAt?.toISOString() ?? null, report: finishedAt ? '报告' : null, risk: null, changes: null, turnId: null, wakeId, disposed: false, repo: null, verification: null });
+  hand('hand-mine-done', 'wake-a', new Date(AT.getTime() + 5_000), new Date(AT.getTime() + 30_000));
+  hand('hand-mine-late', 'wake-a', new Date(AT.getTime() + 5_000), new Date(AT.getTime() + 120_000));
+  hand('hand-other-later', 'wake-z', new Date(AT.getTime() - 60_000), new Date(AT.getTime() + 10_000));
+  assert.equal((dry.answer('hand_status', { hand_id: 'hand-mine-done' }).result as any).hand.state, 'finished');
+  assert.equal((dry.answer('hand_status', { hand_id: 'hand-mine-late' }).result as any).hand.state, 'working');
+  assert.equal((dry.answer('hand_status', { hand_id: 'hand-other-later' }).result as any).hand.report, null, '别的唤醒的手在那一刻还没停');
+  const d = dry.answer('dispatch_hand', { what: '新派的', why: 'y', isolation: 'read_only' });
+  assert.equal(d.from, 'synth');
+  const seen = dry.answer('hand_status', { hand_id: (d.result as any).handId });
+  assert.equal((seen.result as any).hand.state, 'working', '回放里新派的手能被看到，一直在跑');
+  assert.ok((dry.answer('hand_status', {}).result as any).hands.some((h: any) => h.id === (d.result as any).handId));
   store.close();
 });
 
@@ -77,13 +94,13 @@ test('dry-run 的权威按原唤醒那一刻：当时被拒的 decide 回放里�
   assert.equal(authorityAsOf(store, 'goal-help', 'files_code', AT.toISOString()), 'L2', '那一刻 files_code 是 L2，之后的降级不算');
   assert.equal(authorityAsOf(store, 'goal-help', 'terminal', AT.toISOString()), 'L2', '那一刻 terminal 还是 L2');
   assert.equal(authorityAsOf(store, 'goal-help', 'files_code', t(-1.5)), 'L1');
-  const dry = new DryRun([], store, memory, AT);
+  const dry = new DryRun([], store, memory, { id: 'wake-x', ts: AT.toISOString(), durationMs: 0 });
   const shell = dry.answer('publish', { type: 'decide', title: '打 tag', why_now: 'x', nudge: 1, action: { kind: 'shell', cmd: 'git tag v1', undo_cmd: 'git tag -d v1' } });
   assert.equal(shell.result.ok, false, 'shell 要 terminal L3，当时只有 L2'); assert.match((shell.result as any).rejected, /terminal 至少 L3/);
   const del = dry.answer('publish', { type: 'decide', title: '删分支', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', branch: 'work/x' } });
   assert.equal(del.result.ok, true, 'R1 只要 L2');
   assert.equal(dry.answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, true, '那一刻 files_code L2 能派 worktree 手');
-  assert.equal(new DryRun([], store, memory, new Date(t(-1.5))).answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, false);
+  assert.equal(new DryRun([], store, memory, { id: 'wake-y', ts: t(-1.5), durationMs: 0 }).answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, false);
   store.close();
 });
 
@@ -128,7 +145,7 @@ function fakeAppServer(script: Array<{ tool: string; args: unknown }>) {
           const r = onToolCall!({ threadId: p.threadId, turnId: 'turn-1', callId: 'c', namespace: null, tool: s.tool, arguments: s.args });
           calls.push({ ...s, reply: JSON.parse(r.contentItems[0].text) });
         }
-        onNotification!('item/completed', { threadId: p.threadId, item: { type: 'commandExecution', command: 'git log --oneline -3', cwd: '/repo', exitCode: 0 } });
+        onNotification!('item/completed', { threadId: p.threadId, item: { type: 'commandExecution', command: 'git log --oneline -3', cwd: '/repo', exitCode: 0, aggregatedOutput: 'abc feat\n' } });
         onNotification!('item/completed', { threadId: p.threadId, item: { type: 'agentMessage', text: '回放留言' } });
         onNotification!('thread/tokenUsage/updated', { threadId: p.threadId, turnId: 'turn-1', tokenUsage: { total: { totalTokens: 1234 }, last: { totalTokens: 1234 } } });
         onNotification!('turn/completed', { threadId: p.threadId, turn: { id: 'turn-1', status: 'completed' } });
@@ -175,6 +192,8 @@ test('回放全链路：临时线程、同一份摘要、工具从记录应答�
   const rep = r.report;
   const started = fake.started[0]!;
   assert.equal(started.via, 'start', '旧库里的唤醒没记 turn：起新线程'); assert.equal(rep.seed, 'fresh'); assert.match(rep.seedNote!, /没记下 turn/);
+  assert.equal(started.cwd, join(wakesDir, 'wake-a', 'memory-asof'), '工作目录是按当时渲染的记忆视图');
+  assert.ok(existsSync(join(wakesDir, 'wake-a', 'memory-asof', 'world.md')) && readFileSync(join(wakesDir, 'wake-a', 'memory-asof', 'charter.md'), 'utf8') === '你是心智');
   assert.equal(started.ephemeral, true); assert.equal(started.model, 'chief-m'); assert.equal(started.developerInstructions, '你是心智');
   assert.equal((started.dynamicTools as unknown[]).length, 18, '同一套工具');
   assert.equal(rep.endedWith, 'sleep'); assert.equal(rep.tokens, 1234);
@@ -187,7 +206,7 @@ test('回放全链路：临时线程、同一份摘要、工具从记录应答�
   assert.deepEqual(rep.comparison.decisions.extra, ['dispatch_hand read_only：看依赖和锁文件', 'publish finding：多出来的发现']);
   assert.deepEqual(rep.comparison.decisions.missing, ['dispatch_hand read_only：看依赖'], '手的任务措辞变了算要点不同');
   assert.deepEqual(rep.context, { priorWakesInThread: 0, midWakeMessages: 1 });
-  assert.deepEqual(rep.commands, { original: null, replay: [{ command: 'git log --oneline -3', cwd: '/repo', exitCode: 0 }] });
+  assert.deepEqual(rep.commands, { original: null, replay: [{ command: 'git log --oneline -3', cwd: '/repo', exitCode: 0, output: 'abc feat\n' }] });
   assert.equal(store.listWakes(10).length, 1, '回放不进 wakes');
   assert.equal(store.listToolCalls('wake-a').length, 3, '原记录不动');
   assert.equal(store.listEpisodes({ limit: 1000 }).length, episodesBefore, '不进经历');
@@ -195,7 +214,7 @@ test('回放全链路：临时线程、同一份摘要、工具从记录应答�
   assert.equal(store.tokensSince(new Date(0).toISOString()), 1234, 'token 进账本');
   assert.ok(existsSync(r.path) && r.path.endsWith('.md'));
   const md = readFileSync(r.path, 'utf8');
-  assert.match(md, /## 结论：决定不同/); assert.match(md, /命令：回放里心智自己跑了 1 条（原唤醒没记）/); assert.match(md, /回放做了、原唤醒没做/); assert.match(md, /醒着时收到 1 条追加消息/); assert.match(md, /\| \*\*≠\*\* — \| recall sleep 之后 ✗ \| 门禁 \|/);
+  assert.match(md, /## 结论：决定不同/); assert.match(md, /命令：心智自己跑的.*原唤醒 没记；回放 git log --oneline -3/); assert.match(md, /回放做了、原唤醒没做/); assert.match(md, /醒着时收到 1 条追加消息/); assert.match(md, /\| \*\*≠\*\* — \| recall sleep 之后 ✗ \| 门禁 \|/);
   assert.equal(listReplays(wakesDir, 'wake-a').length, 1);
   assert.equal(renderReplay(listReplays(wakesDir, 'wake-a')[0]!), md);
 
@@ -205,7 +224,7 @@ test('回放全链路：临时线程、同一份摘要、工具从记录应答�
   assert.equal(listReplays(wakesDir, 'wake-a').length, 2);
 
   // 记了 turn 的唤醒：从原线程在那个 turn 之前分叉，不再传 dynamicTools（工具随线程）；--fresh 仍起新线程；分叉失败退回新线程并说明
-  store.setWakeTurn('wake-a', 'thr-1', 'turn-orig');
+  store.setWakeTurn('wake-a', 'thr-1', 'turn-orig', chiefToolsHash());
   const r3 = await replay.run({ wakeId: 'wake-a' });
   assert.ok(r3.ok);
   const forked = fake.started[2]!;
@@ -215,9 +234,12 @@ test('回放全链路：临时线程、同一份摘要、工具从记录应答�
   assert.match(readFileSync(r3.path, 'utf8'), /线程：从原线程在这次唤醒之前分叉/);
   const r4 = await replay.run({ wakeId: 'wake-a', seed: 'fresh' });
   assert.ok(r4.ok && r4.report.seed === 'fresh' && fake.started[3]!.via === 'start');
-  store.setWakeTurn('wake-a', 'thr-gone', 'turn-orig');
+  store.setWakeTurn('wake-a', 'thr-gone', 'turn-orig', chiefToolsHash());
   const r5 = await replay.run({ wakeId: 'wake-a' });
   assert.ok(r5.ok && r5.report.seed === 'fresh'); assert.match(r5.report.seedNote!, /分叉失败.*thread not found/);
+  store.setWakeTurn('wake-a', 'thr-1', 'turn-orig', 'old-tools');
+  const r6 = await replay.run({ wakeId: 'wake-a' });
+  assert.ok(r6.ok && r6.report.seed === 'fork', '工具清单变了仍分叉：前文比工具重要'); assert.match(r6.report.seedNote!, /和现在不同/); assert.match(readFileSync(r6.path, 'utf8'), /前文一致（分叉带的是那次唤醒时的工具清单/);
   assert.equal((await replay.run({ wakeId: 'wake-nope' })).ok, false);
   const noDigest = await replay.run({ wakeId: 'wake-b' });
   assert.ok(!noDigest.ok && /没有唤醒/.test(noDigest.why));

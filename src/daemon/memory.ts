@@ -214,8 +214,13 @@ export class Memory {
     return `# ${title}\n\n> 由 antevoro 渲染于 ${now.toISOString().slice(0, 16).replace('T', ' ')}。你可以直接改：改动会作为你说的话（来源 user_edited）被心智整理进记忆，之后这个文件会重新渲染。每条末尾是来源、可信度和编号。\n`;
   }
 
-  private renderWorld(now: Date): string {
-    const facts = this.store.listMemory({ layer: 'fact', status: ['active'] });
+  // 某一刻的视图文本（回放用）：那时还活着的记忆、那时之前的反应；不写文件
+  renderViewsAsOf(at: Date): Record<ViewFile, string> {
+    return { 'world.md': this.renderWorld(at, at.toISOString()), 'known.md': this.renderKnown(at, at.toISOString()) };
+  }
+
+  private renderWorld(now: Date, asOf: string | null = null): string {
+    const facts = asOf ? this.store.listMemory({ layer: 'fact', status: ['active', 'superseded', 'archived'] }).filter((m) => statusAsOf(this.store, m, asOf) === 'active') : this.store.listMemory({ layer: 'fact', status: ['active'] });
     const sections = new Map<string, MemoryEntry[]>();
     for (const m of facts) {
       const sec = m.tags[0] ?? '其他';
@@ -232,14 +237,14 @@ export class Memory {
     return L.join('\n');
   }
 
-  private renderKnown(now: Date): string {
-    const exps = this.store.listMemory({ layer: 'experience', status: ['active'] });
+  private renderKnown(now: Date, asOf: string | null = null): string {
+    const exps = asOf ? this.store.listMemory({ layer: 'experience', status: ['active', 'superseded', 'archived'] }).filter((m) => statusAsOf(this.store, m, asOf) === 'active') : this.store.listMemory({ layer: 'experience', status: ['active'] });
     const L = [this.header('known.md：什么对你有效', now)];
     L.push('\n## 经验\n');
     if (!exps.length) L.push('（还没有经验。）');
     for (const m of exps) L.push(`- ${m.text} （${m.sourceType} ${m.confidence}，${m.id}）`);
     const since = new Date(now.getTime() - 30 * 86_400_000).toISOString();
-    const reacted = this.store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') >= since).slice(0, 40);
+    const reacted = this.store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') >= since && (!asOf || (i.reactedAt ?? '') <= asOf)).slice(0, 40);
     L.push('\n## 最近 30 天你的反应\n');
     if (!reacted.length) L.push('（无）');
     for (const i of reacted) L.push(`- ${(i.reactedAt ?? '').slice(0, 10)} ${i.reaction} 「${i.title.slice(0, 60)}」`);
@@ -269,4 +274,12 @@ export function lineDiff(a: string, b: string): string {
   const removed = A.filter((l) => !setB.has(l) && l.trim());
   const added = B.filter((l) => !setA.has(l) && l.trim());
   return [...removed.map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)].join('\n') || '（只有空白变化）';
+}
+
+// 一条记忆在某一刻的状态：那时还没记的不存在；之后才被取代或归档的那时还活着
+export function statusAsOf(store: Store, m: MemoryEntry, at: string): MemoryEntry['status'] | null {
+  if (m.createdAt > at) return null;
+  if (m.status === 'superseded' && m.supersededBy && (store.getMemory(m.supersededBy)?.createdAt ?? '') > at) return 'active';
+  if (m.status === 'archived' && (m.archivedAt ?? '') > at) return 'active';
+  return m.status;
 }

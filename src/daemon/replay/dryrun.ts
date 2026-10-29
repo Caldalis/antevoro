@@ -1,5 +1,5 @@
 import type { Store } from '../../store/repo.ts';
-import type { Memory } from '../memory.ts';
+import { statusAsOf, type Memory } from '../memory.ts';
 import type { ToolCallRecord } from '../../shared/types.ts';
 import type { ToolResult } from '../tools/types.ts';
 import type { Capability, Level } from '../../shared/types.ts';
@@ -11,6 +11,7 @@ import { defaultAuthority } from '../tools/goals.ts';
 // 回放的 dry-run 应答（architecture-v3 §11）：daemon 从记录应答，不执行。
 // 同名工具按原顺序取下一条记录：accepted 且完整就原样回；rejected 只有参数一模一样才回同样的拒绝（拒绝理由跟参数绑着）。
 // 读类工具（recall、hand_status）参数变了就按原唤醒那一刻现读库：之后记的不出现、之后被取代或归档的当作还活着、不计回想次数、不处置手。
+// 这次唤醒自己派的手按它在原唤醒结束前到达的状态应答（手常常在心智醒着时就跑完了）；回放里新派的手是合成的，hand_status 看到它一直在跑。
 // 其余合成一个样子对的 ok，id 的样子和真的一样，模型分不出来。会被权威挡的（派 worktree 手、端 decide）按原唤醒那一刻的权威挡：原来被拒的在回放里也得被拒，不然差异是机械的。
 
 export type AnswerFrom = 'record' | 'live' | 'synth';
@@ -24,11 +25,15 @@ export class DryRun {
   private store: Store;
   private memory: Memory;
   private at: Date;              // 原唤醒的时刻：验证 until、截断现读
+  private endedAt: string;       // 原唤醒结束的时刻：它派的手到这时为止的状态算数
   private wakeId: string;
+  private synthHands = new Map<string, Record<string, unknown>>();
   readonly counts: Record<AnswerFrom, number> = { record: 0, live: 0, synth: 0 };
 
-  constructor(recorded: ToolCallRecord[], store: Store, memory: Memory, at: Date, wakeId = '') {
-    this.recorded = recorded; this.store = store; this.memory = memory; this.at = at; this.wakeId = wakeId;
+  constructor(recorded: ToolCallRecord[], store: Store, memory: Memory, wake: { id: string; ts: string; durationMs: number | null }) {
+    this.recorded = recorded; this.store = store; this.memory = memory; this.wakeId = wake.id;
+    this.at = new Date(wake.ts);
+    this.endedAt = new Date(this.at.getTime() + (wake.durationMs ?? 0)).toISOString();
   }
 
   answer(tool: string, args: Record<string, unknown>): Answer {
@@ -41,6 +46,10 @@ export class DryRun {
     else if (rec && intact && rec.outcome !== 'accepted' && same) a = { result: rec.result as ToolResult, from: 'record' };
     else if (READ_TOOLS.has(tool)) a = { result: this.live(tool, args), from: 'live' };
     else a = { result: this.gate(tool, args) ?? synthesize(tool, args, this.at), from: 'synth' };
+    if (tool === 'dispatch_hand' && a.from === 'synth' && a.result.ok) {
+      const id = String(a.result.handId);
+      this.synthHands.set(id, { id, goalId: args.goal_id ?? null, repo: args.repo ?? null, state: 'working', what: args.what, why: args.why, isolation: args.isolation, network: args.network ?? true, startedAt: this.at.toISOString(), finishedAt: null, report: null, changes: null, risk: null, verification: null, tokensUsed: 0, disposed: false, worktree: null, branch: null });
+    }
     this.counts[a.from]++;
     return a;
   }
@@ -76,22 +85,29 @@ export class DryRun {
       const hits = raw.filter((h) => {
         if (h.layer !== 'fact' && h.layer !== 'experience') return true;
         const m = this.store.getMemory(h.id);
-        if (!m) return false;
-        const then = m.status === 'superseded' && m.supersededBy && (this.store.getMemory(m.supersededBy)?.createdAt ?? '') > at ? 'active'
-          : m.status === 'archived' && (m.archivedAt ?? '') > at ? 'active' : m.status;
+        const then = m ? statusAsOf(this.store, m, at) : null;
+        if (!then) return false;
         h.status = then;
         return then === 'active' || (then === 'superseded' && !!a.include_superseded) || (then === 'archived' && !!a.include_archived);
       }).slice(0, limit);
       return { ok: true, count: hits.length, hits: hits.map(({ score, ...h }) => h) };
     }
     if (typeof a.hand_id === 'string') {
+      const synth = this.synthHands.get(a.hand_id);
+      if (synth) return { ok: true, hand: { ...synth, verification_summary: null } };
       const h = this.store.getHand(a.hand_id);
       if (!h || (h.startedAt && h.startedAt > at && h.wakeId !== this.wakeId)) return { ok: true, hand: null, error: `手 ${a.hand_id} 不存在` };
-      const asThen = h.wakeId === this.wakeId && (h.finishedAt ?? '') > at ? { ...h, state: 'working' as const, finishedAt: null, report: null, changes: null, risk: null, verification: null } : h;
+      const asThen = this.asThen(h);
       return { ok: true, hand: { ...asThen, verification_summary: asThen.worktree ? describeVerification(asThen.verification) : null } };
     }
-    const hands = this.store.listHands({ limit: 50 }).filter((h) => !h.startedAt || h.startedAt <= at).slice(0, 10);
-    return { ok: true, hands: hands.map((h) => ({ id: h.id, goalId: h.goalId, repo: h.repo, state: h.state, what: h.what, startedAt: h.startedAt, finishedAt: h.finishedAt, changes: summarizeChanges(h.changes), risk: h.risk?.level ?? null, verified: h.verification ? h.verification.ok : null, tokensUsed: h.tokensUsed, disposed: h.disposed })) };
+    const hands = [...this.synthHands.values(), ...this.store.listHands({ limit: 50 }).filter((h) => !h.startedAt || h.startedAt <= at || h.wakeId === this.wakeId).map((h) => this.asThen(h))].slice(0, 10);
+    return { ok: true, hands: hands.map((h) => ({ id: h.id, goalId: h.goalId, repo: h.repo, state: h.state, what: h.what, startedAt: h.startedAt, finishedAt: h.finishedAt, changes: summarizeChanges(h.changes as never), risk: (h.risk as { level?: string } | null)?.level ?? null, verified: h.verification ? (h.verification as { ok: boolean }).ok : null, tokensUsed: h.tokensUsed, disposed: h.disposed })) };
+  }
+
+  // 原唤醒结束之后才停的手，当时还在跑
+  private asThen<H extends { wakeId: string | null; finishedAt: string | null }>(h: H): H {
+    const cutoff = h.wakeId === this.wakeId ? this.endedAt : this.at.toISOString();
+    return (h.finishedAt ?? '') > cutoff ? { ...h, state: 'working', finishedAt: null, report: null, changes: null, risk: null, verification: null } : h;
   }
 }
 
