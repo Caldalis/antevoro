@@ -42,6 +42,11 @@ test('remember：来源必填、可信度范围、取代不覆盖；recall 中�
   assert.equal(hits3.length, 1);
   assert.equal(hits3[0]!.source?.type, 'user_said');
   assert.equal(store.getMemory(hits3[0]!.id)!.recallCount, 1, 'recall 计数');
+  assert.equal(memory.recall({ query: 'antevoro 主分支 main' }).length, 1, '一串关键词按词匹配，不当整句短语');
+  assert.equal(memory.recall({ query: '主分支 不存在的词' }).length, 1, '全部命中不了就退到任一命中');
+  assert.equal(memory.recall({ query: '代码 main' }).length, 1, '短于 3 字的词走 LIKE，和长词取交');
+  assert.equal(memory.recall({ query: '代码 不存在的词' }).length, 1, '短词 LIKE 与长词取并');
+  assert.equal(memory.recall({ query: '粒度 不满' }).length, 0, '都是短词：LIKE 没有就是没有');
   const again = memory.remember({ layer: 'fact', text: 'y', source: { type: 'web' }, confidence: 0.3, supersedes: a.ok ? a.id : '' }, 'chief');
   assert.equal(again.ok, false, '已被取代的不能再被取代');
 });

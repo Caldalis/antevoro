@@ -354,14 +354,34 @@ export class Store {
     return (this.db.prepare(sql).all(...params) as any[]).map((r) => this.rowToMemory(r));
   }
 
-  // 全文检索：返回 id 与 bm25 分（越小越相关）。短于 3 个字符的查询 trigram 索引不命中，退回 LIKE。
+  // 全文检索：返回 id 与 bm25 分（越小越相关）。心智的查询多半是一串关键词，按词匹配：先要全部命中，没有就退到任一命中。
+  // trigram 索引下短于 3 个字符的词不命中（中文两字词很多）：这些词走 LIKE，和长词的结果取交或并。
   searchMemory(query: string, limit: number): Array<{ id: string; rank: number }> {
-    const q = query.trim();
-    if (!q) return [];
-    if ([...q].length < 3) {
-      return (this.db.prepare('SELECT id FROM memory WHERE text LIKE ? LIMIT ?').all(`%${q}%`, limit) as Array<{ id: string }>).map((r) => ({ id: r.id, rank: -1 }));
-    }
-    return this.db.prepare('SELECT id, bm25(memory_fts) rank FROM memory_fts WHERE memory_fts MATCH ? ORDER BY rank LIMIT ?').all(ftsQuote(q), limit) as Array<{ id: string; rank: number }>;
+    return this.ftsSearch('memory', 'memory_fts', query, limit);
+  }
+
+  private ftsSearch(table: 'memory' | 'episodes', fts: string, query: string, limit: number): Array<{ id: string; rank: number }> {
+    const words = query.trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    const long = words.filter((w) => [...w].length >= 3), short = words.filter((w) => [...w].length < 3);
+    const tsCol = table === 'memory' ? 'created_at' : 'ts';
+    const fetch = (mode: 'AND' | 'OR') => {
+      let ids: Map<string, number> | null = null;
+      if (long.length) {
+        const rows = this.db.prepare(`SELECT id, bm25(${fts}) rank FROM ${fts} WHERE ${fts} MATCH ? ORDER BY rank LIMIT ?`).all(long.map(ftsQuote).join(` ${mode} `), limit * 4) as Array<{ id: string; rank: number }>;
+        ids = new Map(rows.map((r) => [r.id, r.rank]));
+      }
+      if (short.length) {
+        const rows = this.db.prepare(`SELECT id FROM ${table} WHERE ${short.map(() => 'text LIKE ?').join(` ${mode} `)} ORDER BY ${tsCol} DESC LIMIT ?`).all(...short.map((w) => `%${w}%`), limit * 4) as Array<{ id: string }>;
+        const liked = new Set(rows.map((r) => r.id));
+        if (!ids) ids = new Map([...liked].map((id) => [id, -1]));
+        else if (mode === 'AND') { for (const id of [...ids.keys()]) if (!liked.has(id)) ids.delete(id); }
+        else { for (const id of liked) if (!ids.has(id)) ids.set(id, -1); }
+      }
+      return [...(ids ?? new Map<string, number>()).entries()].map(([id, rank]) => ({ id, rank })).sort((a, b) => a.rank - b.rank).slice(0, limit);
+    };
+    const strict = fetch('AND');
+    return strict.length || words.length === 1 ? strict : fetch('OR');
   }
 
   // ---- Episodes：经历，只追加（§3.1）----
@@ -384,13 +404,9 @@ export class Store {
   }
 
   searchEpisodes(query: string, limit: number): Array<{ id: string; rank: number }> {
-    const q = query.trim();
-    if (!q) return [];
-    if ([...q].length < 3) {
-      return (this.db.prepare('SELECT id FROM episodes WHERE text LIKE ? ORDER BY ts DESC LIMIT ?').all(`%${q}%`, limit) as Array<{ id: string }>).map((r) => ({ id: r.id, rank: -1 }));
-    }
-    return this.db.prepare('SELECT id, bm25(episodes_fts) rank FROM episodes_fts WHERE episodes_fts MATCH ? ORDER BY rank LIMIT ?').all(ftsQuote(q), limit) as Array<{ id: string; rank: number }>;
+    return this.ftsSearch('episodes', 'episodes_fts', query, limit);
   }
+
 
   getEpisode(id: string): Episode | null {
     const r = this.db.prepare('SELECT * FROM episodes WHERE id = ?').get(id) as any;
@@ -678,3 +694,4 @@ export class Store {
 function ftsQuote(q: string): string {
   return '"' + q.replace(/"/g, '""') + '"';
 }
+
