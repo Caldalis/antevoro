@@ -34,10 +34,7 @@ export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Pro
     out.push({ ...base, ...r });
     // 成功和失败都记：用户点了 Y 但落不了地（main 前进了、worktree 不干净），正是心智该知道的事
     store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户对「${item.title.slice(0, 80)}」（${item.type}）反应 ${p.reaction}${p.text ? `：${p.text}` : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: p.reaction, type: item.type, itemId: item.id, goalId: item.goalId, handId: item.handId, ok: r.ok } });
-    if (r.ok) {
-      const first = store.listAttention(200).find((a) => a.nudgeItemId === item.id && a.reactedAfterMs === null);
-      if (first?.id !== undefined) store.recordReactionDelay(first.id, Date.now() - new Date(first.ts).getTime());
-    }
+    if (r.ok) noteReactionDelay(store, item.id);
   }
   if (req.note.trim()) {
     store.appendEpisode({ ts: now, kind: 'reaction', refId: null, text: `用户的时机反馈：${req.note.trim()}`, meta: { note: req.note.trim() } });
@@ -64,6 +61,7 @@ export async function applyConfirm(deps: ReactionDeps, req: ConfirmRequest): Pro
   if (item.type !== 'decide' || item.rLevel !== 'R3') return { ...base, ok: false, detail: '只有 R3 的决定走 confirm；其余用 react' };
   if (item.adversary?.verdict !== 'approve') return { ...base, ok: false, detail: '这条没有对手复核通过的记录，不能执行' };
   const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
+  if (r.ok) noteReactionDelay(store, item.id);
   store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户单独确认了 R3「${item.title.slice(0, 80)}」。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok } });
   bus.emit({ id: `confirm-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `confirm「${item.title.slice(0, 40)}」${r.ok ? '' : `（${r.detail}）`}`, salience: 2 });
   return { ...base, ...r };
@@ -232,4 +230,10 @@ export function addUserGoal(store: Store, statement: string, now: string): Goal 
   store.insertGoal(goal);
   store.appendEpisode({ ts: now, kind: 'system', refId: id, text: `用户立了总目标 ${id}：${goal.statement}`, meta: {} });
   return goal;
+}
+
+// 注意力账本：这条是第几档投出去的、用户多久之后反应的（§4.6）。react 与 confirm 都记；第三轮模拟里 confirm 漏记，metrics 的第 3 档反应率少算一次
+function noteReactionDelay(store: Store, itemId: string): void {
+  const first = store.listAttention(200).find((a) => a.nudgeItemId === itemId && a.reactedAfterMs === null);
+  if (first?.id !== undefined) store.recordReactionDelay(first.id, Date.now() - new Date(first.ts).getTime());
 }

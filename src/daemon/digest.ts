@@ -110,7 +110,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const published = open.filter((i) => i.status === 'published').length;
   const held = open.filter((i) => i.status === 'held').length;
   L.push('## 收件箱');
-  L.push(`pending ${pending}，published 未读 ${published}，held ${held}。今天候选目标还能发 ${Math.max(0, d.guard.maxCandidatesPerDay - d.guardCtx.candidatesToday)} 条，第 3 档还能用 ${Math.max(0, d.guard.maxNudgesPerDay[3] - d.guardCtx.nudgesToday[3])} 次，第 4 档 ${Math.max(0, d.guard.maxNudgesPerDay[4] - d.guardCtx.nudgesToday[4])} 次；当前注意状态下最高允许第 ${d.guard.maxNudgeTierByAttention[d.attention.state]} 档。`);
+  L.push(`pending ${pending}，published 未读 ${published}，held ${held}。今天候选目标还能发 ${Math.max(0, d.guard.maxCandidatesPerDay - d.guardCtx.candidatesToday)} 条，第 3 档还能用 ${Math.max(0, d.guard.maxNudgesPerDay[3] - d.guardCtx.nudgesToday[3])} 次，第 4 档 ${Math.max(0, d.guard.maxNudgesPerDay[4] - d.guardCtx.nudgesToday[4])} 次（只给窗口会在用户下次看收件箱之前关上的事）；当前注意状态下最高允许第 ${d.guard.maxNudgeTierByAttention[d.attention.state]} 档。`);
   const unread = open.filter((i) => i.status !== 'held').slice(0, 8);
   for (const i of unread) L.push(`- [${i.type}${i.rLevel ? ` ${i.rLevel}` : ''}${i.adversary ? `，对手${i.adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}${i.badges.includes('落地失败') ? '，用户 Y 过但落地失败' : ''}] ${i.title.slice(0, 70)}（${i.id}${i.handId ? `，手 ${i.handId}` : ''}${i.rLevel === 'R3' ? '，等用户 confirm' : ''}）`);
   L.push('');

@@ -164,8 +164,11 @@ test('R3 走对手与 confirm：推主分支要 git ≥ L3、对手通过才端�
   const batch = await applyReactions({ store, bus, guard, executors: EXEC }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
   assert.ok(!batch[0]!.ok && /confirm/.test(batch[0]!.detail));
   assert.equal(store.getItem(item.id)!.status, 'published');
+  store.raw().prepare('UPDATE attention SET ts = ? WHERE nudge_item_id = ?').run(new Date(Date.now() - 90_000).toISOString(), item.id);   // publish 时记的那次投递，当作 90 秒前
   const c = await applyConfirm({ store, bus, guard, executors: EXEC }, { kind: 'confirm', id: 'c', itemId: item.id });
   assert.ok(c.ok, c.detail);
+  const delay = store.listAttention(10).find((a) => a.nudgeItemId === item.id)!.reactedAfterMs;
+  assert.ok(delay !== null && delay >= 90_000, 'confirm 也记反应延迟');
   assert.equal(git(repo, 'ls-remote', '--heads', 'origin', 'main').split('\t')[0], git(repo, 'rev-parse', 'main'));
   assert.equal(store.getItem(item.id)!.undo, null, '共享分支无撤销');
   assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.record.Y, 1);

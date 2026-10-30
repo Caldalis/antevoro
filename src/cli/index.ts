@@ -92,6 +92,8 @@ async function react(input: string): Promise<void> {
     if (!itemId) { console.log(`没有第 ${p.n} 条：先运行 antevoro inbox`); process.exit(1); }
     mapped.push({ itemId, reaction: p.reaction, ...(p.text !== undefined ? { text: p.text } : {}) });
   }
+  const stray = note.split(/\s+/).filter((t) => /^\d+(=\d+|[YNELABCD])$/i.test(t));
+  if (stray.length) console.log(`提醒：反馈文本里的 ${stray.join(' ')} 没有当作反应（字母要放在最前面，反馈放最后）`);
   const id = writeSpoolRequest(SPOOL, { kind: 'react', picks: mapped, note });
   const outcomes = await waitReply<Array<{ reaction: string; title: string; ok: boolean; detail: string }>>(id);
   if (!outcomes) { console.log('daemon 60 秒内没有回执。它在运行吗？请求留在 spool 里，daemon 起来后会处理'); return; }
