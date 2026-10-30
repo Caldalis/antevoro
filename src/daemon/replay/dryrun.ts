@@ -5,7 +5,7 @@ import type { ToolResult } from '../tools/types.ts';
 import type { Capability, Level } from '../../shared/types.ts';
 import { summarizeChanges } from '../hands.ts';
 import { describeVerification } from '../verify.ts';
-import { levelRank, LEVEL_MEANING, DEFAULT_GOAL } from '../record.ts';
+import { levelRank, DEFAULT_GOAL, ceilingAt, capLevel, levelDenial, type Ceiling } from '../record.ts';
 import { defaultAuthority } from '../tools/goals.ts';
 import { tooManyConcerns } from '../tools/hands.ts';
 import { failedTwinOf } from '../inbox.ts';
@@ -85,9 +85,11 @@ export class DryRun {
     }
     if (!need) return null;
     const goalId = (typeof a.goal_id === 'string' && a.goal_id) || (typeof a.hand_id === 'string' ? this.store.getHand(a.hand_id)?.goalId ?? null : null) || DEFAULT_GOAL;
-    const level = authorityAsOf(this.store, goalId, need.capability, this.at.toISOString());
-    if (levelRank(level) >= levelRank(need.level)) return null;
-    return { ok: false, rejected: `${need.doing}要 ${need.capability} 至少 ${need.level}，目标 ${goalId} 现在是 ${level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${goalId} ${need.capability} ${need.level}）${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
+    const own = authorityAsOf(this.store, goalId, need.capability, this.at.toISOString());
+    const ceiling = ceilingAsOf(this.store, this.at);
+    const denied = levelDenial({ goalId, own, ceiling, level: capLevel(own, ceiling) }, need.capability, need.level, need.doing);
+    if (!denied) return null;
+    return { ok: false, rejected: `${denied}${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
   }
 
   // 原唤醒那一刻还开着的 decide：之后才被反应或撤掉的当作还开着；用户 Y 过但落地失败的从经历里认出来（旧库没有徽章）
@@ -168,6 +170,17 @@ export function authorityAsOf(store: Store, goalId: string, capability: Capabili
     if (auth?.[capability]) level = auth[capability]!;
   }
   return level;
+}
+
+// 守卫的权威上限在某一刻的值：守卫改动都进经历（meta.guardKey），按序重放到那一刻
+export function ceilingAsOf(store: Store, at: Date): Ceiling | null {
+  const guard = { authorityCeiling: '' as '' | Level, authorityCeilingUntil: '' };
+  for (const e of store.listEpisodes({ until: at.toISOString(), kinds: ['system'], limit: 100_000 }).reverse()) {
+    const key = e.meta.guardKey;
+    if (key === 'authorityCeiling') guard.authorityCeiling = String(e.meta.value ?? '') as '' | Level;
+    if (key === 'authorityCeilingUntil') guard.authorityCeilingUntil = String(e.meta.value ?? '');
+  }
+  return ceilingAt(guard, at);
 }
 
 export function isTruncated(result: unknown): boolean {

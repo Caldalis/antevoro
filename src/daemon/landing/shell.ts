@@ -4,7 +4,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { permissionFlags, scrubEnv, type HandPermissions } from '../../codex/permissions.ts';
-import { ENV_EXCLUDE, handEnv } from '../worktree.ts';
+import { ENV_EXCLUDE, handEnv, secretPaths } from '../worktree.ts';
 import type { ShellRecipe, ShellUndo, LandResult, UndoResult } from './types.ts';
 import type { Workspace } from '../workspace.ts';
 
@@ -29,14 +29,13 @@ export function validateShell(workspace: Workspace, cwdGiven: string | null | un
 
 // 用户点头、对手看过的命令：能写 cwd，也能写 cwd 所属仓库的 .git（打 tag、改引用都要）；:workspace 默认不放 .git，要显式给。凭据仍禁读
 export function shellPerms(cwd: string, network: boolean, repos: string[]): HandPermissions {
-  const h = homedir();
   const writeRoots: string[] = [];
   const gitDir = gitCommonDir(cwd);   // git 给的是真实路径（macOS 的 /var 是 /private/var），仓库路径也要按真实路径比
   const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
   if (gitDir && repos.some((r) => { const rr = real(r); return gitDir === join(rr, '.git') || gitDir.startsWith(rr + '/'); })) writeRoots.push(gitDir);
   return {
     base: ':workspace', writeRoots, network, envExclude: [...ENV_EXCLUDE],
-    denyPaths: [join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'), join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'), join(h, 'Library', 'Keychains'), join(h, '.lark-cli'), join(h, 'Library', 'Application Support', 'lark-cli'), ...repos.map((r) => join(r, 'codex-key.md'))].filter((p) => p !== cwd),
+    denyPaths: secretPaths(repos).filter((p) => p !== cwd),
   };
 }
 

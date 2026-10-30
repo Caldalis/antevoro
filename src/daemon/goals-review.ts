@@ -1,6 +1,6 @@
 import type { Store } from '../store/repo.ts';
 import type { Goal, GuardValues } from '../shared/types.ts';
-import { consecutiveAccepts } from './record.ts';
+import { consecutiveAccepts, ceilingAt } from './record.ts';
 
 // 目标的事实（product-design §3.3、§5.3）：daemon 不替心智决定目标的去留，但把该看的事实算出来放进摘要。
 // 试用到期、做完了没标 done、长期没产出、连续被 Y 可以提升级：每条都是一句可核对的话。
@@ -37,7 +37,7 @@ export function reviewGoals(store: Store, now: Date, guard: GuardValues): GoalRe
       if (days >= SILENT_TOP_DAYS) lines.push(`${g.id} 已 ${Math.floor(days)} 天没有被用户接受的产出（战绩 Y${g.record.Y} N${g.record.N} 无视${g.record.ignored}）：还值得推进吗？不值得就提议归档`);
     }
     const accepts = consecutiveAccepts(store, g.id);
-    if (accepts >= PROMOTE_AFTER && g.record.undo === 0) {
+    if (accepts >= PROMOTE_AFTER && g.record.undo === 0 && !ceilingAt(guard, now)) {
       promotable.push({ goalId: g.id, accepts });
       lines.push(`${g.id} 连续 ${accepts} 次被 Y、没有 E/N/撤销：可以用 update_goal 提议把某类能力升一级（L4 要说清哪类动作、什么范围），用户 Y 才生效`);
     }

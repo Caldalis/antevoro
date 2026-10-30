@@ -7,11 +7,12 @@ import { DEFAULT_GUARD } from '../../shared/types.ts';
 export const requestGuardChange: ToolDef = {
   spec: {
     type: 'function', name: 'request_guard_change',
-    description: `申请改一条硬约束，变成一条要用户决定的条目。可改的键：${Object.keys(DEFAULT_GUARD).join('、')}。value 用 JSON 字符串。`,
+    description: `申请改一条硬约束，变成一条要用户决定的条目。可改的键：${Object.keys(DEFAULT_GUARD).filter((k) => !k.startsWith('authorityCeiling')).join('、')}。value 用 JSON 字符串。权威上限（authorityCeiling）是用户的阶段门，申请不了。`,
     inputSchema: obj({ key: str(''), value: str('JSON 字符串，如 "6" 或 "\\"04:00\\"" 或 "[{\\"from\\":\\"23:00\\",\\"to\\":\\"07:00\\"}]"'), why: str('') }, ['key', 'value', 'why']),
   },
   async handle(a, ctx) {
     if (!(a.key in DEFAULT_GUARD)) return { ok: false, rejected: `没有叫 ${a.key} 的守卫键` };
+    if (a.key === 'authorityCeiling' || a.key === 'authorityCeilingUntil') return { ok: false, rejected: '权威上限是用户设的阶段门，只能用户自己改（antevoro guard ceiling …）；你能做的是上限内的事' };
     let value: unknown;
     try { value = JSON.parse(a.value); } catch { return { ok: false, rejected: 'value 不是合法 JSON' }; }
     const current = (DEFAULT_GUARD as unknown as Record<string, unknown>)[a.key];

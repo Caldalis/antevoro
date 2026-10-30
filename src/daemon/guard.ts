@@ -1,6 +1,7 @@
 import type { GuardValues, Attention } from '../shared/types.ts';
 import { DEFAULT_GUARD } from '../shared/types.ts';
 import type { Store } from '../store/repo.ts';
+import { ceilingAt, type Ceiling } from './record.ts';
 
 // 硬约束（architecture-v3 §4.4）。规则在代码里，值在 guard 表里（config.toml 给初值），计数来自库，不是写死的 0。
 
@@ -36,9 +37,15 @@ export class Guard {
     return out as unknown as GuardValues;
   }
 
-  set(key: keyof GuardValues, value: unknown): void {
+  // 改一条守卫值。进经历：回放要知道那一刻的上限，用户要能查谁什么时候改的
+  set(key: keyof GuardValues, value: unknown, by: 'user' | 'chief' | 'system' = 'user', why = ''): void {
+    const before = (this.values() as unknown as Record<string, unknown>)[key];
     this.store.setGuard(key, JSON.stringify(value));
+    this.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: null, text: `守卫 ${key}：${JSON.stringify(before)} → ${JSON.stringify(value)}${why ? `。${why}` : ''}（${by === 'user' ? '用户改的' : by === 'chief' ? '心智提议、用户 Y 的' : '系统'}）`, meta: { guardKey: key, value, by } });
   }
+
+  // 阶段门：所有目标在全部能力上的有效等级不超过它；到期自动解除（product-design §5.3）
+  ceiling(now: Date): Ceiling | null { return ceilingAt(this.values(), now); }
 
   context(now: Date, attention: Attention): GuardContext {
     const hourAgo = new Date(now.getTime() - 3_600_000).toISOString();

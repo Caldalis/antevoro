@@ -6,8 +6,8 @@ import { allowedReaction } from '../shared/react-syntax.ts';
 import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { bumpRecord, downgrade, propagateAuthority } from './record.ts';
-import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest } from './sources/spool.ts';
-import { CAPABILITIES, type Capability, type Level } from '../shared/types.ts';
+import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, GuardSetRequest } from './sources/spool.ts';
+import { CAPABILITIES, DEFAULT_GUARD, type Capability, type Level } from '../shared/types.ts';
 
 // 反应的执行（architecture-v3 §8.3）。确定性，不调模型；daemon 是唯一调用者。
 // 每个字母都变成经历；心智在整理时把它们提炼成经验（§3.1）。字母也改战绩与权威（product-design §5.3、§6.3）。
@@ -85,7 +85,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         return { ok: true, detail: `目标已改：${JSON.stringify(recipe.patch)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
       }
       if (recipe.kind === 'guard.set') {
-        deps.guard.set(recipe.key as never, recipe.value);
+        deps.guard.set(recipe.key as never, recipe.value, 'chief', `用户 Y 了「${item.title.slice(0, 60)}」`);
         close('Y');
         return { ok: true, detail: `守卫 ${recipe.key} 已改为 ${JSON.stringify(recipe.value)}` };
       }
@@ -190,6 +190,29 @@ export function applyGoalPatch(deps: ReactionDeps, req: GoalPatchRequest): { ok:
   if (patch.authority) words.push(...propagateAuthority(store, g.id, now, req.note || '用户直接改账本').map((n) => `小目标 ${n}`));
   store.appendEpisode({ ts: now, kind: 'reaction', refId: g.id, text: `用户改了目标 ${g.id}：${words.join('，')}${req.note ? `。说：${req.note}` : ''}`, meta: { goalId: g.id } });
   bus.emit({ id: `goalpatch-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `用户改了目标「${g.statement.slice(0, 30)}」：${words.join('，')}${req.note ? `；说：${req.note}` : ''}`, salience: 2 });
+  return { ok: true, detail: words.join('，') };
+}
+
+// 用户直接改守卫（architecture §4.4 表里"谁能改"是"你"的那些）：类型按默认值核对；权威上限只认 L0 到 L4 或空；改了进经历、叫醒心智
+export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: boolean; detail: string } {
+  const { guard, bus } = deps;
+  const words: string[] = [];
+  const checked: Array<[keyof typeof DEFAULT_GUARD, unknown]> = [];
+  for (const [key, value] of Object.entries(req.values)) {
+    if (!(key in DEFAULT_GUARD)) return { ok: false, detail: `没有叫 ${key} 的守卫键；有：${Object.keys(DEFAULT_GUARD).join('、')}` };
+    const current = (DEFAULT_GUARD as unknown as Record<string, unknown>)[key];
+    if (key === 'authorityCeiling' && !(value === '' || /^L[0-4]$/.test(String(value)))) return { ok: false, detail: 'authorityCeiling 只能是 L0 到 L4，或空串表示没有上限' };
+    if (key === 'authorityCeilingUntil' && value !== '' && Number.isNaN(new Date(String(value)).getTime())) return { ok: false, detail: 'authorityCeilingUntil 要是 ISO 时刻，或空串' };
+    if (typeof value !== typeof current || Array.isArray(value) !== Array.isArray(current)) return { ok: false, detail: `${key} 的值应为 ${Array.isArray(current) ? 'array' : typeof current}` };
+    checked.push([key as keyof typeof DEFAULT_GUARD, value]);
+  }
+  const before = guard.values() as unknown as Record<string, unknown>;
+  for (const [key, value] of checked) {
+    guard.set(key, value, 'user', req.note);
+    words.push(`${key} ${JSON.stringify(before[key])} → ${JSON.stringify(value)}`);
+  }
+  const now = new Date().toISOString();
+  bus.emit({ id: `guardset-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `用户改了守卫：${words.join('，')}${req.note ? `；说：${req.note}` : ''}`, salience: 2 });
   return { ok: true, detail: words.join('，') };
 }
 

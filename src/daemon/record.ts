@@ -1,5 +1,5 @@
 import type { Store } from '../store/repo.ts';
-import type { Goal, GoalRecord, Capability, Level, InboxItem } from '../shared/types.ts';
+import type { Goal, GoalRecord, Capability, Level, InboxItem, GuardValues } from '../shared/types.ts';
 import { CAPABILITIES } from '../shared/types.ts';
 
 // 战绩与权威（product-design §5.3、§6.3）。字母记到条目所在的目标，小目标的再沿 serves 传到它服务的总目标。
@@ -64,23 +64,49 @@ function noteDowngrade(store: Store, notes: string[], capability: Capability, go
 
 export const LEVEL_MEANING = 'L0 只看；L1 只建议（发现、候选目标）；L2 在 worktree 里准备好等你点头；L3 你点头后执行有代价的动作；L4 窄范围的可撤销动作不问就做、做完报告。';
 
-// 权威约束（product-design §5.2）：手能不能准备、条目能不能端出来，看目标在那类能力上的等级。没挂目标的按默认总目标算
-export function levelFor(store: Store, goalId: string | null, capability: Capability): { goalId: string; level: Level } {
-  const id = goalId ?? DEFAULT_GOAL;
-  return { goalId: id, level: store.getGoal(id)?.authority[capability] ?? 'L0' };
+// 权威上限（product-design §5.3、§8 阶段 II）：守卫里的阶段门，用户设的。所有目标、全部能力的有效等级不超过它；到期自动解除。
+// 它是形状类的规则（D57），所以在代码里，不在章程里：目标自己的等级不动，上限一撤就恢复。
+export type CeilingGuard = Pick<GuardValues, 'authorityCeiling' | 'authorityCeilingUntil'>;
+export interface Ceiling { level: Level; until: string | null }
+
+export function ceilingAt(guard: CeilingGuard | null | undefined, now: Date): Ceiling | null {
+  const level = guard?.authorityCeiling;
+  if (!level) return null;
+  const until = guard.authorityCeilingUntil || null;
+  if (until && new Date(until).getTime() <= now.getTime()) return null;
+  return { level, until };
 }
 
-export function requireLevel(store: Store, goalId: string | null, capability: Capability, need: Level, doing: string): string | null {
-  const { goalId: id, level } = levelFor(store, goalId, capability);
-  if (levelRank(level) >= levelRank(need)) return null;
-  return `${doing}要 ${capability} 至少 ${need}，目标 ${id} 现在是 ${level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${id} ${capability} ${need}）`;
+export const capLevel = (l: Level, c: Ceiling | null): Level => (c && levelRank(l) > levelRank(c.level) ? c.level : l);
+export const describeCeiling = (c: Ceiling): string => `权威上限 ${c.level}（${c.until ? `到 ${c.until.slice(0, 16).replace('T', ' ')} 自动解除` : '直到用户解除'}）`;
+
+// 权威约束（product-design §5.2）：手能不能准备、条目能不能端出来，看目标在那类能力上的等级，再按上限截。没挂目标的按默认总目标算
+export interface LevelView { goalId: string; level: Level; own: Level; ceiling: Ceiling | null }
+export function levelFor(store: Store, goalId: string | null, capability: Capability, guard?: CeilingGuard | null, now: Date = new Date()): LevelView {
+  const id = goalId ?? DEFAULT_GOAL;
+  const own = store.getGoal(id)?.authority[capability] ?? 'L0';
+  const ceiling = ceilingAt(guard, now);
+  return { goalId: id, level: capLevel(own, ceiling), own, ceiling };
+}
+
+export function levelDenial(v: LevelView, capability: Capability, need: Level, doing: string): string | null {
+  if (levelRank(v.level) >= levelRank(need)) return null;
+  if (v.ceiling && levelRank(v.ceiling.level) < levelRank(need)) {
+    return `${doing}要 ${capability} 至少 ${need}；守卫的${describeCeiling(v.ceiling)}压着所有目标，这是用户设的阶段门，目标 ${v.goalId} 自己是 ${v.own}。上限解除前申请升级没用；能做的是上限内的事（${v.ceiling.level === 'L0' ? '只看' : v.ceiling.level === 'L1' ? '只读的手、发现、候选目标、记忆、约醒' : LEVEL_MEANING}）`;
+  }
+  return `${doing}要 ${capability} 至少 ${need}，目标 ${v.goalId} 现在是 ${v.level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${v.goalId} ${capability} ${need}）`;
+}
+
+export function requireLevel(store: Store, goalId: string | null, capability: Capability, need: Level, doing: string, guard?: CeilingGuard | null, now: Date = new Date()): string | null {
+  return levelDenial(levelFor(store, goalId, capability, guard, now), capability, need, doing);
 }
 
 // L0 到处都是：只能看，连建议都不能发
-export function observeOnly(store: Store, goalId: string | null): boolean {
+export function observeOnly(store: Store, goalId: string | null, guard?: CeilingGuard | null, now: Date = new Date()): boolean {
   const g = store.getGoal(goalId ?? DEFAULT_GOAL);
   if (!g) return false;
-  return CAPABILITIES.every((c) => (g.authority[c] ?? 'L0') === 'L0');
+  const c = ceilingAt(guard, now);
+  return CAPABILITIES.every((cap) => capLevel(g.authority[cap] ?? 'L0', c) === 'L0');
 }
 
 // 一个目标在某类能力上连续被 Y 了几次（期间没有 N/E/undo）：升级提议的依据

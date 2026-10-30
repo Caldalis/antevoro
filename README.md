@@ -11,9 +11,15 @@ pnpm install
 ## 运行
 
 ```bash
-# 在要照看的仓库根目录启动 daemon（前台运行；模型 key 由环境变量提供）
-export ANTEVORO_MODELBEST_API_KEY=...
+# 模型 key 放 ~/.antevoro/secrets/（0600，从 stdin 读，只进引擎进程的环境）；常驻：launchd 用户代理，登录即起、崩了重拉
+echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
+./bin/antevoro service install        # service status | restart | uninstall；日志 ~/.antevoro/daemon.log
+# 或前台跑（也可以仍用环境变量给 key）
 ./bin/antevoro daemon start
+
+# 阶段门：所有目标、全部能力的权威不超过 L1，七天后自动解除（阶段 II 第一周只读）
+./bin/antevoro guard ceiling L1 7d 阶段 II 首周只读
+./bin/antevoro guard                   # 守卫现值；guard set <键> <JSON> 改一条
 
 # 对心智说一句（立刻叫醒）；立一个总目标（一句话就是确认）
 ./bin/antevoro tell "看看依赖有没有过期"
@@ -33,7 +39,7 @@ export ANTEVORO_MODELBEST_API_KEY=...
 ./bin/antevoro replay list <wakeId>
 ```
 
-首次启动会建好 `~/.antevoro/`：`config.toml`（模型按角色、守卫初值、整理时刻）、`store.sqlite`、`codex/`（独立的 CODEX_HOME）、`memory/`（`charter.md` 章程，`world.md`、`known.md` 两份渲染视图，你可以直接改）、`worktrees/`、`wakes/`、`spool/`、`backups/`。
+首次启动会建好 `~/.antevoro/`：`config.toml`（模型按角色、守卫初值、整理时刻）、`secrets/`（密钥，一文件一值）、`store.sqlite`、`codex/`（独立的 CODEX_HOME）、`memory/`（`charter.md` 章程，`world.md`、`known.md` 两份渲染视图，你可以直接改）、`worktrees/`、`wakes/`、`spool/`、`backups/`。
 
 ## 当前状态
 
@@ -50,6 +56,8 @@ export ANTEVORO_MODELBEST_API_KEY=...
 - 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"，同一目标同时只有一道开着的问题；同一个配方开着一条就不能再端第二条；Y 了但落地失败的条目留在收件箱并带「落地失败」徽章，摘要里也写明；换个法子重端必须 `publish(replaces: 旧条目)`，旧的自动撤掉
 - 战绩与权威：字母记到条目所在的目标并沿 serves 传到总目标；E、撤销、后置条件失败自动把相关能力降一级、写进目标变更史、收件箱留一条带恢复命令的说明；心智用 `update_goal(authority)` 提议升一级，用户 Y 才生效；L4 要连续 5 次 Y 且给范围；发出一天没人理的条目被撤时记"被无视"
 - 权威是真约束：L1 的目标派不了 worktree 手、端不了 decide，全 L0 连 finding 都不发；L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档；升到 L2、L3 不要战绩（提议本身是一条 decide），L4 才要；总目标升了小目标跟着升
+- 阶段门：`antevoro guard ceiling <L0-L4|off> [7d|时刻]` 给所有目标、全部能力设有效等级的上限；目标自己的等级不动，到期自动解除并留一条状态；拒绝理由写明是用户设的门，心智连 `request_guard_change` 都申请不了它；回放按守卫经历把上限重放到那一刻。阶段 II 第一周用 L1
+- 密钥与常驻：模型 key 放 `~/.antevoro/secrets/<环境变量名>`（0600，`antevoro secrets set` 从 stdin 写），daemon 只把它交给 app-server 的进程环境，自己的环境里没有，手、机器验证、shell 配方拿不到，`secrets/` 也在禁读清单里；产品 CODEX_HOME 带全局 `shell_environment_policy`，心智与对手的 shell 里也 env 不出 key。`antevoro service install` 装成 launchd 用户代理（`KeepAlive`，plist 不含 key），daemon 自己写轮转日志，没接住的异常退出让 launchd 重拉
 - 目标的账：每次唤醒 daemon 算出哪个小目标试用到期、哪个像做完了、哪个总目标两周没有被接受的产出、哪个可以提议升级，写进摘要让心智处理
 - 梯子四档都有投递器：1 环境（`state/badge.txt`）、2 空档一行（`antevoro hook zsh` 的 precmd 钩子，只读文件，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
 - 默认总目标"帮助我"安装即有；用户立的目标并列
@@ -74,7 +82,9 @@ shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）�
 
 第三轮第五幕（10-30）：一个不是 git 仓库的 `notes/` 目录，一句话让它整理待办，它派 `copy` 的手、端成 fs.apply；我在它准备期间往原文件加了一行，Y 时落地被拒（"原目录在准备之后被动过"），它重派一只手按最新内容重做、用 `replaces` 换掉失败的那条，Y 落地，`undo` 还原；再让它把三件事用飞书发给我自己：申请 messaging L2、L3 各一次，对手复核 152 秒通过，Y 真发到了飞书，`undo` 真撤回了。
 
-**下一步：** 阶段划分等用户定（`docs/product-design.md` v2.3 §8 的五阶段提案）；定了之后是阶段 II：在真实仓库上从只读起步。另：第 4 档的判断；unix socket 接口；`agent` 配方（GUI 落地）。
+常驻与密钥在临时数据目录上实测：`service install` 装上即起，`kill` 后 10 秒内 launchd 重拉并 `thread/resume`；把 shell 里的 key 去掉、只留 `secrets/`，唤醒照常成功；卸载后进程与 plist 都没了。
+
+**下一步：** 阶段划分已定（`docs/product-design.md` v2.3 §8 五阶段）。阶段 II 由用户起步：工作区指到真实仓库、`guard ceiling L1 7d`、`service install`（§8.1）。另：第 4 档的判断；unix socket 接口；`agent` 配方（GUI 落地）。
 
 ## 开发
 

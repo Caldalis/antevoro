@@ -2,6 +2,7 @@ import type { Store } from '../store/repo.ts';
 import { Guard } from '../daemon/guard.ts';
 import { deriveAttention } from '../daemon/attention.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
+import { describeCeiling } from '../daemon/record.ts';
 
 // antevoro status（architecture §11）：手的状态、预算、守卫值、注意状态、心智线程、下次会醒的时刻
 
@@ -22,7 +23,8 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   const open = store.listItems({ status: ['published', 'held'] });
   L.push(`收件箱：${open.filter((i) => i.status === 'published').length} 条未反应，${open.filter((i) => i.status === 'held').length} 条压后`);
   L.push(`预算：今日 token ${fmt(ctx.dayTokensUsed)} / ${fmt(v.dailyTokens)}，本月 ${fmt(ctx.monthTokensUsed)} / ${fmt(v.monthlyTokens)}；本小时唤醒 ${ctx.wakesThisHour} / ${v.maxChiefWakesPerHour}；今日候选 ${ctx.candidatesToday} / ${v.maxCandidatesPerDay}，第 3 档 ${ctx.nudgesToday[3]} / ${v.maxNudgesPerDay[3]}，第 4 档 ${ctx.nudgesToday[4]} / ${v.maxNudgesPerDay[4]}`);
-  L.push(`守卫：安静时段 ${v.quietHours.length ? v.quietHours.map((q) => `${q.from}-${q.to}`).join(',') : '无'}；心跳 ${v.maxChiefSilenceHours}h；每次唤醒最多 ${v.maxToolCallsPerWake} 次工具；试用期 ${v.minTrialDays} 天；整理 ${v.consolidationAt}`);
+  const ceiling = guard.ceiling(now);
+  L.push(`守卫：安静时段 ${v.quietHours.length ? v.quietHours.map((q) => `${q.from}-${q.to}`).join(',') : '无'}；心跳 ${v.maxChiefSilenceHours}h；每次唤醒最多 ${v.maxToolCallsPerWake} 次工具；试用期 ${v.minTrialDays} 天；整理 ${v.consolidationAt}；${ceiling ? describeCeiling(ceiling) : '权威上限 无'}`);
   // 还会响的触发器：没用完次数、at 的还没触发过
   const triggers = store.listTriggers({ state: 'active' }).filter((t) => (t.maxFires === null || t.fires < t.maxFires) && !('at' in t.when && t.lastFiredAt && t.lastFiredAt >= t.when.at));
   const next = triggers.map((t) => ({ t, at: 'at' in t.when ? new Date(t.when.at).getTime() : 'every' in t.when && t.when.anchor ? nextEvery(t.when.every, t.when.anchor, t.lastFiredAt) : null })).filter((x) => x.at !== null).sort((a, b) => a.at! - b.at!);

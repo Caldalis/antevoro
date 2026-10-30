@@ -144,6 +144,8 @@ export interface GuardValues {
   minTrialDays: number;             // 试用中的小目标多少天内不许改向；0 关掉
   consolidationAt: string;          // 每日整理的时刻，"HH:MM" 本地
   adversaryR2Rate: number;          // R2 动作被对手抽检的比例，0 到 1；R3 必过，R1 不过
+  authorityCeiling: '' | Level;     // 阶段门：所有目标、全部能力的有效等级不超过它（阶段 II 只读起步用 L1）；空串即没有上限
+  authorityCeilingUntil: string;    // 上限到这一刻自动解除（ISO 8601）；空串即直到用户解除
 }
 
 export const DEFAULT_GUARD: GuardValues = {
@@ -166,6 +168,8 @@ export const DEFAULT_GUARD: GuardValues = {
   minTrialDays: 3,
   consolidationAt: '03:30',
   adversaryR2Rate: 0.5,
+  authorityCeiling: '',
+  authorityCeilingUntil: '',
 };
 
 

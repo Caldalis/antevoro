@@ -427,7 +427,7 @@ export class Store {
     if (filter.since) { sql += ' AND ts >= ?'; params.push(filter.since); }
     if (filter.until) { sql += ' AND ts <= ?'; params.push(filter.until); }
     if (filter.kinds?.length) { sql += ` AND kind IN (${filter.kinds.map(() => '?').join(',')})`; params.push(...filter.kinds); }
-    sql += ' ORDER BY ts DESC LIMIT ?'; params.push(filter.limit ?? 50);
+    sql += ' ORDER BY ts DESC, rowid DESC LIMIT ?'; params.push(filter.limit ?? 50);   // 同一毫秒的按写入顺序
     return (this.db.prepare(sql).all(...params) as any[]).map((r) => ({ id: r.id, ts: r.ts, kind: r.kind, refId: r.ref_id, text: r.text, meta: JSON.parse(r.meta) }));
   }
 

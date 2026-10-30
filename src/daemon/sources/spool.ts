@@ -32,10 +32,13 @@ export interface GoalPatchRequest { kind: 'goal_patch'; id: string; goalId: stri
 // R3 的单独确认：CLI 打印完配方、改动与对手意见、再读到一次 Y 之后才写
 export interface ConfirmRequest { kind: 'confirm'; id: string; itemId: string }
 
+// 用户直接改守卫值（权威上限、安静时段这类）：键名按 GuardValues，值是 JSON
+export interface GuardSetRequest { kind: 'guard_set'; id: string; values: Record<string, unknown>; note: string }
+
 // 回放一次唤醒（§11）：同一份摘要在临时线程重跑，工具 dry-run；可换章程、换模型
 export interface ReplayRequest { kind: 'replay'; id: string; wakeId: string; charterPath: string | null; model: string | null; seed: 'fork' | 'fresh' | null }
 
-export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest;
+export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest;
 
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
@@ -55,7 +58,7 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -108,7 +111,7 @@ export class SpoolSource {
 }
 
 const PARSERS: Record<SpoolRequest['kind'], (r: Record<string, unknown>) => SpoolRequest | null> = {
-  react: toReactRequest, goal_add: toGoalAddRequest, undo: toUndoRequest, goal_patch: toGoalPatchRequest, confirm: toConfirmRequest, replay: toReplayRequest,
+  react: toReactRequest, goal_add: toGoalAddRequest, undo: toUndoRequest, goal_patch: toGoalPatchRequest, confirm: toConfirmRequest, replay: toReplayRequest, guard_set: toGuardSetRequest,
 };
 
 function toReactRequest(r: Record<string, unknown>): ReactRequest | null {
@@ -168,4 +171,11 @@ function toSignal(raw: unknown, file: string): Signal | null {
 function toReplayRequest(r: Record<string, unknown>): ReplayRequest | null {
   if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.wakeId !== 'string' || !/^wake-[\w-]+$/.test(r.wakeId)) return null;
   return { kind: 'replay', id: r.id, wakeId: r.wakeId, charterPath: typeof r.charterPath === 'string' && r.charterPath ? r.charterPath.slice(0, 1000) : null, model: typeof r.model === 'string' && r.model ? r.model.slice(0, 100) : null, seed: r.seed === 'fork' || r.seed === 'fresh' ? r.seed : null };
+}
+
+function toGuardSetRequest(r: Record<string, unknown>): GuardSetRequest | null {
+  if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || !r.values || typeof r.values !== 'object' || Array.isArray(r.values)) return null;
+  const values = Object.fromEntries(Object.entries(r.values as Record<string, unknown>).filter(([k]) => /^[a-zA-Z]\w{0,40}$/.test(k)));
+  if (!Object.keys(values).length) return null;
+  return { kind: 'guard_set', id: r.id, values, note: typeof r.note === 'string' ? r.note.slice(0, 2000) : '' };
 }

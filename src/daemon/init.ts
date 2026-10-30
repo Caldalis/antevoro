@@ -6,6 +6,7 @@ import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import { nextLocalTime } from './guard.ts';
 import { defaultAuthority } from './tools/goals.ts';
+import { ENV_EXCLUDE } from './worktree.ts';
 
 // ~/.antevoro 的目录树、config.toml、章程同步；库里的默认目标与两条系统触发器（architecture-v3 §4.7、§6.6）。
 
@@ -20,6 +21,7 @@ export const CONSOLIDATION_TRIGGER_ID = 'sys-consolidation';
 
 export function ensureInitialized(home: string): void {
   for (const d of ['codex', 'memory', 'state', 'worktrees', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
+  mkdirSync(join(home, 'secrets'), { recursive: true, mode: 0o700 });
   const configPath = join(home, 'config.toml');
   if (!existsSync(configPath)) {
     writeFileSync(configPath, `# antevoro 配置。模型按角色；守卫初值可改；[chief] rotate = "daily" 是每日整理后换新线程（D51）。
@@ -79,6 +81,10 @@ hooks = false
 goals = false
 memories = false
 
+# 密钥只给 provider 用：任何线程（心智、对手、回放，手另有自己的权限档）的 shell 里都剔掉带 key、token 的环境变量（2026-10-30 实测：不写这条心智的 shell 能 env 出 key）
+[shell_environment_policy]
+exclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]
+
 [model_providers.modelbest]
 name = "ModelBest LLM Center"
 base_url = "https://llm-center.modelbest.co/v1"
@@ -91,6 +97,7 @@ stream_max_retries = 4
 `);
   }
   ensureCodexFeatures(codexConfig);
+  ensureCodexEnvPolicy(codexConfig);
   // 旧版留下的东西：world.md、known.md 现在是渲染视图；decision-set.schema.json 是第 0 步的残留
   const stale = join(home, 'memory', 'decision-set.schema.json');
   if (existsSync(stale)) rmSync(stale, { force: true });
@@ -119,15 +126,25 @@ export function ensureCodexFeatures(configPath: string): string[] {
   return changed;
 }
 
-// [features] 这一节的正文：从表头到下一个表头（或文件尾）
-function featuresSection(text: string): string {
+// 已有的 CODEX_HOME 配置缺 [shell_environment_policy] 就补上：心智、对手、回放线程的 shell 里不能有 key
+export function ensureCodexEnvPolicy(configPath: string): boolean {
+  const text = readFileSync(configPath, 'utf8');
+  if (/^\s*exclude\s*=/m.test(tableSection(text, 'shell_environment_policy'))) return false;
+  const block = `[shell_environment_policy]\nexclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]\n`;
+  writeFileSync(configPath, /^\[shell_environment_policy\]\s*$/m.test(text) ? text.replace(/^\[shell_environment_policy\]\n/m, block) : `${text.replace(/\n*$/, '\n')}\n${block}`);
+  return true;
+}
+
+// 某一节的正文：从表头到下一个表头（或文件尾）
+function tableSection(text: string, name: string): string {
   const lines = text.split('\n');
-  const start = lines.findIndex((l) => /^\s*\[features\]\s*$/.test(l));
+  const start = lines.findIndex((l) => new RegExp(`^\\s*\\[${name}\\]\\s*$`).test(l));
   if (start < 0) return '';
   const body: string[] = [];
   for (const l of lines.slice(start + 1)) { if (/^\s*\[/.test(l)) break; body.push(l); }
   return body.join('\n');
 }
+const featuresSection = (text: string): string => tableSection(text, 'features');
 
 // memory/charter.md 跟着仓库里的章程走。没被手改过才覆盖：.charter-installed 记着上次装进去的版本
 function syncCharter(memoryDir: string): void {

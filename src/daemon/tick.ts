@@ -13,11 +13,12 @@ import { CopyManager } from './copydir.ts';
 import { matchTriggers, coalesce, TriggerPort, type TriggerMatch } from './triggers.ts';
 import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention } from './attention.ts';
-import { applyReactions, applyUndo, applyGoalPatch, applyConfirm, landItem, addUserGoal } from './reactions.ts';
+import { applyReactions, applyUndo, applyGoalPatch, applyGuardSet, applyConfirm, landItem, addUserGoal } from './reactions.ts';
 import { codexShellRunner, larkCliRunner, type Executors } from './landing/index.ts';
 import { Adversary } from './adversary.ts';
 import { Replay } from './replay/index.ts';
 import { Outage } from './outage.ts';
+import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { Workspace } from './workspace.ts';
@@ -137,7 +138,12 @@ export class Daemon {
   private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }) }; }
 
   private async startAppServer(): Promise<void> {
-    this.appServer = new AppServer({ codexHome: join(this.home, 'codex'), log: (l) => { if (!l.startsWith('>>') && !l.startsWith('<<')) this.log(l); } });
+    // 密钥只进 app-server 的环境（provider 按 env_key 取），不进 daemon 自己的 process.env：手、验证、shell 配方从那里 spawn
+    const secrets = loadSecrets(this.home);
+    for (const w of secrets.warnings) this.log(`[secrets] ${w}`);
+    const names = Object.keys(secrets.env);
+    if (names.length) this.log(`[secrets] loaded ${names.join(', ')} from ${join(this.home, 'secrets')}`);
+    this.appServer = new AppServer({ codexHome: join(this.home, 'codex'), env: { ...process.env, ...secrets.env }, log: (l) => { if (!l.startsWith('>>') && !l.startsWith('<<')) this.log(l); } });
     await this.appServer.start();
     if (this.adversary) this.adversary.swap(this.appServer);
     else this.adversary = new Adversary({ appServer: this.appServer, config: this.cfg, charterPath: ADVERSARY_CHARTER_SOURCE, log: this.log });
@@ -224,6 +230,11 @@ export class Daemon {
         const o = applyGoalPatch(deps, req);
         this.log(`[goal] ${req.goalId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
         reply = o;
+      } else if (req.kind === 'guard_set') {
+        const o = applyGuardSet(deps, req);
+        this.log(`[guard] ${o.ok ? '✓' : '✗'} ${o.detail}`);
+        if (o.ok) syncConsolidationTrigger(this.store, this.guard, new Date());
+        reply = o;
       } else if (req.kind === 'replay') {
         const r = await this.replay.run({ wakeId: req.wakeId, charterPath: req.charterPath, model: req.model, seed: req.seed });
         reply = r.ok ? { ok: true, path: r.path, verdict: r.report.comparison.verdict } : { ok: false, detail: r.why };
@@ -277,6 +288,7 @@ export class Daemon {
       const signals = this.bus.drain();
       for (const s of signals) this.ingest(s);
       this.attentionCache = deriveAttention(this.store, now);
+      this.liftExpiredCeiling(now);
       if (signals.some((s) => s.type === 'inbox.read')) this.closeSeenStatusItems(now);
       // 用户刚说话、刚反应、刚看收件箱、刚开新 shell：都是空档（§4.6），记进注意力账本
       if (signals.some((s) => s.type === 'user.told' || s.type === 'user.reacted' || s.type === 'inbox.read' || s.type === 'shell.opened')) {
@@ -346,6 +358,21 @@ export class Daemon {
       this.log(`[daemon] tick error: ${e instanceof Error ? e.stack ?? e.message : e}`);
     }
     this.scheduleTick(this.bus.size() > 0 ? 500 : TICK_MS);
+  }
+
+  // 权威上限到期：守卫值清掉、留一条状态、发一条信号。判定本身按时刻（record.ceilingAt），daemon 停着也照样过期，这里只是把账记平
+  private liftExpiredCeiling(now: Date): void {
+    const v = this.guard.values();
+    if (!v.authorityCeiling || this.guard.ceiling(now)) return;
+    this.guard.set('authorityCeiling', '', 'system', `到期自动解除（原 ${v.authorityCeiling}，到 ${v.authorityCeilingUntil.slice(0, 16)}）`);
+    this.guard.set('authorityCeilingUntil', '', 'system', '随上限一起清掉');
+    this.store.insertItem({
+      id: `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId: null, reportId: null, handId: null, status: 'published',
+      title: `权威上限 ${v.authorityCeiling} 已到期解除`, detail: `从现在起每个目标按自己的等级办事（antevoro goal 看）。要再压一段：antevoro guard ceiling ${v.authorityCeiling} 7d`, source: 'daemon', badges: [], rLevel: null, capability: null,
+      options: null, whyNow: '阶段门是你设的，到期要让你知道', nudge: 1, landing: null, undo: null, createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary: null,
+    });
+    this.bus.emit({ id: `ceiling-${now.getTime()}`, ts: now.toISOString(), source: 'system', type: 'guard.ceiling_lifted', summary: `权威上限 ${v.authorityCeiling} 到期解除，目标各自的等级恢复生效`, salience: 2 });
+    this.inbox.renderBadge();
   }
 
   // 状态类条目不用回应：用户看过一次收件箱就关掉，不然永远占着位置（product-design §6.2）

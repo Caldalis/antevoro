@@ -6,6 +6,7 @@ import { describeToolCalls } from './tools/index.ts';
 import type { RepoSnapshot } from './sources/workspace.ts';
 import type { Workspace } from './workspace.ts';
 import { describeGoalForDigest, type GoalReview } from './goals-review.ts';
+import { ceilingAt, describeCeiling } from './record.ts';
 import { describeVerification } from './verify.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
@@ -62,6 +63,8 @@ export function renderDigest(store: Store, d: DigestInput): string {
 
   const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');
   L.push(`## 目标（${goals.length}）`);
+  const ceiling = ceilingAt(d.guard, d.now);
+  if (ceiling) L.push(`守卫的${describeCeiling(ceiling)}：下面每个目标的等级都按它截，这是用户设的阶段门，不是战绩，申请升级也越不过它。${ceiling.level === 'L1' ? '现在能做的：只读的手、发现、候选目标、记忆、约醒；派 worktree 或 copy 的手、端 decide 都会被拒。' : ceiling.level === 'L0' ? '现在只能看。' : ''}`);
   if (!goals.length) L.push('（没有目标）');
   for (const g of goals) L.push(`- ${goalLine(g, store)}`);
   if (d.goalReview?.lines.length) {

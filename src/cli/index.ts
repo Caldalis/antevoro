@@ -13,6 +13,12 @@ import { renderConfirm, readConfirmLetter } from './confirm.ts';
 import { Workspace } from '../daemon/workspace.ts';
 import { latestLanded } from '../daemon/reactions.ts';
 import { listReplays, renderReplay } from '../daemon/replay/index.ts';
+import { listSecrets, writeSecret, secretsDir } from '../daemon/secrets.ts';
+import * as launchd from '../daemon/launchd.ts';
+import { fileLogger } from '../daemon/logfile.ts';
+import { Guard } from '../daemon/guard.ts';
+import { describeCeiling } from '../daemon/record.ts';
+import { DEFAULT_GUARD } from '../shared/types.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { execSync } from 'node:child_process';
@@ -276,15 +282,99 @@ async function goalPatch(sub: string, args: string[]): Promise<void> {
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？');
 }
 
+// 守卫：antevoro guard 看现值；guard ceiling L1 [7d|2026-11-07|off] 设阶段门；guard set <键> <JSON>
+async function guardCmd(sub: string | undefined, args: string[]): Promise<void> {
+  if (!sub) {
+    const store = openStore();
+    const guard = new Guard(store, loadConfig(ANTEVORO_HOME).guard);
+    const v = guard.values() as unknown as Record<string, unknown>;
+    const c = guard.ceiling(new Date());
+    console.log(c ? describeCeiling(c) : '权威上限：无');
+    for (const k of Object.keys(DEFAULT_GUARD)) if (!k.startsWith('authorityCeiling')) console.log(`${k} = ${JSON.stringify(v[k])}`);
+    store.close();
+    return;
+  }
+  let values: Record<string, unknown>;
+  let note = '';
+  if (sub === 'ceiling') {
+    const [level, when, ...why] = args;
+    if (!level || !/^(L[0-4]|off)$/i.test(level)) { console.log('用法：antevoro guard ceiling <L0-L4|off> [7d|2026-11-07T09:00|forever] [为什么]'); process.exit(1); }
+    if (level.toLowerCase() === 'off') values = { authorityCeiling: '', authorityCeilingUntil: '' };
+    else {
+      let until = '';
+      if (when && when !== 'forever') {
+        const days = /^(\d+)d$/.exec(when);
+        const at = days ? Date.now() + Number(days[1]) * 86_400_000 : new Date(when).getTime();
+        if (Number.isNaN(at)) { console.log(`${when} 不是时长（7d）也不是时刻（2026-11-07T09:00）`); process.exit(1); }
+        until = new Date(at).toISOString();
+      }
+      values = { authorityCeiling: level.toUpperCase(), authorityCeilingUntil: until };
+    }
+    note = why.join(' ');
+  } else if (sub === 'set') {
+    const [key, raw, ...why] = args;
+    if (!key || raw === undefined) { console.log('用法：antevoro guard set <键> <JSON 值> [为什么]；键见 antevoro guard'); process.exit(1); }
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { console.log(`${raw} 不是合法 JSON（字符串要带引号）`); process.exit(1); }
+    values = { [key]: value };
+    note = why.join(' ');
+  } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard set <键> <JSON> [为什么]'); process.exit(1); }
+  const id = writeSpoolRequest(SPOOL, { kind: 'guard_set', values, note });
+  const r = await waitReply<{ ok: boolean; detail: string }>(id, 15_000);
+  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？（守卫值要 daemon 写库）');
+}
+
+// 密钥：antevoro secrets 列出；secrets set <环境变量名> 从 stdin 读一行（不经命令行参数，不进 shell 历史）
+async function secretsCmd(sub: string | undefined, args: string[]): Promise<void> {
+  ensureInitialized(ANTEVORO_HOME);
+  if (sub === 'set') {
+    const name = args[0];
+    if (!name) { console.log('用法：echo "$KEY" | antevoro secrets set ANTEVORO_MODELBEST_API_KEY'); process.exit(1); }
+    const value = (await readStdin()).trim();
+    if (!value) { console.log('stdin 里没有值'); process.exit(1); }
+    const path = writeSecret(ANTEVORO_HOME, name, value);
+    console.log(`已写 ${path}（0600）。daemon 下次启动读入 app-server 的环境；常驻的话 antevoro service restart`);
+    return;
+  }
+  const rows = listSecrets(ANTEVORO_HOME);
+  if (!rows.length) { console.log(`${secretsDir(ANTEVORO_HOME)} 里还没有密钥。写入：echo "$KEY" | antevoro secrets set ANTEVORO_MODELBEST_API_KEY`); return; }
+  for (const r of rows) console.log(`${r.name}  mode ${r.mode}  ${r.bytes} 字节${r.mode !== '600' ? '  ← 别人也能读，chmod 600' : ''}`);
+}
+
+function readStdin(): Promise<string> {
+  return new Promise((resolve) => { let buf = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (c) => { buf += c; }); process.stdin.on('end', () => resolve(buf)); });
+}
+
+// 常驻：antevoro service install|uninstall|restart|status。launchd 用户代理，登录即起、崩了重拉
+function serviceCmd(sub: string | undefined): void {
+  if (sub === 'install') {
+    ensureInitialized(ANTEVORO_HOME);
+    const cfg = loadConfig(ANTEVORO_HOME);
+    if (!listSecrets(ANTEVORO_HOME).length) console.log(`提醒：${secretsDir(ANTEVORO_HOME)} 里没有密钥，launchd 下没有你的 shell 环境，模型会连不上。先 echo "$KEY" | antevoro secrets set ANTEVORO_MODELBEST_API_KEY`);
+    const cwd = workspaceRoots(cfg.workspaces.roots)[0]!;
+    const path = launchd.install({ home: ANTEVORO_HOME, node: process.execPath, path: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', cwd });
+    console.log(`已装 ${path} 并拉起；日志 ${join(ANTEVORO_HOME, 'daemon.log')}。看状态：antevoro service status`);
+  } else if (sub === 'uninstall') {
+    console.log(launchd.uninstall() ? '已停并删掉 LaunchAgent' : '没有装过');
+  } else if (sub === 'restart') {
+    launchd.restart(); console.log('已让 launchd 重拉');
+  } else {
+    const st = launchd.status();
+    console.log(`${st.installed ? '已装' : '未装'}；${st.running ? `在跑，pid ${st.pid}` : '没在跑'}${st.lastExit ? `；上次退出 ${st.lastExit}` : ''}；plist ${launchd.plistPath()}`);
+  }
+}
+
 const [command, sub, ...rest] = process.argv.slice(2);
 const argText = () => [sub, ...rest].filter((x) => x !== undefined).join(' ').trim();
 
 switch (command) {
   case 'daemon': {
-    if (sub !== 'start') { console.log('用法：antevoro daemon start'); process.exit(1); }
+    if (sub !== 'start') { console.log('用法：antevoro daemon start [--log 路径]'); process.exit(1); }
     ensureInitialized(ANTEVORO_HOME);
     const config = loadConfig(ANTEVORO_HOME);
-    await startDaemon(config, workspaceRoots(config.workspaces.roots));
+    const logAt = rest.indexOf('--log');
+    const log = logAt >= 0 && rest[logAt + 1] ? fileLogger(rest[logAt + 1]!) : undefined;
+    await startDaemon(config, workspaceRoots(config.workspaces.roots), log);
     break;
   }
   case 'tell': {
@@ -313,6 +403,9 @@ switch (command) {
     if (!sub || !/^\d+$/.test(sub)) { console.log('用法：antevoro confirm <n>（n 来自 antevoro inbox）'); process.exit(1); }
     await confirm(Number(sub));
     break;
+  case 'guard': await guardCmd(sub, rest); break;
+  case 'secrets': await secretsCmd(sub, rest); break;
+  case 'service': serviceCmd(sub); break;
   case 'metrics': metrics(sub); break;
   case 'status': status(); break;
   case 'hook':
@@ -332,7 +425,10 @@ switch (command) {
   default:
     console.log(`antevoro
 
-  daemon start            启动 daemon（在仓库根目录）
+  daemon start [--log 路径]  前台启动 daemon（在仓库根目录）
+  service install|status|restart|uninstall  常驻：launchd 用户代理，登录即起、崩了重拉，日志在 ~/.antevoro/daemon.log
+  secrets / secrets set <环境变量名>  模型 key 放 ~/.antevoro/secrets/<名>（0600，从 stdin 读），只进 app-server 的环境
+  guard / guard ceiling <L0-L4|off> [7d|时刻] / guard set <键> <JSON>  看、设守卫；ceiling 是阶段门：所有目标的权威不超过它
   tell <一句话>            对心智说一句（显著度 3，立刻叫醒）
   goal add <一句话>        立一个总目标；goal 列出目标（含战绩与非默认权威）
   goal authority <id> <能力> <L0-L4>   手动调权威；goal drop <id> 归档

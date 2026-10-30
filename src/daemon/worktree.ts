@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { permissionFlags, scrubEnv, type HandPermissions } from '../codex/permissions.ts';
 import type { Changes } from './risk.ts';
+import { ANTEVORO_HOME } from '../shared/config.ts';
 
 const execFileP = promisify(execFile);
 
@@ -15,12 +16,15 @@ export const ENV_EXCLUDE: readonly string[] = [
   'ANTEVORO_*', '*_API_KEY', '*_TOKEN', '*SECRET*', '*PASSWORD*', 'SSH_AUTH_SOCK', 'GH_*', 'GITHUB_*',
 ];
 
+// 手、验证、shell 配方都读不到的路径：凭据目录、模型 key（secrets/）、lark-cli 登录态、仓库里的 codex-key.md
 export function secretPaths(repos: string[]): string[] {
   const h = homedir();
+  const homes = [...new Set([join(h, '.antevoro'), ANTEVORO_HOME])];
   return [
     join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'),
     join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'),
-    join(h, 'Library', 'Keychains'), join(h, '.antevoro', 'codex', 'auth.json'),
+    join(h, 'Library', 'Keychains'),
+    ...homes.flatMap((home) => [join(home, 'codex', 'auth.json'), join(home, 'secrets')]),
     join(h, '.lark-cli'), join(h, 'Library', 'Application Support', 'lark-cli'),
     ...repos.map((r) => join(r, 'codex-key.md')),
   ];

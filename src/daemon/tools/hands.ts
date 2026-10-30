@@ -41,7 +41,7 @@ export const dispatchHand: ToolDef = {
       if (g.state === 'archived' || g.state === 'done') return { ok: false, rejected: `目标 ${a.goal_id} 已是 ${g.state}` };
     }
     if (a.isolation === 'worktree' || a.isolation === 'copy') {
-      const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L2', `派 ${a.isolation} 的手去准备改动`);
+      const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L2', `派 ${a.isolation} 的手去准备改动`, ctx.guard, ctx.now());
       if (denied) return { ok: false, rejected: `${denied}。现在只能派 read_only 的手观察，或发 finding 建议` };
       const bundled = tooManyConcerns(String(a.what));
       if (bundled) return { ok: false, rejected: bundled };
