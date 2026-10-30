@@ -74,7 +74,7 @@ shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）�
 
 第三轮第五幕（10-30）：一个不是 git 仓库的 `notes/` 目录，一句话让它整理待办，它派 `copy` 的手、端成 fs.apply；我在它准备期间往原文件加了一行，Y 时落地被拒（"原目录在准备之后被动过"），它重派一只手按最新内容重做、用 `replaces` 换掉失败的那条，Y 落地，`undo` 还原；再让它把三件事用飞书发给我自己：申请 messaging L2、L3 各一次，对手复核 152 秒通过，Y 真发到了飞书，`undo` 真撤回了。
 
-**下一步：** product-design 升 v2.3；第 4 档的判断（本轮它用第 4 档推了一次 CI 重跑）；unix socket 接口；`agent` 配方（GUI 落地）。
+**下一步：** 阶段划分等用户定（`docs/product-design.md` v2.3 §8 的五阶段提案）；定了之后是阶段 II：在真实仓库上从只读起步。另：第 4 档的判断；unix socket 接口；`agent` 配方（GUI 落地）。
 
 ## 开发
 
@@ -93,7 +93,7 @@ pnpm step0:scores   # 打分
 
 ## 架构要点
 
-详见 `docs/architecture-v3.md`（v3.3）和 `docs/product-design.md`：
+详见 `docs/architecture-v3.md`（v3.3）和 `docs/product-design.md`（v2.3）：
 
 - **心智为主**：什么时候醒、关注什么、记什么、派什么、说不说、用哪一档说，全是心智用工具做的决定；时钟是身体
 - **单写者**：只有 daemon 写库和记忆文件；心智想写什么是一次工具调用，daemon 校验、执行、留审计。管道固定，内容不固定
@@ -112,7 +112,7 @@ pnpm step0:scores   # 打分
 
 - D2：时钟永不调模型
 - D25：心智只读沙箱，一切行动经工具
-- D30 到 D56：产品核心判断（见 docs/product-design.md 与研究笔记 §B.1）
+- D30 到 D59：产品核心判断（见 docs/product-design.md 与研究笔记 §B.1）
 
 ## License
 
