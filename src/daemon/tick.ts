@@ -9,11 +9,12 @@ import { Inbox } from './inbox.ts';
 import { Chief } from './chief.ts';
 import { HandManager } from './hands.ts';
 import { WorktreeManager } from './worktree.ts';
+import { CopyManager } from './copydir.ts';
 import { matchTriggers, coalesce, TriggerPort, type TriggerMatch } from './triggers.ts';
 import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention } from './attention.ts';
 import { applyReactions, applyUndo, applyGoalPatch, applyConfirm, landItem, addUserGoal } from './reactions.ts';
-import { codexShellRunner, type Executors } from './landing/index.ts';
+import { codexShellRunner, larkCliRunner, type Executors } from './landing/index.ts';
 import { Adversary } from './adversary.ts';
 import { Replay } from './replay/index.ts';
 import { Outage } from './outage.ts';
@@ -50,6 +51,7 @@ export class Daemon {
   private memory: Memory;
   private inbox: Inbox;
   private worktrees: WorktreeManager;
+  private copies: CopyManager;
   private appServer!: AppServer;
   private chief!: Chief;
   private hands!: HandManager;
@@ -78,11 +80,12 @@ export class Daemon {
     this.guard = new Guard(this.store, this.cfg.guard);
     this.memory = new Memory(this.store, join(this.home, 'memory'));
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
+    this.copies = new CopyManager(join(this.home, 'copies'), () => this.workspace.repos().map((r) => r.path));
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
-    this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)) };
+    this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner() };
     this.inbox = new Inbox({
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, log: this.log,
-      discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
+      snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
     });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r); });
@@ -131,7 +134,7 @@ export class Daemon {
     this.scheduleTick(1000);
   }
 
-  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo) }; }
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }) }; }
 
   private async startAppServer(): Promise<void> {
     this.appServer = new AppServer({ codexHome: join(this.home, 'codex'), log: (l) => { if (!l.startsWith('>>') && !l.startsWith('<<')) this.log(l); } });
@@ -142,7 +145,7 @@ export class Daemon {
     if (this.replay) this.replay.swap(this.appServer);
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log });
     this.hands = new HandManager({
-      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, workspace: this.workspace, codexHome: join(this.home, 'codex'),
+      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, workspace: this.workspace, codexHome: join(this.home, 'codex'),
       charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
     });
   }

@@ -15,12 +15,13 @@ export const ENV_EXCLUDE: readonly string[] = [
   'ANTEVORO_*', '*_API_KEY', '*_TOKEN', '*SECRET*', '*PASSWORD*', 'SSH_AUTH_SOCK', 'GH_*', 'GITHUB_*',
 ];
 
-function secretPaths(repos: string[]): string[] {
+export function secretPaths(repos: string[]): string[] {
   const h = homedir();
   return [
     join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'),
     join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'),
     join(h, 'Library', 'Keychains'), join(h, '.antevoro', 'codex', 'auth.json'),
+    join(h, '.lark-cli'), join(h, 'Library', 'Application Support', 'lark-cli'),
     ...repos.map((r) => join(r, 'codex-key.md')),
   ];
 }

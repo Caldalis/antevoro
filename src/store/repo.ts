@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -48,6 +48,7 @@ export class Store {
         if (version < 5) this.addColumn('items', 'adversary', 'TEXT');
         if (version < 6) { this.addColumn('wakes', 'thread_id', 'TEXT'); this.addColumn('wakes', 'turn_id', 'TEXT'); }
         if (version < 7) this.addColumn('wakes', 'tools_hash', 'TEXT');
+        if (version < 8) this.migrateV7();
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -82,6 +83,26 @@ export class Store {
       this.db.exec(`INSERT INTO reports SELECT id, goal_id, thread_id, turn_id, ts, body FROM reports_v1`);
       this.db.exec(`DROP TABLE reports_v1`);
     }
+  }
+
+  // v8：hands.isolation 的 CHECK 加 copy（普通目录的副本），加 dir 列。改 CHECK 只能重建表；legacy_alter_table 已开，外键不会被改名
+  private migrateV7(): void {
+    if (!this.hasTable('hands')) return;
+    const cols = this.columns('hands');
+    this.db.exec(`ALTER TABLE hands RENAME TO hands_v7`);
+    this.db.exec(`CREATE TABLE hands (
+      id TEXT PRIMARY KEY, goal_id TEXT, thread_id TEXT,
+      state TEXT NOT NULL CHECK(state IN ('queued', 'working', 'finished', 'blocked', 'failed', 'stopped', 'lost')),
+      what TEXT NOT NULL, why TEXT NOT NULL,
+      isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy')),
+      network INTEGER NOT NULL DEFAULT 1, worktree TEXT, branch TEXT, base_branch TEXT, budget_tokens INTEGER, tokens_used INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT, finished_at TEXT, report TEXT, risk TEXT, changes TEXT, turn_id TEXT, wake_id TEXT, disposed INTEGER NOT NULL DEFAULT 0, repo TEXT, verification TEXT, dir TEXT,
+      FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL)`);
+    const keep = cols.filter((c) => c !== 'dir').join(', ');
+    this.db.exec(`INSERT INTO hands (${keep}) SELECT ${keep} FROM hands_v7`);
+    this.db.exec(`DROP TABLE hands_v7`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state)`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_goal ON hands(goal_id)`);
   }
 
   private addColumn(table: string, col: string, decl: string): void {
@@ -445,9 +466,9 @@ export class Store {
 
   insertHand(h: Hand): void {
     this.db.prepare(`
-      INSERT INTO hands (id, goal_id, thread_id, state, what, why, isolation, network, worktree, branch, base_branch, budget_tokens, tokens_used, started_at, finished_at, report, risk, changes, turn_id, wake_id, disposed, repo, verification)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(h.id, h.goalId, h.threadId, h.state, h.what, h.why, h.isolation, h.network ? 1 : 0, h.worktree, h.branch, h.baseBranch, h.budgetTokens, h.tokensUsed, h.startedAt, h.finishedAt, h.report, h.risk ? JSON.stringify(h.risk) : null, h.changes ? JSON.stringify(h.changes) : null, h.turnId, h.wakeId, h.disposed ? 1 : 0, h.repo ?? null, h.verification ? JSON.stringify(h.verification) : null);
+      INSERT INTO hands (id, goal_id, thread_id, state, what, why, isolation, network, worktree, branch, base_branch, budget_tokens, tokens_used, started_at, finished_at, report, risk, changes, turn_id, wake_id, disposed, repo, verification, dir)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(h.id, h.goalId, h.threadId, h.state, h.what, h.why, h.isolation, h.network ? 1 : 0, h.worktree, h.branch, h.baseBranch, h.budgetTokens, h.tokensUsed, h.startedAt, h.finishedAt, h.report, h.risk ? JSON.stringify(h.risk) : null, h.changes ? JSON.stringify(h.changes) : null, h.turnId, h.wakeId, h.disposed ? 1 : 0, h.repo ?? null, h.verification ? JSON.stringify(h.verification) : null, h.dir ?? null);
   }
 
   getHand(id: string): Hand | null {
@@ -667,7 +688,7 @@ export class Store {
       network: !!r.network, worktree: r.worktree, branch: r.branch, baseBranch: r.base_branch, budgetTokens: r.budget_tokens,
       tokensUsed: r.tokens_used, startedAt: r.started_at, finishedAt: r.finished_at, report: r.report,
       risk: r.risk ? JSON.parse(r.risk) : null, changes: r.changes ? JSON.parse(r.changes) : null, turnId: r.turn_id,
-      wakeId: r.wake_id, disposed: !!r.disposed, repo: r.repo ?? null, verification: r.verification ? JSON.parse(r.verification) : null,
+      wakeId: r.wake_id, disposed: !!r.disposed, repo: r.repo ?? null, verification: r.verification ? JSON.parse(r.verification) : null, dir: r.dir ?? null,
     };
   }
 

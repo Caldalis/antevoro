@@ -36,7 +36,7 @@ export function shellPerms(cwd: string, network: boolean, repos: string[]): Hand
   if (gitDir && repos.some((r) => { const rr = real(r); return gitDir === join(rr, '.git') || gitDir.startsWith(rr + '/'); })) writeRoots.push(gitDir);
   return {
     base: ':workspace', writeRoots, network, envExclude: [...ENV_EXCLUDE],
-    denyPaths: [join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'), join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'), join(h, 'Library', 'Keychains'), ...repos.map((r) => join(r, 'codex-key.md'))].filter((p) => p !== cwd),
+    denyPaths: [join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'), join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'), join(h, 'Library', 'Keychains'), join(h, '.lark-cli'), join(h, 'Library', 'Application Support', 'lark-cli'), ...repos.map((r) => join(r, 'codex-key.md'))].filter((p) => p !== cwd),
   };
 }
 

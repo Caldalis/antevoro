@@ -54,7 +54,7 @@ export class DryRun {
     else a = { result: this.authority(tool, args) ?? synthesize(tool, args, this.at), from: 'synth' };
     if (tool === 'dispatch_hand' && a.from === 'synth' && a.result.ok) {
       const id = String(a.result.handId);
-      this.synthHands.set(id, { id, goalId: args.goal_id ?? null, repo: args.repo ?? null, state: 'working', what: args.what, why: args.why, isolation: args.isolation, network: args.network ?? true, startedAt: this.at.toISOString(), finishedAt: null, report: null, changes: null, risk: null, verification: null, tokensUsed: 0, disposed: false, worktree: null, branch: null });
+      this.synthHands.set(id, { id, goalId: args.goal_id ?? null, repo: args.repo ?? null, dir: args.dir ?? null, state: 'working', what: args.what, why: args.why, isolation: args.isolation, network: args.network ?? true, startedAt: this.at.toISOString(), finishedAt: null, report: null, changes: null, risk: null, verification: null, tokensUsed: 0, disposed: false, worktree: null, branch: null });
     }
     this.counts[a.from]++;
     return a;
@@ -62,7 +62,7 @@ export class DryRun {
 
   // 现在的 daemon 的约束，和 tools/hands.ts、inbox.ts 同一份判断：worktree 手一件事；落地失败的同类动作要 replaces 或先 drop
   private constraints(tool: string, a: Record<string, unknown>): ToolResult | null {
-    if (tool === 'dispatch_hand') { const bundled = a.isolation === 'worktree' ? tooManyConcerns(String(a.what ?? '')) : null; return bundled ? { ok: false, rejected: bundled } : null; }
+    if (tool === 'dispatch_hand') { const bundled = a.isolation === 'worktree' || a.isolation === 'copy' ? tooManyConcerns(String(a.what ?? '')) : null; return bundled ? { ok: false, rejected: bundled } : null; }
     if (tool !== 'publish' || a.type !== 'decide') return null;
     const action = a.action as Record<string, unknown> | null | undefined;
     if (!action?.kind) return null;
@@ -74,11 +74,11 @@ export class DryRun {
   // 权威（product-design §5.2）按原唤醒那一刻：worktree 手要 files_code L2；decide 的 R1 要 L2、R2/R3 要 L3
   private authority(tool: string, a: Record<string, unknown>): ToolResult | null {
     let need: { capability: Capability; level: Level; doing: string } | null = null;
-    if (tool === 'dispatch_hand' && a.isolation === 'worktree') need = { capability: 'files_code', level: 'L2', doing: '派 worktree 的手去准备改动' };
+    if (tool === 'dispatch_hand' && (a.isolation === 'worktree' || a.isolation === 'copy')) need = { capability: 'files_code', level: 'L2', doing: `派 ${a.isolation} 的手去准备改动` };
     if (tool === 'publish' && a.type === 'decide') {
       const action = a.action as { kind?: string; undo_cmd?: string | null } | null | undefined;
       if (action?.kind) {
-        const capability: Capability = action.kind === 'shell' ? 'terminal' : action.kind === 'http' ? 'browser' : 'git';
+        const capability: Capability = action.kind === 'shell' ? 'terminal' : action.kind === 'http' ? 'browser' : action.kind === 'lark.send' ? 'messaging' : 'git';
         const r1 = action.kind === 'git.branch.delete';
         need = { capability, level: r1 ? 'L2' : 'L3', doing: `端出 ${r1 ? 'R1' : action.kind === 'shell' && action.undo_cmd ? 'R2' : 'R2 或 R3'} 的动作` };
       } else if (a.hand_id) need = { capability: 'files_code', level: 'L2', doing: '端出 R1 的动作' };
@@ -150,6 +150,7 @@ function sketchRecipe(action: Record<string, unknown>): Recipe {
   if (kind === 'shell') return { kind: 'shell', cwd: typeof action.cwd === 'string' ? action.cwd : repo, cmd: String(action.cmd ?? ''), undoCmd: null, network: false, expect: null };
   if (kind === 'http') return { kind: 'http', method: String(action.method ?? 'GET'), url: String(action.url ?? 'http://invalid'), body: null, expectStatus: null };
   if (kind === 'git.push') return { kind: 'git.push', repo, remote: String(action.remote ?? 'origin'), branch: String(action.branch ?? ''), localSha: '', remoteSha: null, shared: true } as Recipe;
+  if (kind === 'lark.send') return { kind: 'lark.send', to: String(action.chat_id ?? action.user_id ?? action.chat ?? ''), toName: '', toKind: 'chat', text: String(action.text ?? '') };
   return { kind: 'git.branch.delete', repo, branch: String(action.branch ?? ''), sha: '' } as Recipe;
 }
 
@@ -198,7 +199,7 @@ export function synthesize(tool: string, a: Record<string, unknown>, at: Date): 
       }
       return { ok: true, until: a.until ? new Date(String(a.until)).toISOString() : null, note: '这次唤醒结束。用一两句话写下你想让下次的自己知道的事，然后停。' };
     }
-    case 'dispatch_hand': return { ok: true, handId: fakeId('hand', at), repo: a.repo ?? null, note: '手已派出，异步运行；它停了你会被叫醒' };
+    case 'dispatch_hand': return { ok: true, handId: fakeId('hand', at), repo: a.repo ?? null, dir: a.dir ?? null, note: '手已派出，异步运行；它停了你会被叫醒' };
     case 'discard_hand': return { ok: true, hand_id: a.hand_id, discarded_worktree: true };
     case 'publish': return { ok: true, itemId: fakeId('item', at), nudge: a.nudge ?? 1, badges: [], r_level: a.action ? 'R2' : a.hand_id ? 'R1' : null };
     case 'ask_user': return { ok: true, itemId: fakeId('item', at), deliveredTo: 'inbox' };

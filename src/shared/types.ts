@@ -231,9 +231,9 @@ export interface Hand {
   state: HandStatus;
   what: string;
   why: string;
-  isolation: 'worktree' | 'read_only';
+  isolation: HandIsolation;
   network: boolean;
-  worktree: string | null;
+  worktree: string | null;          // worktree 的路径；copy 时是副本的路径
   branch: string | null;
   baseBranch: string | null;
   budgetTokens: number | null;
@@ -247,8 +247,12 @@ export interface Hand {
   wakeId: string | null;            // 哪次唤醒派的
   disposed: boolean;                // 心智已处置（发条目、丢弃或续派）
   repo: string | null;              // worktree 从哪个仓库建的（多仓库工作区）
+  dir?: string | null;              // copy：副本从哪个目录复制的（不是 git 仓库的目录）
   verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }
+
+// 手的隔离方式：worktree 是 git 仓库的独立副本；copy 是普通目录的副本（§6.1，2026-10-30）；read_only 只看不改
+export type HandIsolation = 'worktree' | 'read_only' | 'copy';
 
 export interface HandVerification { command: string; ok: boolean; exitCode: number | null; durationMs: number; tail: string; ranAt: string; limited: string | null }
 

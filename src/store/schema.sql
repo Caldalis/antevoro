@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS hands (
   state TEXT NOT NULL CHECK(state IN ('queued', 'working', 'finished', 'blocked', 'failed', 'stopped', 'lost')),
   what TEXT NOT NULL,
   why TEXT NOT NULL,
-  isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only')),
+  isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy')),
   network INTEGER NOT NULL DEFAULT 1,
   worktree TEXT,
   branch TEXT,
@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS hands (
   disposed INTEGER NOT NULL DEFAULT 0,
   repo TEXT,
   verification TEXT,
+  dir TEXT,
   FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state);

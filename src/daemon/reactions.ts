@@ -17,7 +17,7 @@ export interface ReactOutcome { itemId: string; title: string; reaction: string;
 const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
 
-export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void }
+export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void }
 
 export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Promise<ReactOutcome[]> {
   const { store, bus } = deps;
@@ -89,7 +89,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         close('Y');
         return { ok: true, detail: `守卫 ${recipe.key} 已改为 ${JSON.stringify(recipe.value)}` };
       }
-      const r = await executeRecipe(recipe, deps.executors);
+      const r = await executeRecipe(recipe, deps.executors, item.id);
       if (!r.ok) {
         // 条目留在收件箱里（用户可以再 Y、E 或 N），但带上徽章：心智下次醒来看得见它失败过，该换个法子 replaces 它或撤掉它
         store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${now.slice(0, 16)}）：${r.why}`, badges: [...item.badges.filter((b) => b !== '落地失败'), '落地失败'] });
@@ -102,23 +102,25 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         return { ok: false, detail: `落地失败：${r.why}` };
       }
       close('Y', { undo: r.undo ? JSON.stringify(r.undo) : null });
-      if (recipe.kind === 'git.merge' && item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
+      if ((recipe.kind === 'git.merge' || recipe.kind === 'fs.apply') && item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
+      if (recipe.kind === 'fs.apply') deps.discardCopy?.(recipe.from);
       bumpRecord(store, item.goalId, 'Y', now);
       if ('repo' in recipe) deps.onLanded?.(recipe.repo);
       return { ok: true, detail: `已落地，${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}` };
     }
     if (p.reaction === 'N') {
       if (recipe?.kind === 'git.merge') discardWorktree(recipe.repo, recipe.worktree, recipe.branch);
+      if (recipe?.kind === 'fs.apply') deps.discardCopy?.(recipe.from);
       if (recipe?.kind === 'git.branch.delete') { close('N'); bumpRecord(store, item.goalId, 'N', now); return { ok: true, detail: '不删，分支留着' }; }
       if (item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
       close('N');
       bumpRecord(store, item.goalId, 'N', now);
-      return { ok: true, detail: recipe?.kind === 'git.merge' ? '已丢弃，worktree 和分支已删除' : '已拒绝' };
+      return { ok: true, detail: recipe?.kind === 'git.merge' ? '已丢弃，worktree 和分支已删除' : recipe?.kind === 'fs.apply' ? '已丢弃，副本已删除' : '已拒绝' };
     }
     close('E');
     bumpRecord(store, item.goalId, 'E', now);
     const notes = downgrade(store, item.goalId, item.capability, '用户 E 接手', now);
-    const where = recipe?.kind === 'git.merge' ? `交给你：cd ${recipe.worktree}（分支 ${recipe.branch}，从 ${recipe.into} 出发）` : '交给你';
+    const where = recipe?.kind === 'git.merge' ? `交给你：cd ${recipe.worktree}（分支 ${recipe.branch}，从 ${recipe.into} 出发）` : recipe?.kind === 'fs.apply' ? `交给你：副本在 ${recipe.from}，原目录 ${recipe.to}` : '交给你';
     return { ok: true, detail: `${where}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
   }
 
@@ -209,6 +211,7 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
   bumpRecord(store, item.goalId, 'undo', now);
   const notes = downgrade(store, item.goalId, item.capability, `用户撤销了「${item.title.slice(0, 40)}」`, now);
   if ('repo' in u) deps.onLanded?.(u.repo);
+  if (u.kind === 'fs.restore') deps.onLanded?.(u.dir);
   bus.emit({ id: `undo-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `撤销「${item.title.slice(0, 40)}」：${r.detail}${req.note ? `；用户说：${req.note}` : ''}${notes.length ? `；权威降级 ${notes.join('，')}` : ''}`, salience: 3 });
   return { ok: true, itemId: item.id, title: item.title, detail: `${r.detail}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
 }

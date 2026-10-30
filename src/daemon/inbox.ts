@@ -1,16 +1,18 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
 import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
-import { validateBranchDelete, validatePush, validateShell, validateHttp, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe } from './landing/index.ts';
+import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
 import { bumpRecord, requireLevel, observeOnly, levelFor, downgrade, consecutiveAccepts } from './record.ts';
 import type { Workspace } from './workspace.ts';
 import type { NudgeDeliverer } from './nudge.ts';
 import { repoOfWorktree } from './worktree.ts';
+import { CopyManager } from './copydir.ts';
+import type { Hand } from '../shared/types.ts';
 import { needsReview, type Adversary, type Evidence } from './adversary.ts';
 import { execFileSync } from 'node:child_process';
 
@@ -24,6 +26,8 @@ export interface InboxDeps {
   workspace: Workspace;
   stateDir: string;
   allowedHosts: string[];
+  snapshotRoot?: string;                                 // fs.apply 落地前的快照放哪
+  lark?: LarkRunner;                                     // lark.send 的校验与发送经它
   log: (line: string) => void;
   discardHand?: (handId: string, why: string) => void;   // 撤掉 decide 条目时顺手清它的 worktree
   nudger?: NudgeDeliverer | null;                        // 梯子第 3、4 档的投递
@@ -62,7 +66,7 @@ export class Inbox implements InboxPort {
 
     if (input.type === 'decide' && input.action) {
       if (handId) return bad('decide 的 hand_id 和 action 只能给一个');
-      const p = this.prepareAction(input, goalId);
+      const p = await this.prepareAction(input, goalId);
       if (!p.ok) return bad(p.why);
       prepared = p.prepared;
     } else if (input.type === 'decide' && input.landing) {
@@ -181,6 +185,7 @@ export class Inbox implements InboxPort {
     const h = this.d.store.getHand(handId);
     if (!h) return { ok: false, why: `手 ${handId} 不存在` };
     if (h.state === 'working' || h.state === 'queued') return { ok: false, why: `手 ${handId} 还在跑` };
+    if (h.isolation === 'copy') return this.prepareFsApply(input, h);
     if (!h.worktree || !h.branch || !h.baseBranch) return { ok: false, why: `手 ${handId} 是只读的，没有可落地的改动` };
     const repo = h.repo ?? repoOfWorktree(h.worktree);
     if (!repo) return { ok: false, why: `手 ${handId} 的 worktree 找不到所属仓库` };
@@ -202,8 +207,33 @@ export class Inbox implements InboxPort {
     return { ok: true, prepared: { recipe, rLevel: 'R1', capability: 'files_code', badges: ['R1', `风险 ${risk.level}`, verificationBadge(h.verification)], detail, evidence: { intent: `${h.what}\n为什么：${h.why}`, diff, verification: h.verification ? `${describeVerification(h.verification)}\n${h.verification.tail}` : null, cwd: h.worktree } } };
   }
 
-  // 心智请求的 daemon 动作：删分支（R1）、推送（R2/R3）、shell（R2/R3）、http（R3）
-  private prepareAction(input: Parameters<InboxPort['publish']>[0], goalId: string | null): { ok: true; prepared: Prepared } | { ok: false; why: string } {
+  // 普通目录的手的改动 → fs.apply（R1）：副本里改了哪些文件、原目录当时的哈希、快照放哪
+  private prepareFsApply(input: Parameters<InboxPort['publish']>[0], h: Hand): { ok: true; prepared: Prepared } | { ok: false; why: string } {
+    if (!h.worktree || !h.dir) return { ok: false, why: `手 ${h.id} 的副本不在了` };
+    const c = h.changes;
+    if (!c || (c.modified.length + c.created.length + c.deleted.length) === 0) return { ok: false, why: `手 ${h.id} 没有改动` };
+    const risk = assessRisk(c);
+    if (risk.decision === 'reject') return { ok: false, why: `手 ${h.id} 的改动被风险规则拒绝：${risk.explanation}` };
+    const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.handId === h.id);
+    if (dup) return { ok: false, why: `手 ${h.id} 已经有一条待决定的条目 ${dup.id}` };
+    const manifest = new CopyManager(dirname(h.worktree), () => []).manifest({ path: h.worktree });
+    if (!manifest) return { ok: false, why: `手 ${h.id} 的副本清单读不到，不知道原目录当时的样子` };
+    const base: Record<string, string> = {};
+    for (const f of [...c.modified, ...c.deleted]) if (manifest.files[f]) base[f] = manifest.files[f]!;
+    const recipe: Recipe = { kind: 'fs.apply', from: h.worktree, to: h.dir, modified: c.modified, created: c.created, deleted: c.deleted, base, snapshotDir: join(this.d.snapshotRoot ?? join(dirname(h.worktree), '..', 'snapshots'), h.id) };
+    let diff: string | null = null;
+    try { diff = execFileSync('git', ['diff', '--no-index', '--no-color', '--', h.dir, h.worktree], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); } catch (e) { diff = (e as { stdout?: string }).stdout ?? null; }
+    const detail = [
+      input.detail ?? '', '', formatChanges(c), '',
+      `目录: ${h.dir}（不是 git 仓库）`, `副本: ${h.worktree}`, `风险：${risk.explanation.replace('在 git 控制下，落地是快进合并', '落地是把文件搬回原目录，落地前快照')}`,
+      `机器验证：${describeVerification(h.verification)}${h.verification && !h.verification.ok ? `\n${h.verification.tail}` : ''}`,
+      h.report ? `\n手的报告：\n${h.report}` : '',
+    ].join('\n').trim();
+    return { ok: true, prepared: { recipe, rLevel: 'R1', capability: 'files_code', badges: ['R1', `风险 ${risk.level}`, verificationBadge(h.verification)], detail, evidence: { intent: `${h.what}\n为什么：${h.why}`, diff, verification: h.verification ? `${describeVerification(h.verification)}\n${h.verification.tail}` : null, cwd: h.worktree } } };
+  }
+
+  // 心智请求的 daemon 动作：删分支（R1）、推送（R2/R3）、shell（R2/R3）、http（R3）、lark.send（R2）
+  private async prepareAction(input: Parameters<InboxPort['publish']>[0], goalId: string | null): Promise<{ ok: true; prepared: Prepared } | { ok: false; why: string }> {
     const a = input.action!;
     const goal = goalId ? this.d.store.getGoal(goalId) : null;
     const repoFallback = goal?.roots.find((r) => this.d.workspace.repoFor(r)) ?? null;
@@ -235,6 +265,12 @@ export class Inbox implements InboxPort {
       const recipe: Recipe = { kind: 'shell', cwd: v.cwd, cmd: String(a.cmd).trim(), undoCmd: a.undo_cmd?.trim() || null, network: !!a.network, expect: a.expect?.trim() || null };
       const rLevel = defaultRLevel(recipe);
       return { ok: true, prepared: { recipe, rLevel, capability: 'terminal', badges: [rLevel, '命令'], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, rLevel === 'R3' ? '\nR3（没有撤销命令）：要你单独 confirm，批量 Y 不执行' : '\n有撤销命令，对手认可后按 R2：Y 即执行，antevoro undo 跑撤销命令'].join('\n').trim(), evidence: { intent, diff: null, verification: null, cwd: v.cwd } } };
+    }
+    if (a.kind === 'lark.send') {
+      if (!this.d.lark) return { ok: false, why: 'lark.send 还没接上（lark-cli）' };
+      const v = await validateLarkSend(this.d.lark, a);
+      if (!v.ok) return { ok: false, why: v.why };
+      return { ok: true, prepared: { recipe: v.recipe, rLevel: 'R2', capability: 'messaging', badges: ['R2', '飞书'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, '\n可撤销：antevoro undo（发出 24 小时内撤回）'].join('\n').trim(), evidence: { intent, diff: v.recipe.text, verification: null, cwd: null } } };
     }
     if (a.kind === 'http') {
       const v = validateHttp(this.d.allowedHosts, a.method, a.url);
@@ -343,5 +379,7 @@ function sameTarget(a: Recipe | null, b: Recipe): boolean {
   if (!a || a.kind !== b.kind) return false;
   if (a.kind === 'shell' && b.kind === 'shell') return a.cwd === b.cwd;
   if (a.kind === 'http' && b.kind === 'http') return new URL(a.url).host === new URL(b.url).host;
+  if (a.kind === 'fs.apply' && b.kind === 'fs.apply') return a.to === b.to;
+  if (a.kind === 'lark.send' && b.kind === 'lark.send') return a.to === b.to;
   return 'repo' in a && 'repo' in b && a.repo === b.repo;
 }

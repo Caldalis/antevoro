@@ -63,6 +63,23 @@ export class Workspace {
     return { ok: false, why: `工作区里有 ${repos.length} 个仓库（${repos.map((r) => r.name).join('、')}），要指明 repo` };
   }
 
+  // roots 下不是 git 仓库、也不在仓库里的顶层目录（笔记、文稿、配置）：copy 的手能去的地方
+  plainDirs(): string[] {
+    const out: string[] = [];
+    for (const root of this.roots) {
+      let entries: string[] = [];
+      try { entries = readdirSync(root); } catch { continue; }
+      for (const e of entries.sort()) {
+        if (SKIP_DIR.test(e)) continue;
+        const p = join(root, e);
+        try { if (!statSync(p).isDirectory()) continue; } catch { continue; }
+        if (existsSync(join(p, '.git')) || this.repoFor(p)) continue;
+        out.push(p);
+      }
+    }
+    return out;
+  }
+
   describe(): string { return this.roots.join('、'); }
 }
 

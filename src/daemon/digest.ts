@@ -50,11 +50,13 @@ export function renderDigest(store: Store, d: DigestInput): string {
   }
   L.push('');
 
-  if (d.repos?.length) {
-    L.push(`## 工作区（${d.repos.length} 个仓库）`);
-    for (const w of d.repos) {
+  const plain = d.workspace.plainDirs();
+  if (d.repos?.length || plain.length) {
+    L.push(`## 工作区（${d.repos?.length ?? 0} 个仓库${plain.length ? `，${plain.length} 个普通目录` : ''}）`);
+    for (const w of d.repos ?? []) {
       L.push(`- ${w.name}（${w.repo}）：分支 ${w.branch}，HEAD ${w.head} "${w.headSubject.slice(0, 60)}"，未提交的文件 ${w.dirtyFiles} 个。${w.commitsSince.length ? `自上次唤醒的提交（含你落地的）：${w.commitsSince.map((c) => `${c.hash} ${c.subject.slice(0, 50)}（${c.when}）`).join('；')}` : '自上次唤醒没有新提交'}`);
     }
+    if (plain.length) L.push(`- 不是仓库的目录（派 copy 的手去改，成果经 fs.apply 搬回）：${plain.slice(0, 8).map((p) => p.replace(/^.*\//, '')).join('、')}${plain.length > 8 ? ' …' : ''}`);
     L.push('');
   }
 
@@ -136,7 +138,7 @@ function handLine(h: Hand): string {
   const changed = c ? `${c.modified.length + c.created.length + c.deleted.length} 个文件，${c.commits.length} 个提交` : '';
   const risk = h.risk ? `，风险 ${String(h.risk.level)}` : '';
   const verified = h.worktree && c && (c.commits.length || c.modified.length + c.created.length + c.deleted.length) ? `，${describeVerification(h.verification)}` : '';
-  return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}${h.repo ? ` ${h.repo.split('/').pop()}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${risk}${verified}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
+  return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}${h.repo ? ` ${h.repo.split('/').pop()}` : h.dir ? ` 目录 ${h.dir.split('/').pop()}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${risk}${verified}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
 }
 
 function reactionLine(i: InboxItem): string {

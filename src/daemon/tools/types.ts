@@ -1,7 +1,7 @@
 import type { DynamicToolSpec, JsonValue } from '../../codex/types.ts';
 import type { Store } from '../../store/repo.ts';
 import type { Memory } from '../memory.ts';
-import type { GuardValues } from '../../shared/types.ts';
+import type { GuardValues, HandIsolation } from '../../shared/types.ts';
 import type { Workspace } from '../workspace.ts';
 
 // 心智工具的运行环境：每次唤醒一份。身体的各部件通过它暴露给工具处理器。
@@ -23,7 +23,7 @@ export interface ToolContext {
 }
 
 export interface HandsPort {
-  dispatch(intent: { goalId: string | null; repo: string | null; what: string; why: string; isolation: 'worktree' | 'read_only'; network: boolean; budgetTokens: number | null; deadline: string | null; freshThread: boolean; wakeId: string }): Promise<{ ok: true; handId: string } | { ok: false; rejected: string }>;
+  dispatch(intent: { goalId: string | null; repo: string | null; dir: string | null; what: string; why: string; isolation: HandIsolation; network: boolean; budgetTokens: number | null; deadline: string | null; freshThread: boolean; wakeId: string }): Promise<{ ok: true; handId: string } | { ok: false; rejected: string }>;
   steer(handId: string, message: string): Promise<{ ok: true } | { ok: false; rejected: string }>;
   stop(handId: string, why: string): Promise<{ ok: true } | { ok: false; rejected: string }>;
   status(handId?: string): unknown;
@@ -33,8 +33,9 @@ export interface HandsPort {
 
 // 心智能请求 daemon 做的动作（architecture-v3 §7.3）：删分支、推送、命令、请求。档位与能力由 daemon 定，心智只能把档位往上调
 export interface DecideAction {
-  kind: 'git.branch.delete' | 'git.push' | 'shell' | 'http';
+  kind: 'git.branch.delete' | 'git.push' | 'shell' | 'http' | 'lark.send';
   repo?: string | null; branch?: string | null; remote?: string | null;
+  chat_id?: string | null; user_id?: string | null; chat?: string | null; text?: string | null;
   cwd?: string | null; cmd?: string | null; undo_cmd?: string | null; network?: boolean | null; expect?: string | null;
   method?: string | null; url?: string | null; body?: string | null; expect_status?: number | null;
 }

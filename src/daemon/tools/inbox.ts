@@ -6,7 +6,7 @@ import { obj, str, num, arr, bool, enumOf } from './types.ts';
 export const publish: ToolDef = {
   spec: {
     type: 'function', name: 'publish',
-    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动，daemon 附快进合并，R1），要么带 action（daemon 能直接执行的动作）：git.branch.delete 删分支（R1）；git.push 推分支到 remote（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）；shell 在工作区某目录跑一条命令（给 undo_cmd 且对手认可是 R2，否则 R3）；http 请求（R3，主机要在用户的 allowed_hosts 里）。R2 要目标在那类能力上 ≥ L3，R3 还要对手复核通过、用户单独 confirm；对手否决会降权威，别拿没把握的动作去试。finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是梯子档位 0 到 4，守卫会按用户注意状态截断。',
+    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动：worktree 的手附快进合并、copy 的手附 fs.apply 搬回原目录，都是 R1、可撤销），要么带 action（daemon 能直接执行的动作）：git.branch.delete 删分支（R1）；git.push 推分支到 remote（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）；shell 在工作区某目录跑一条命令（给 undo_cmd 且对手认可是 R2，否则 R3）；http 请求（R3，主机要在用户的 allowed_hosts 里）。R2 要目标在那类能力上 ≥ L3，R3 还要对手复核通过、用户单独 confirm；对手否决会降权威，别拿没把握的动作去试。finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是梯子档位 0 到 4，守卫会按用户注意状态截断。；lark.send 以机器人身份给用户会话列表里的群或某个人发一段文字（messaging，R2，24 小时内可撤回；收件人用 chat 名、chat_id 或 user_id 之一）',
     inputSchema: obj({
       type: enumOf(['decide', 'finding', 'candidate', 'status'], ''),
       title: str('一行'),
@@ -16,10 +16,11 @@ export const publish: ToolDef = {
       goal_id: str(''),
       hand_id: str('decide 带手的改动时填'),
       action: obj({
-        kind: enumOf(['git.branch.delete', 'git.push', 'shell', 'http'], ''),
+        kind: enumOf(['git.branch.delete', 'git.push', 'shell', 'http', 'lark.send'], ''),
         repo: str('哪个仓库：名字或路径，工作区只有一个仓库时可不填'), branch: str('git.*：分支名'), remote: str('git.push：remote 名，默认 origin'),
         cwd: str('shell：在哪个目录跑，须在工作区内，默认目标的仓库'), cmd: str('shell：命令'), undo_cmd: str('shell：能撤回它的命令'), network: bool('shell：要不要网'), expect: str('shell：输出里应含的一段文字，当后置条件'),
         method: str('http：GET/POST/PUT/PATCH/DELETE'), url: str('http：完整 URL'), body: str('http：请求体'), expect_status: num('http：期望的状态码'),
+        chat: str('lark.send：用户会话列表里的群名'), chat_id: str('lark.send：群 id（oc_…）'), user_id: str('lark.send：收件人的 open_id（ou_…）'), text: str('lark.send：要发的文字，daemon 以机器人身份发，原样'),
       }, ['kind']),
       source: str('来源，不超过一跳'),
       memory_ids: arr(str(''), '依据的记忆 id'),

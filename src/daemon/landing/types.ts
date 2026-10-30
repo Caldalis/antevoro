@@ -8,15 +8,20 @@ export interface BranchDeleteRecipe { kind: 'git.branch.delete'; repo: string; b
 export interface GitPushRecipe { kind: 'git.push'; repo: string; remote: string; branch: string; localSha: string; remoteSha: string | null; shared: boolean }
 export interface ShellRecipe { kind: 'shell'; cwd: string; cmd: string; undoCmd: string | null; network: boolean; expect: string | null }
 export interface HttpRecipe { kind: 'http'; method: string; url: string; body: string | null; expectStatus: number | null }
+// 副本 → 原目录（普通目录的手）。base：建副本时原目录里这些文件的哈希，落地前核对用户没动过
+export interface FsApplyRecipe { kind: 'fs.apply'; from: string; to: string; modified: string[]; created: string[]; deleted: string[]; base: Record<string, string>; snapshotDir: string }
+export interface LarkSendRecipe { kind: 'lark.send'; to: string; toName: string; toKind: 'chat' | 'user'; text: string }
 export interface GoalPatchRecipe { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> }
 export interface GuardSetRecipe { kind: 'guard.set'; key: string; value: unknown }
-export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | GoalPatchRecipe | GuardSetRecipe;
+export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | FsApplyRecipe | LarkSendRecipe | GoalPatchRecipe | GuardSetRecipe;
 
 export interface GitResetUndo { kind: 'git.reset'; repo: string; branch: string; to: string; from: string; workBranch: string | null }
 export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
 export interface RemoteResetUndo { kind: 'git.remote.reset'; repo: string; remote: string; branch: string; to: string | null; from: string }   // to=null：远端原本没有这条分支，撤销即删
 export interface ShellUndo { kind: 'shell.undo'; cwd: string; cmd: string; network: boolean }
-export type Undo = GitResetUndo | BranchRestoreUndo | RemoteResetUndo | ShellUndo;
+export interface FsRestoreUndo { kind: 'fs.restore'; dir: string; snapshotDir: string; files: Array<{ path: string; was: 'present' | 'absent' }> }
+export interface LarkRecallUndo { kind: 'lark.recall'; messageId: string; to: string; toName: string; sentAt: string }
+export type Undo = GitResetUndo | BranchRestoreUndo | RemoteResetUndo | ShellUndo | FsRestoreUndo | LarkRecallUndo;
 
 export type LandResult = { ok: true; detail: string; undo: Undo | null; postcondition: string } | { ok: false; why: string; undone?: boolean };
 export type UndoResult = { ok: true; detail: string } | { ok: false; why: string };
@@ -24,20 +29,22 @@ export type UndoResult = { ok: true; detail: string } | { ok: false; why: string
 // 每种配方占哪类能力、默认哪一档（product-design §5.1、architecture §7.3 表）
 export function recipeCapability(r: Recipe): Capability | null {
   switch (r.kind) {
-    case 'git.merge': return 'files_code';
+    case 'git.merge': case 'fs.apply': return 'files_code';
     case 'git.branch.delete': case 'git.push': return 'git';
     case 'shell': return 'terminal';
     case 'http': return 'browser';
+    case 'lark.send': return 'messaging';
     default: return null;
   }
 }
 
 export function defaultRLevel(r: Recipe): RLevel {
   switch (r.kind) {
-    case 'git.merge': case 'git.branch.delete': case 'goal.patch': case 'guard.set': return 'R1';
+    case 'git.merge': case 'fs.apply': case 'git.branch.delete': case 'goal.patch': case 'guard.set': return 'R1';
     case 'git.push': return r.shared ? 'R3' : 'R2';
     case 'shell': return r.undoCmd ? 'R2' : 'R3';   // 有撤销命令且对手认可才算 R2；对手不认可由 inbox 抬回 R3
     case 'http': return 'R3';
+    case 'lark.send': return 'R2';   // 发出后 24 小时内能撤回
   }
 }
 
@@ -51,6 +58,8 @@ export function describeRecipe(r: Recipe): string {
     case 'git.push': return `推送：${r.branch}（${r.localSha.slice(0, 7)}）→ ${r.remote}/${r.branch}（远端${r.remoteSha ? `现在在 ${r.remoteSha.slice(0, 7)}` : '还没有这条分支'}）${r.shared ? '；共享分支，无撤销' : ''}`;
     case 'shell': return `在 ${r.cwd} 执行：${r.cmd}${r.undoCmd ? `\n撤销命令：${r.undoCmd}` : '\n没有撤销命令'}${r.network ? '（开网）' : '（不开网）'}`;
     case 'http': return `${r.method} ${r.url}${r.body ? `\n请求体：${r.body.slice(0, 500)}` : ''}；无撤销`;
+    case 'fs.apply': return `把副本里的改动搬回 ${r.to}：改 ${r.modified.length}、新增 ${r.created.length}、删 ${r.deleted.length} 个文件（${[...r.modified, ...r.created, ...r.deleted].slice(0, 8).join('、')}${r.modified.length + r.created.length + r.deleted.length > 8 ? ' …' : ''}）`;
+    case 'lark.send': return `以机器人身份发飞书消息给 ${r.toName}（${r.toKind === 'user' ? '私聊' : '群'} ${r.to}）：\n${r.text.slice(0, 500)}${r.text.length > 500 ? ' …' : ''}`;
     case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
     case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
   }
@@ -63,6 +72,8 @@ export function describeUndo(u: Undo | null): string {
     case 'git.branch.restore': return `重建分支 ${u.branch} 于 ${u.sha.slice(0, 7)}`;
     case 'git.remote.reset': return u.to ? `${u.remote}/${u.branch} 拨回 ${u.to.slice(0, 7)}` : `删掉 ${u.remote}/${u.branch}`;
     case 'shell.undo': return `在 ${u.cwd} 执行：${u.cmd}`;
+    case 'fs.restore': return `${u.dir} 还原 ${u.files.length} 个文件`;
+    case 'lark.recall': return `撤回发给 ${u.toName} 的消息（24 小时内）`;
   }
 }
 
@@ -77,6 +88,12 @@ export function parseRecipe(raw: string | null | undefined): Recipe | null {
     case 'git.push': return s('repo') && s('remote') && s('branch') && s('localSha') ? { kind: 'git.push', repo: s('repo')!, remote: s('remote')!, branch: s('branch')!, localSha: s('localSha')!, remoteSha: s('remoteSha'), shared: !!r.shared } : null;
     case 'shell': return s('cwd') && s('cmd') ? { kind: 'shell', cwd: s('cwd')!, cmd: s('cmd')!, undoCmd: s('undoCmd'), network: !!r.network, expect: s('expect') } : null;
     case 'http': return s('method') && s('url') ? { kind: 'http', method: s('method')!, url: s('url')!, body: s('body'), expectStatus: typeof r.expectStatus === 'number' ? r.expectStatus : null } : null;
+    case 'fs.apply': {
+      const strs = (k: string) => (Array.isArray(r[k]) ? (r[k] as unknown[]).filter((x): x is string => typeof x === 'string') : null);
+      return s('from') && s('to') && s('snapshotDir') && strs('modified') && strs('created') && strs('deleted') && r.base && typeof r.base === 'object'
+        ? { kind: 'fs.apply', from: s('from')!, to: s('to')!, modified: strs('modified')!, created: strs('created')!, deleted: strs('deleted')!, base: r.base as Record<string, string>, snapshotDir: s('snapshotDir')! } : null;
+    }
+    case 'lark.send': return s('to') && s('toName') && s('text') && (r.toKind === 'chat' || r.toKind === 'user') ? { kind: 'lark.send', to: s('to')!, toName: s('toName')!, toKind: r.toKind, text: s('text')! } : null;
     case 'goal.patch': return s('goalId') && r.patch && typeof r.patch === 'object' ? { kind: 'goal.patch', goalId: s('goalId')!, patch: r.patch as Record<string, unknown> } : null;
     case 'guard.set': return s('key') ? { kind: 'guard.set', key: s('key')!, value: r.value } : null;
     default: return null;
@@ -93,6 +110,8 @@ export function parseUndo(raw: string | null | undefined): Undo | null {
     case 'git.branch.restore': return s('repo') && s('branch') && s('sha') ? { kind: 'git.branch.restore', repo: s('repo')!, branch: s('branch')!, sha: s('sha')! } : null;
     case 'git.remote.reset': return s('repo') && s('remote') && s('branch') && s('from') ? { kind: 'git.remote.reset', repo: s('repo')!, remote: s('remote')!, branch: s('branch')!, to: s('to'), from: s('from')! } : null;
     case 'shell.undo': return s('cwd') && s('cmd') ? { kind: 'shell.undo', cwd: s('cwd')!, cmd: s('cmd')!, network: !!u.network } : null;
+    case 'fs.restore': return s('dir') && s('snapshotDir') && Array.isArray(u.files) ? { kind: 'fs.restore', dir: s('dir')!, snapshotDir: s('snapshotDir')!, files: (u.files as Array<{ path: string; was: 'present' | 'absent' }>).filter((f) => f && typeof f.path === 'string' && (f.was === 'present' || f.was === 'absent')) } : null;
+    case 'lark.recall': return s('messageId') && s('to') && s('toName') && s('sentAt') ? { kind: 'lark.recall', messageId: s('messageId')!, to: s('to')!, toName: s('toName')!, sentAt: s('sentAt')! } : null;
     default: return null;
   }
 }

@@ -14,6 +14,7 @@ export function renderConfirm(item: InboxItem): string {
   if (r?.kind === 'git.push') L.push('## 要推的提交', pushPreview(r), '');
   if (r?.kind === 'shell') L.push('## 命令', `cwd: ${r.cwd}`, `$ ${r.cmd}`, r.undoCmd ? `撤销：$ ${r.undoCmd}` : '没有撤销命令', '');
   if (r?.kind === 'http') L.push('## 请求', `${r.method} ${r.url}`, r.body ?? '（无请求体）', '');
+  if (r?.kind === 'lark.send') L.push('## 消息', `收件人：${r.toName}（${r.to}）`, r.text, '');
   const a = item.adversary;
   L.push('## 对手');
   if (!a) L.push('（没有裁决：这条不能执行）');

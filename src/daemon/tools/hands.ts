@@ -18,13 +18,14 @@ export function tooManyConcerns(what: string): string | null {
 export const dispatchHand: ToolDef = {
   spec: {
     type: 'function', name: 'dispatch_hand',
-    description: '派一只手去做一件事。手会自己规划步骤；你只写要达到什么（what）和为什么（why）。isolation=worktree 时手在仓库的独立副本里干活、能改能 commit，成果等用户点头；read_only 时只读、不建副本、适合观察和核对。网络默认开着，处理不可信内容时可以关。立即返回 hand_id，完成是异步的：手停了你会被叫醒。',
+    description: '派一只手去做一件事。手会自己规划步骤；你只写要达到什么（what）和为什么（why）。isolation=worktree 时手在仓库的独立副本里干活、能改能 commit，成果等用户点头；copy 时手在一个不是 git 仓库的目录（笔记、配置、文稿）的副本里干活，成果由 daemon 搬回原目录（fs.apply，R1，可撤销），要给 dir；read_only 时只读、不建副本、适合观察和核对。网络默认开着，处理不可信内容时可以关。立即返回 hand_id，完成是异步的：手停了你会被叫醒。',
     inputSchema: obj({
       goal_id: str('挂在哪个目标上；同一目标的手共用一条线程，记得之前试过什么'),
       repo: str('在工作区的哪个仓库里干活：仓库名或路径。工作区只有一个仓库时可不填；read_only 的手不填就以整个工作区为工作目录'),
+      dir: str('copy 的手：工作区内那个不是 git 仓库的目录（绝对路径）'),
       what: str('要达到什么，自然语言，不写步骤'),
       why: str('为什么现在做'),
-      isolation: enumOf(['worktree', 'read_only'], ''),
+      isolation: enumOf(['worktree', 'read_only', 'copy'], ''),
       network: bool('默认 true。只在处理陌生网页、陌生仓库这类不可信内容时关；关了之后手和 daemon 的机器验证都不能监听端口（测试起本地服务会失败）、不能装依赖'),
       budget_tokens: num('这只手的 token 预算'),
       deadline: str('ISO 时间'),
@@ -39,14 +40,15 @@ export const dispatchHand: ToolDef = {
       if (!g) return { ok: false, rejected: `目标 ${a.goal_id} 不存在` };
       if (g.state === 'archived' || g.state === 'done') return { ok: false, rejected: `目标 ${a.goal_id} 已是 ${g.state}` };
     }
-    if (a.isolation === 'worktree') {
-      const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L2', '派 worktree 的手去准备改动');
+    if (a.isolation === 'worktree' || a.isolation === 'copy') {
+      const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L2', `派 ${a.isolation} 的手去准备改动`);
       if (denied) return { ok: false, rejected: `${denied}。现在只能派 read_only 的手观察，或发 finding 建议` };
       const bundled = tooManyConcerns(String(a.what));
       if (bundled) return { ok: false, rejected: bundled };
+      if (a.isolation === 'copy' && !String(a.dir ?? '').trim()) return { ok: false, rejected: 'copy 的手要给 dir：工作区内一个不是 git 仓库的目录' };
     }
     return ctx.hands.dispatch({
-      goalId: a.goal_id ?? null, repo: a.repo ?? null, what: String(a.what).trim(), why: String(a.why).trim(), isolation: a.isolation,
+      goalId: a.goal_id ?? null, repo: a.repo ?? null, dir: a.dir ?? null, what: String(a.what).trim(), why: String(a.why).trim(), isolation: a.isolation,
       network: a.network ?? true, budgetTokens: a.budget_tokens ?? null, deadline: a.deadline ?? null, freshThread: !!a.fresh_thread, wakeId: ctx.wakeId,
     });
   },
@@ -79,7 +81,7 @@ export const stopHand: ToolDef = {
 export const discardHand: ToolDef = {
   spec: {
     type: 'function', name: 'discard_hand',
-    description: '处置一只已经停了的手：删掉它的 worktree 和 work/ 分支，标为已处置。不想端给用户、或已经被别的手取代的改动用这个清掉；还有条目等用户决定的手不能清。',
+    description: '处置一只已经停了的手：删掉它的 worktree 和 work/ 分支（copy 的手删掉副本），标为已处置。不想端给用户、或已经被别的手取代的改动用这个清掉；还有条目等用户决定的手不能清。',
     inputSchema: obj({ hand_id: str(''), why: str('') }, ['hand_id', 'why']),
   },
   handle(a, ctx) {

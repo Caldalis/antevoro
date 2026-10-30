@@ -119,8 +119,9 @@ test('用户 E 接手的 worktree 不被清扫，也不能被 discard_hand 清�
   assert.equal(existsSync(wt), true, 'E 之后 worktree 还在');
   const { HandManager } = await import('../src/daemon/hands.ts');
   const { WorktreeManager } = await import('../src/daemon/worktree.ts');
+  const { CopyManager } = await import('../src/daemon/copydir.ts');
   const { Workspace } = await import('../src/daemon/workspace.ts');
-  const hm = new HandManager({ store, appServer: {} as never, config: { models: { hand: { model: 'm', provider: 'p' } } } as never, worktrees: new WorktreeManager(join(repo, '..', 'wts'), () => [repo]), workspace: new Workspace([repo]), codexHome: '/tmp', charterPath: '/dev/null', bus, guard: new Guard(store), attention: () => 'away', log: () => {} });
+  const hm = new HandManager({ store, appServer: {} as never, config: { models: { hand: { model: 'm', provider: 'p' } } } as never, copies: new CopyManager(join(repo, '..', 'cps'), () => []), worktrees: new WorktreeManager(join(repo, '..', 'wts'), () => [repo]), workspace: new Workspace([repo]), codexHome: '/tmp', charterPath: '/dev/null', bus, guard: new Guard(store), attention: () => 'away', log: () => {} });
   (hm as unknown as { sweepStaleWorktrees: () => void }).sweepStaleWorktrees();
   assert.equal(existsSync(wt), true, '清扫跳过用户接手的 worktree');
   const { discardHand } = await import('../src/daemon/tools/hands.ts');
