@@ -1,4 +1,5 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { localClock } from '../shared/time.ts';
 import { join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import type { AppServer } from '../codex/appserver.ts';
@@ -15,6 +16,7 @@ import type { RepoSnapshot } from './sources/workspace.ts';
 import type { GoalReview } from './goals-review.ts';
 import type { Workspace } from './workspace.ts';
 import { TokenMeter } from './tokens.ts';
+import { readOnlyThread } from './worktree.ts';
 
 // 心智（architecture-v3 §5）：一条持久的 app-server 线程，带十八个工具。一次唤醒就是一个 turn。
 // 醒着时新消息直接递进去；每日整理后换新线程（D51）；线程只是缓存，真相在库里。
@@ -48,6 +50,7 @@ interface ActiveWake {
   lastActivityAt: number;           // 最近一次工具调用、token 通知或条目完成，判断卡死用
   lastError: string | null;
   commands: CommandRun[];           // 心智在只读沙箱里自己跑的命令（git log 之类）：回放时对照用
+  reasons: string[];                // 这次唤醒的原因：线程坏了要原样补跑
 }
 
 export interface CommandRun { command: string; cwd: string; exitCode: number | null; output: string | null }
@@ -56,6 +59,7 @@ export const commandRun = (item: Record<string, unknown>): CommandRun => ({ comm
 export class Chief extends EventEmitter {
   private d: ChiefDeps;
   threadId: string | null = null;
+  private lostThreadId: string | null = null;   // systemError 之后那条线程：它后面的错误消息还要记下来
   private active: ActiveWake | null = null;
   private pendingRebuilt = false;
   private meter = new TokenMeter();
@@ -75,9 +79,10 @@ export class Chief extends EventEmitter {
   async ensureThread(): Promise<void> {
     const saved = this.d.store.getChief('thread_id');
     const savedTools = this.d.store.getChief('tools_hash');
+    const lost = this.d.store.getChief('thread_lost');
     if (saved && savedTools === this.toolsHash()) {
       try {
-        await this.d.appServer.threadResume({ threadId: saved, excludeTurns: true, developerInstructions: this.charter() });
+        await this.d.appServer.threadResume({ threadId: saved, excludeTurns: true, developerInstructions: this.charter(), ...this.perms() });
         this.threadId = saved;
         this.d.log(`[chief] resumed thread ${saved}`);
         return;
@@ -87,18 +92,23 @@ export class Chief extends EventEmitter {
     } else if (saved) {
       this.d.log('[chief] tools changed since the thread was started; rotating');
     }
-    await this.startFresh(saved ? 'resume failed or tools changed' : 'first start');
+    await this.startFresh(saved ? 'resume failed or tools changed' : lost ? `thread systemError：${lost.slice(0, 160)}` : this.d.store.lastWakeTs() ? 'thread record missing' : 'first start');
   }
+
+  // 只读沙箱加凭据禁读：心智自己跑 shell 时也读不到 ~/.ssh、各家 CLI 的令牌、secrets/
+  private perms() { return readOnlyThread('chief', this.d.workspace.repos().map((r) => r.path)); }
 
   private async startFresh(why: string): Promise<void> {
     const r = await this.d.appServer.threadStart({
       model: this.d.config.models.chief.model, modelProvider: this.d.config.models.chief.provider,
-      cwd: this.d.memoryDir, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: false,
+      cwd: this.d.memoryDir, approvalPolicy: 'never', ephemeral: false, ...this.perms(),
       developerInstructions: this.charter(), dynamicTools: CHIEF_TOOL_SPECS,
     });
-    const previous = this.threadId;
+    const previous = this.threadId ?? this.d.store.getChief('thread_lost');
     this.threadId = r.thread.id;
+    this.lostThreadId = null;
     this.d.store.setChief('thread_id', r.thread.id);
+    this.d.store.setChief('thread_lost', null);
     this.d.store.setChief('tools_hash', this.toolsHash());
     this.d.store.setChief('thread_started_at', new Date().toISOString());
     this.d.store.setChief('rotations', String(Number(this.d.store.getChief('rotations') ?? 0) + (previous ? 1 : 0)));
@@ -112,7 +122,7 @@ export class Chief extends EventEmitter {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
-      const text = `## 新消息（你醒着时到的，${now.toISOString().slice(11, 16)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}`;
+      const text = `## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}`;
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text, text_elements: [] }] });
       if (this.active && r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
       this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: this.active?.wakeId ?? null, text: `心智醒着时递进去：${input.reasons.join('；')}`, meta: {} });
@@ -133,7 +143,7 @@ export class Chief extends EventEmitter {
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);
-    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, commands: [] };
+    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, commands: [], reasons: input.reasons };
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
@@ -158,6 +168,11 @@ export class Chief extends EventEmitter {
   }
 
   onNotification(method: string, params: any): void {
+    if (this.lostThreadId && params?.threadId === this.lostThreadId) {
+      const msg = params?.error?.message ?? params?.turn?.error?.message;
+      if (msg) { this.d.log(`[chief] lost thread ${method}: ${String(msg).slice(0, 300)}`); this.d.store.setChief('thread_lost', `${new Date().toISOString()} ${String(msg)}`.slice(0, 400)); }
+      return;
+    }
     if (!this.threadId || params?.threadId !== this.threadId) return;
     if (this.active && (method === 'item/completed' || method === 'item/started' || method === 'thread/tokenUsage/updated')) this.active.lastActivityAt = Date.now();
     if (method === 'error' || method === 'warning') {
@@ -184,11 +199,19 @@ export class Chief extends EventEmitter {
       if (status === 'completed') this.finish(this.active?.ctx.asleep ? 'sleep' : 'no_sleep', this.active?.ctx.asleep ? `sleep：${this.active.sleepWhy ?? ''}` : '没调 sleep 就结束了');
       else this.finish('error', `turn ${status}${err ? `：${err}` : ''}${this.active?.lastError ? `；最后的错误：${this.active.lastError}` : ''}`);
     }
+    // 线程坏了（2026-10-30 实测：网关把自己返回过的 content:null 的 reasoning 条目当非法输入，整条线程从此每次 400）：
+    // 线程只是缓存，真相在库里。立刻换新线程；这次唤醒一个工具都没调过就原样补跑一次，摘要标 rebuilt
     if (method === 'thread/status/changed' && params.status?.type === 'systemError') {
-      this.d.log('[chief] thread systemError; will rebuild on next wake');
+      const a = this.active;
+      const retry = a && a.ctx.toolCallCount === 0 ? { reasons: a.reasons, flags: a.flags } : null;
+      this.d.log(`[chief] thread systemError; rebuilding${retry ? ', will redo this wake' : ''}${a?.lastError ? `: ${a.lastError.slice(0, 160)}` : ''}`);
+      this.lostThreadId = this.threadId;
       this.threadId = null;
+      this.pendingRebuilt = true;
       this.d.store.setChief('thread_id', null);
-      if (this.active) this.finish('error', '线程 systemError');
+      this.d.store.setChief('thread_lost', `${new Date().toISOString()} ${a?.lastError ?? 'systemError'}`.slice(0, 400));
+      if (a) this.finish('error', `线程 systemError${a.lastError ? `：${a.lastError.slice(0, 200)}` : ''}`);
+      if (retry) this.emit('rebuild', retry);
     }
   }
 

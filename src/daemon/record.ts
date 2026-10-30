@@ -1,4 +1,5 @@
 import type { Store } from '../store/repo.ts';
+import { localTime } from '../shared/time.ts';
 import type { Goal, GoalRecord, Capability, Level, InboxItem, GuardValues } from '../shared/types.ts';
 import { CAPABILITIES } from '../shared/types.ts';
 
@@ -78,7 +79,7 @@ export function ceilingAt(guard: CeilingGuard | null | undefined, now: Date): Ce
 }
 
 export const capLevel = (l: Level, c: Ceiling | null): Level => (c && levelRank(l) > levelRank(c.level) ? c.level : l);
-export const describeCeiling = (c: Ceiling): string => `权威上限 ${c.level}（${c.until ? `到 ${c.until.slice(0, 16).replace('T', ' ')} 自动解除` : '直到用户解除'}）`;
+export const describeCeiling = (c: Ceiling): string => `权威上限 ${c.level}（${c.until ? `到 ${localTime(c.until)} 自动解除` : '直到用户解除'}）`;
 
 // 权威约束（product-design §5.2）：手能不能准备、条目能不能端出来，看目标在那类能力上的等级，再按上限截。没挂目标的按默认总目标算
 export interface LevelView { goalId: string; level: Level; own: Level; ceiling: Ceiling | null }

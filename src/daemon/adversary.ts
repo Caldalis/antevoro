@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import type { AppServer } from '../codex/appserver.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { RLevel } from '../shared/types.ts';
+import { readOnlyThread } from './worktree.ts';
 
 // 对手（architecture-v3 §7.2、product-design §5.4、§7.2）：另一家模型、独立的一次性只读线程，不继承准备者的上下文，只拿证据，只找反例。
 // R3 必过；R2 抽检；R1 不过，除非该目标正被考虑升 L4。裁决以动态工具 verdict 交回，模型不照做就算没裁决，R3 不能落地。
@@ -43,11 +44,12 @@ export class Adversary {
   private config: AntevoroConfig;
   private charterPath: string;
   private log: (l: string) => void;
+  private repos: () => string[];
   private pending = new Map<string, { resolve: (v: Omit<Verdict, 'model' | 'durationMs' | 'tokens'>) => void }>();
   private tokens = new Map<string, number>();
 
-  constructor(deps: { appServer: AppServer; config: AntevoroConfig; charterPath: string; log: (l: string) => void }) {
-    this.appServer = deps.appServer; this.config = deps.config; this.charterPath = deps.charterPath; this.log = deps.log;
+  constructor(deps: { appServer: AppServer; config: AntevoroConfig; charterPath: string; log: (l: string) => void; repos?: () => string[] }) {
+    this.appServer = deps.appServer; this.config = deps.config; this.charterPath = deps.charterPath; this.log = deps.log; this.repos = deps.repos ?? (() => []);
   }
 
   swap(appServer: AppServer): void { this.appServer = appServer; }
@@ -81,7 +83,7 @@ export class Adversary {
     let threadId: string;
     try {
       const t = await this.appServer.threadStart({
-        model: model.model, modelProvider: model.provider, cwd: e.cwd ?? undefined, sandbox: 'read-only', approvalPolicy: 'never', ephemeral: true,
+        model: model.model, modelProvider: model.provider, cwd: e.cwd ?? undefined, approvalPolicy: 'never', ephemeral: true, ...readOnlyThread('adversary', this.repos()),
         developerInstructions: readFileSync(this.charterPath, 'utf8'), dynamicTools: [VERDICT_TOOL],
       });
       threadId = t.thread.id;

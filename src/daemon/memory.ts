@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { localTime } from '../shared/time.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Store } from '../store/repo.ts';
@@ -211,7 +212,7 @@ export class Memory {
   viewsDirty(): boolean { return this.store.getChief('views_dirty') === '1'; }
 
   private header(title: string, now: Date): string {
-    return `# ${title}\n\n> 由 antevoro 渲染于 ${now.toISOString().slice(0, 16).replace('T', ' ')}。你可以直接改：改动会作为你说的话（来源 user_edited）被心智整理进记忆，之后这个文件会重新渲染。每条末尾是来源、可信度和编号。\n`;
+    return `# ${title}\n\n> 由 antevoro 渲染于 ${localTime(now)}。你可以直接改：改动会作为你说的话（来源 user_edited）被心智整理进记忆，之后这个文件会重新渲染。每条末尾是来源、可信度和编号。\n`;
   }
 
   // 某一刻的视图文本（回放用）：那时还活着的记忆、那时之前的反应；不写文件

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, watch, type FSWatcher } from 'node:fs';
+import { localTime } from '../shared/time.ts';
 import { join } from 'node:path';
 import { Store } from '../store/repo.ts';
 import { AppServer } from '../codex/appserver.ts';
@@ -28,7 +29,7 @@ import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CO
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
 
-interface PendingBatch { deliver: string; triggers: string[]; reasons: string[]; urgent: boolean; alreadyFired?: boolean }
+interface PendingBatch { deliver: string; triggers: string[]; reasons: string[]; urgent: boolean; alreadyFired?: boolean; why?: string }
 
 // 时钟（architecture-v3 §4）：身体。心跳、信号、守卫、工具执行、持久化、落地、恢复。永不调模型。
 
@@ -121,9 +122,14 @@ export class Daemon {
       }
       this.backup();
     });
+    this.chief.on('rebuild', (e: { reasons: string[]; flags: { bootstrap?: boolean; consolidation?: boolean; heartbeat?: boolean; urgent?: boolean } }) => {
+      const triggers = [e.flags.bootstrap ? BOOTSTRAP_TRIGGER_ID : null, e.flags.consolidation ? CONSOLIDATION_TRIGGER_ID : null, e.flags.heartbeat ? HEARTBEAT.triggerId : null].filter((t): t is string => !!t);
+      this.pushDeferred({ deliver: 'chief', triggers, reasons: e.reasons, urgent: !!e.flags.urgent }, '心智线程坏了，已换新线程补跑');
+      this.deferredUntil = Date.now() + 5_000;
+    });
     this.wireAppServer();
     await this.chief.ensureThread();
-    await this.hands.reconcile();
+    await this.hands.reconcile(true);
     this.ingestMemoryEdits();   // daemon 停着的时候用户改了 world.md / known.md：先收下，再渲染，不然会被覆盖掉
     this.memory.renderViews();
     this.inbox.renderBadge();
@@ -146,10 +152,10 @@ export class Daemon {
     this.appServer = new AppServer({ codexHome: join(this.home, 'codex'), env: { ...process.env, ...secrets.env }, log: (l) => { if (!l.startsWith('>>') && !l.startsWith('<<')) this.log(l); } });
     await this.appServer.start();
     if (this.adversary) this.adversary.swap(this.appServer);
-    else this.adversary = new Adversary({ appServer: this.appServer, config: this.cfg, charterPath: ADVERSARY_CHARTER_SOURCE, log: this.log });
+    else this.adversary = new Adversary({ appServer: this.appServer, config: this.cfg, charterPath: ADVERSARY_CHARTER_SOURCE, log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     (this.inbox as unknown as { d: { adversary: Adversary | null } }).d.adversary = this.adversary;
     if (this.replay) this.replay.swap(this.appServer);
-    else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log });
+    else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     this.hands = new HandManager({
       store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, workspace: this.workspace, codexHome: join(this.home, 'codex'),
       charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
@@ -184,7 +190,7 @@ export class Daemon {
       this.wireAppServer();
       this.chief.threadId = null;
       await this.chief.ensureThread();
-      await this.hands.reconcile();
+      await this.hands.reconcile(true);
       this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: 'app-server 崩溃后重拉', salience: 2 });
     } catch (e) {
       this.log(`[daemon] restart failed: ${e instanceof Error ? e.message : e}`);
@@ -364,7 +370,7 @@ export class Daemon {
   private liftExpiredCeiling(now: Date): void {
     const v = this.guard.values();
     if (!v.authorityCeiling || this.guard.ceiling(now)) return;
-    this.guard.set('authorityCeiling', '', 'system', `到期自动解除（原 ${v.authorityCeiling}，到 ${v.authorityCeilingUntil.slice(0, 16)}）`);
+    this.guard.set('authorityCeiling', '', 'system', `到期自动解除（原 ${v.authorityCeiling}，到 ${localTime(v.authorityCeilingUntil)}）`);
     this.guard.set('authorityCeilingUntil', '', 'system', '随上限一起清掉');
     this.store.insertItem({
       id: `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId: null, reportId: null, handId: null, status: 'published',
@@ -405,11 +411,11 @@ export class Daemon {
     this.inbox.renderBadge();
   }
 
-  private pushDeferred(batch: PendingBatch): void {
+  private pushDeferred(batch: PendingBatch, why = '守卫限流'): void {
     const seen = new Set(this.deferred.flatMap((b) => b.reasons));
     const reasons = batch.reasons.filter((r) => !seen.has(r));
     if (!reasons.length && this.deferred.some((b) => b.triggers.join() === batch.triggers.join())) return;
-    this.deferred.push({ ...batch, reasons, alreadyFired: true });
+    this.deferred.push({ ...batch, reasons, alreadyFired: true, why });
   }
 
   private takeDeferred(): PendingBatch {
@@ -418,7 +424,7 @@ export class Daemon {
     return {
       deliver: 'chief', alreadyFired: true,
       triggers: [...new Set(all.flatMap((b) => b.triggers))],
-      reasons: [`以下是被推迟的唤醒原因（守卫限流）：`, ...new Set(all.flatMap((b) => b.reasons))],
+      reasons: [`以下是被推迟的唤醒原因（${[...new Set(all.map((b) => b.why ?? '守卫限流'))].join('；')}）：`, ...new Set(all.flatMap((b) => b.reasons))],
       urgent: all.some((b) => b.urgent),
     };
   }

@@ -8,6 +8,7 @@ import type { Workspace } from './workspace.ts';
 import { describeGoalForDigest, type GoalReview } from './goals-review.ts';
 import { ceilingAt, describeCeiling } from './record.ts';
 import { describeVerification } from './verify.ts';
+import { localTime } from '../shared/time.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
@@ -31,7 +32,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const L: string[] = [];
   const last = store.listWakes(2).find((w) => w.id !== d.wakeId) ?? null;
   const since = last ? d.now.getTime() - new Date(last.ts).getTime() : null;
-  L.push(`# 唤醒 ${d.wakeId}，${local(d.now)}${since !== null ? `，距上次 ${humanMs(since)}` : '，这是第一次唤醒'}`);
+  L.push(`# 唤醒 ${d.wakeId}，${localTime(d.now)}${since !== null ? `，距上次 ${humanMs(since)}` : '，这是第一次唤醒'}`);
   L.push(`标志：${['bootstrap', 'consolidation', 'rebuilt', 'heartbeat', 'urgent'].map((k) => `${k}=${!!(d.flags as Record<string, boolean | undefined>)[k]}`).join(' ')} terminalAttached=${d.terminalAttached}`);
   L.push(`工作区：${d.workspace.describe()}；仓库：${d.workspace.repos().map((r) => r.name).join('、') || '（没有 git 仓库）'}`);
   L.push('');
@@ -46,7 +47,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   if (!last) L.push('（没有）');
   else {
     const calls = store.listToolCalls(last.id);
-    L.push(`${local(new Date(last.ts))}，${last.endedWith === 'sleep' ? '以 sleep 收尾' : last.endedWith === 'no_sleep' ? '没有调 sleep 就结束了' : last.endedWith === 'error' ? '出错结束' : '还在进行或未记录'}。你调了：${describeToolCalls(calls)}`);
+    L.push(`${localTime(last.ts)}，${last.endedWith === 'sleep' ? '以 sleep 收尾' : last.endedWith === 'no_sleep' ? '没有调 sleep 就结束了' : last.endedWith === 'error' ? '出错结束' : '还在进行或未记录'}。你调了：${describeToolCalls(calls)}`);
     if (last.selfNote) L.push(`你留给自己的话：${last.selfNote.slice(0, 600)}`);
   }
   L.push('');
@@ -148,8 +149,6 @@ function reactionLine(i: InboxItem): string {
   return `${i.reaction} 「${i.title.slice(0, 60)}」（${i.type}，${i.id}）`;
 }
 
-const local = (d: Date) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
-const p2 = (n: number) => String(n).padStart(2, '0');
 const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 export function humanMs(ms: number): string {
   const m = Math.round(ms / 60_000);

@@ -1,4 +1,5 @@
 import type { Store } from '../store/repo.ts';
+import { localTime } from '../shared/time.ts';
 
 // 效率指标（product-design §1.6、architecture §11）：从第一天起算，用户随时能看，心智整理时也读。
 // 全是从库里数出来的，不估计。
@@ -69,7 +70,7 @@ export function computeMetrics(store: Store, since: string): Metrics {
 export function renderMetrics(m: Metrics): string {
   const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   const L = [
-    `自 ${m.since.slice(0, 16)} 起`,
+    `自 ${localTime(m.since)} 起`,
     `唤醒 ${m.wakes}，其中没做任何决定的 ${m.wakesWithoutDecision}，紧急 ${m.urgentWakes}，没正常 sleep 的 ${m.noSleepWakes}`,
     `每个有用决定背后的唤醒数：${m.wakesPerUsefulDecision ?? '-'}（有用 = 你 Y、C、D 或答了题）`,
     `条目：发出 ${m.items.published}，你反应了 ${m.items.reacted}，撤掉或无视 ${m.items.ignoredOrDropped}；反应分布 ${Object.entries(m.reactions).map(([k, v]) => `${k}${v}`).join(' ') || '-'}`,

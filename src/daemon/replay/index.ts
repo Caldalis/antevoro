@@ -10,6 +10,7 @@ import type { ToolCallRecord } from '../../shared/types.ts';
 import { commandRun, type CommandRun } from '../chief.ts';
 import { CHIEF_TOOL_SPECS, chiefToolsHash, gateToolCall, validateToolArgs } from '../tools/index.ts';
 import { TokenMeter } from '../tokens.ts';
+import { readOnlyThread } from '../worktree.ts';
 import { DryRun, type AnswerFrom } from './dryrun.ts';
 import { compareCalls, asCallLike, type CallLike, type Comparison } from './compare.ts';
 import { renderReplay } from './report.ts';
@@ -32,6 +33,7 @@ export interface ReplayDeps {
   memoryDir: string;
   wakesDir: string;
   log: (line: string) => void;
+  repos?: () => string[];
 }
 
 export type ReplaySeed = 'fork' | 'fresh';
@@ -100,7 +102,7 @@ export class Replay {
     const charter = readFileSync(charterPath, 'utf8');
     const t0 = Date.now();
     const cwd = this.asOfMemoryDir(wake, charter);
-    const common = { model, modelProvider: this.d.config.models.chief.provider, cwd, sandbox: 'read-only' as const, approvalPolicy: 'never' as const, ephemeral: true, developerInstructions: charter };
+    const common = { model, modelProvider: this.d.config.models.chief.provider, cwd, approvalPolicy: 'never' as const, ephemeral: true, developerInstructions: charter, ...readOnlyThread('replay', this.d.repos?.() ?? []) };
     let threadId: string | null = null;
     let seed: ReplaySeed = 'fresh';
     let seedNote: string | null = null;

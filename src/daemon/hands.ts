@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs';
+import { localTime } from '../shared/time.ts';
 import { resolve } from 'node:path';
 import type { AppServer } from '../codex/appserver.ts';
 import type { ToolRequestUserInputParams, ToolRequestUserInputResponse } from '../codex/types.ts';
@@ -38,6 +39,7 @@ export interface HandsDeps {
 }
 
 const HAND_TIMEOUT_MS = 45 * 60_000;
+const LAUNCH_TIMEOUT_MS = 10 * 60_000;      // 派出之后起线程、装依赖的上限
 const STALE_WORKTREE_MS = 2 * 3_600_000;   // 手停了这么久、没有条目等用户决定，worktree 就清掉
 
 export class HandManager implements HandsPort {
@@ -46,6 +48,9 @@ export class HandManager implements HandsPort {
   private contexts = new Map<string, WorktreeContext>();
   private copyContexts = new Map<string, CopyContext>();
   private meter = new TokenMeter();
+  private launching = new Set<string>();          // 正在起线程的手：平时对账别把它当成重启残留
+  private attached = new Set<string>();           // 这个进程里起过或接回过线程的手
+  private resumedAt = new Map<string, number>();  // 接回之后超时从这一刻重新算
 
   constructor(deps: HandsDeps) { this.d = deps; }
 
@@ -90,15 +95,16 @@ export class HandManager implements HandsPort {
       id, goalId: intent.goalId, threadId: null, state: 'queued', what: intent.what, why: intent.why, isolation: intent.isolation,
       network: intent.network, worktree: null, branch: null, baseBranch: null, budgetTokens: intent.budgetTokens, tokensUsed: 0,
       startedAt: now.toISOString(), finishedAt: null, report: null, risk: null, changes: null, turnId: null, wakeId: intent.wakeId, disposed: false,
-      repo, dir, verification: null,
+      repo, dir: dir ?? cwd, verification: null,
     };
     this.d.store.insertHand(hand);
     this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智派手 ${id}${goal ? `（${goal.id}）` : ''}${repo ? `，仓库 ${repo}` : dir ? `，目录副本 ${dir}` : cwd ? `，目录 ${cwd}` : ''}：${intent.what}。为什么：${intent.why}`, meta: { isolation: intent.isolation, network: intent.network, repo, dir } });
     // 起线程和装依赖可能要几十秒，不让心智的工具调用等
+    this.launching.add(id);
     void this.launch(hand, cwd).catch((e) => {
       this.d.log(`[hand] ${id} launch failed: ${e instanceof Error ? e.message : e}`);
       this.fail(id, `启动失败：${e instanceof Error ? e.message : String(e)}`);
-    });
+    }).finally(() => this.launching.delete(id));
     return { ok: true as const, handId: id, repo, dir, note: '手已派出，异步运行；它停了你会被叫醒' };
   }
 
@@ -127,6 +133,7 @@ export class HandManager implements HandsPort {
     const prompt = this.renderAssignment(hand, wt, cp, cwd, depsNote);
     const r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
     this.d.store.updateHand(hand.id, { state: 'working', threadId: t.thread.id, turnId: r.turn.id });
+    this.attached.add(hand.id);
     this.d.log(`[hand] ${hand.id} working on thread ${t.thread.id}${wt || cp ? ` in ${cwd}` : ` (read-only, ${cwd})`}`);
   }
 
@@ -143,7 +150,7 @@ export class HandManager implements HandsPort {
       const prior = this.d.store.listHands({ goalId: hand.goalId, limit: 4 }).filter((h) => h.id !== hand.id && h.report);
       if (prior.length) {
         L.push('', '## 这个目标上之前的手', '');
-        for (const p of prior) L.push(`- ${p.startedAt?.slice(0, 16) ?? ''} ${p.state}：${p.what.slice(0, 80)}\n  报告摘要：${p.report!.replace(/\s+/g, ' ').slice(0, 400)}`);
+        for (const p of prior) L.push(`- ${p.startedAt ? localTime(p.startedAt) : ''} ${p.state}：${p.what.slice(0, 80)}\n  报告摘要：${p.report!.replace(/\s+/g, ' ').slice(0, 400)}`);
       }
     }
     L.push('', '自主规划步骤，完成任务。完成后用自然语言报告：做了什么、发现了什么、卡在哪、建议什么。');
@@ -301,27 +308,59 @@ export class HandManager implements HandsPort {
     return { hands: this.d.store.listHands({ limit: 10 }).map((h) => ({ id: h.id, goalId: h.goalId, repo: h.repo, state: h.state, what: h.what, startedAt: h.startedAt, finishedAt: h.finishedAt, changes: summarizeChanges(h.changes), risk: h.risk?.level ?? null, verified: h.verification ? h.verification.ok : null, tokensUsed: h.tokensUsed, disposed: h.disposed })) };
   }
 
-  // 启动时：working 的手逐个 resume；失败标 lost。跑太久的手停掉。
-  async reconcile(): Promise<void> {
+  // 对账。startup（daemon 或 app-server 刚起来）：queued 的手没起来过，标失败；working 的手线程还在、turn 已断，接回并让它续跑。
+  // 平时只管超时：派出 10 分钟没起来、跑了 45 分钟没完成。2026-10-30 之前平时对账也把 queued 当重启残留，刚派出还在起线程的手被判失败（第一轮模拟出现过一次）；
+  // 重启后只 resume 不起 turn，被打断的手挂到 45 分钟超时（阶段 II 第一天的冷启动手）。
+  async reconcile(startup = false): Promise<void> {
     this.sweepStaleWorktrees();
     for (const h of this.d.store.listHands({ state: ['working', 'queued'] })) {
-      if (h.state === 'queued') { this.fail(h.id, 'daemon 重启时还没起来'); continue; }
+      if (h.state === 'queued') {
+        if (startup) this.fail(h.id, 'daemon 重启时还没起来');
+        else if (!this.launching.has(h.id) && h.startedAt && Date.now() - new Date(h.startedAt).getTime() > LAUNCH_TIMEOUT_MS) this.fail(h.id, `派出 ${LAUNCH_TIMEOUT_MS / 60_000} 分钟还没起来`);
+        continue;
+      }
       if (!h.threadId) { this.fail(h.id, '没有线程'); continue; }
-      if (h.startedAt && Date.now() - new Date(h.startedAt).getTime() > HAND_TIMEOUT_MS) {
+      const since = Math.max(h.startedAt ? new Date(h.startedAt).getTime() : 0, this.resumedAt.get(h.id) ?? 0);
+      if (Date.now() - since > HAND_TIMEOUT_MS) {
         try { await this.d.appServer.turnInterrupt(h.threadId, h.turnId ?? ''); } catch { /* 忽略 */ }
         this.fail(h.id, `超过 ${HAND_TIMEOUT_MS / 60_000} 分钟没完成，daemon 停掉了它`);
         continue;
       }
-      if (!this.contexts.has(h.id) && !this.copyContexts.has(h.id) && h.worktree) {
-        try {
-          await this.d.appServer.threadResume({ threadId: h.threadId, excludeTurns: true });
-          this.d.log(`[hand] ${h.id} resumed`);
-        } catch {
-          this.d.store.updateHand(h.id, { state: 'lost', finishedAt: new Date().toISOString(), report: '线程丢失，worktree 保留' });
-          this.emitSignal(h, 'failed', null);
-        }
-      }
+      if (!this.attached.has(h.id)) await this.reattach(h);
     }
+  }
+
+  // 线程还在 rollout 里，turn 随上一个 app-server 进程一起没了：接回线程（权限档再给一遍），起一个 turn 让它从停下的地方接着做
+  private async reattach(h: Hand): Promise<void> {
+    try {
+      const { perms, cwd } = this.permissionsFor(h);
+      await this.d.appServer.threadResume({
+        threadId: h.threadId!, excludeTurns: true, cwd, permissions: 'hand',
+        config: { ...permissionConfig(perms), 'shell_environment_policy.set': handEnv() }, developerInstructions: readFileSync(this.d.charterPath, 'utf8'),
+      });
+      const r = await this.d.appServer.turnStart({ threadId: h.threadId!, input: [{ type: 'text', text: '## daemon 重启了\n你上一个 turn 被打断了。工作目录和你已经做的改动都还在。从停下的地方接着完成任务，完成后照常报告。', text_elements: [] }] });
+      this.d.store.updateHand(h.id, { turnId: r.turn.id });
+      this.attached.add(h.id);
+      this.resumedAt.set(h.id, Date.now());
+      this.d.log(`[hand] ${h.id} resumed, continuing`);
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      if (h.isolation === 'worktree' && h.worktree && existsSync(h.worktree)) {
+        this.d.store.updateHand(h.id, { state: 'lost', finishedAt: new Date().toISOString(), report: `线程接不回来（${why}），worktree 保留` });
+        this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'report', refId: h.id, text: `手 ${h.id} 线程丢失：${why}。worktree 保留`, meta: {} });
+        this.emitSignal(h, 'failed', null);
+      } else this.fail(h.id, `重启后接不回线程：${why}`);
+    }
+  }
+
+  private permissionsFor(h: Hand): { perms: ReturnType<WorktreeManager['handPermissions']>; cwd: string } {
+    if (h.isolation === 'copy') return { perms: this.d.copies.handPermissions(h.network), cwd: h.worktree ?? h.dir ?? this.d.workspace.roots[0]! };
+    if (h.isolation === 'worktree' && h.worktree && h.branch && h.baseBranch) {
+      const repo = h.repo ?? repoOfWorktree(h.worktree) ?? '';
+      const ctx = this.contexts.get(h.id) ?? { path: h.worktree, repo, handId: h.id, baseBranch: h.baseBranch, workBranch: h.branch, createdAt: h.startedAt ?? new Date().toISOString() };
+      return { perms: this.d.worktrees.handPermissions(ctx, h.network), cwd: h.worktree };
+    }
+    return { perms: this.d.worktrees.handPermissions(null, h.network), cwd: h.repo ?? h.dir ?? this.d.workspace.roots[0]! };
   }
 
   discard(handId: string, why: string): void {

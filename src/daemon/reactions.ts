@@ -1,4 +1,5 @@
 import type { Store } from '../store/repo.ts';
+import { localTime } from '../shared/time.ts';
 import type { SignalBus } from './bus.ts';
 import type { Guard } from './guard.ts';
 import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
@@ -92,7 +93,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       const r = await executeRecipe(recipe, deps.executors, item.id);
       if (!r.ok) {
         // 条目留在收件箱里（用户可以再 Y、E 或 N），但带上徽章：心智下次醒来看得见它失败过，该换个法子 replaces 它或撤掉它
-        store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${now.slice(0, 16)}）：${r.why}`, badges: [...item.badges.filter((b) => b !== '落地失败'), '落地失败'] });
+        store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${localTime(now)}）：${r.why}`, badges: [...item.badges.filter((b) => b !== '落地失败'), '落地失败'] });
         if (r.undone) {
           // 落地了又被后置条件打回：算一次撤销，权威降一级（product-design §5.3）
           bumpRecord(store, item.goalId, 'undo', now);
@@ -224,7 +225,7 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
   if (!item) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
   if (!['Y', 'auto'].includes(item.reaction ?? '')) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过' };
   if (!item.undo) return { ok: false, itemId: item.id, title: item.title, detail: `这次落地没有撤销（${item.rLevel ?? 'R3'}：${describeRecipe(parseRecipe(item.landing)!)}）。要撤更早的一次，用 antevoro undo <序号>` };
-  if (item.undoneAt) return { ok: false, itemId: item.id, title: item.title, detail: `已经在 ${item.undoneAt.slice(0, 16)} 撤销过了` };
+  if (item.undoneAt) return { ok: false, itemId: item.id, title: item.title, detail: `已经在 ${localTime(item.undoneAt)} 撤销过了` };
   const u = parseUndo(item.undo);
   if (!u) return { ok: false, itemId: item.id, title: item.title, detail: '撤销说明读不出来' };
   const r = await executeUndo(u, deps.executors);

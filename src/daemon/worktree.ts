@@ -3,7 +3,8 @@ import { promisify } from 'node:util';
 import { existsSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { permissionFlags, scrubEnv, type HandPermissions } from '../codex/permissions.ts';
+import { permissionConfig, permissionFlags, scrubEnv, type HandPermissions } from '../codex/permissions.ts';
+import type { JsonValue } from '../codex/types.ts';
 import type { Changes } from './risk.ts';
 import { ANTEVORO_HOME } from '../shared/config.ts';
 
@@ -17,17 +18,28 @@ export const ENV_EXCLUDE: readonly string[] = [
 ];
 
 // 手、验证、shell 配方都读不到的路径：凭据目录、模型 key（secrets/）、lark-cli 登录态、仓库里的 codex-key.md
+// 手禁读的凭据：ssh、gpg、云与容器、包管理器、公司内部 CLI 的令牌。只读沙箱只拦写文件，不拦带着令牌的网络请求：
+// 2026-10-30 阶段 II 第一只只读手就用 ~/.config/appctl 的令牌查了发布平台，同一个令牌也能发布、回滚
+const CREDENTIAL_PATHS = [
+  '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.hcloud', '.config/gh', '.config/gcloud', '.config/appctl', '.config/lisctl', '.lisctl',
+  '.netrc', '.npmrc', '.pypirc', '.git-credentials', '.vault-token', '.cargo/credentials', '.cargo/credentials.toml', '.gem/credentials',
+  '.terraform.d/credentials.tfrc.json', '.huggingface', '.cache/huggingface/token', '.codex/auth.json', '.claude/.credentials.json', '.claude.json',
+  'Library/Keychains', '.lark-cli', 'Library/Application Support/lark-cli',
+];
 export function secretPaths(repos: string[]): string[] {
   const h = homedir();
   const homes = [...new Set([join(h, '.antevoro'), ANTEVORO_HOME])];
   return [
-    join(h, '.ssh'), join(h, '.gnupg'), join(h, '.aws'), join(h, '.config', 'gh'),
-    join(h, '.netrc'), join(h, '.npmrc'), join(h, '.git-credentials'), join(h, '.docker'),
-    join(h, 'Library', 'Keychains'),
+    ...CREDENTIAL_PATHS.map((p) => join(h, p)),
     ...homes.flatMap((home) => [join(home, 'codex', 'auth.json'), join(home, 'secrets')]),
-    join(h, '.lark-cli'), join(h, 'Library', 'Application Support', 'lark-cli'),
     ...repos.map((r) => join(r, 'codex-key.md')),
   ];
+}
+
+// 心智、对手、回放这些只读线程的权限档：只读之上再禁读凭据、关网。
+// 2026-10-30 实测：thread/start 只给 sandbox:'read-only' 时线程读得到 ~/.ssh、appctl 令牌、secrets/；带命名权限档（extends ':read-only' 加 filesystem deny）就读不到，thread/resume 换档也生效
+export function readOnlyThread(profile: string, repos: string[]): { permissions: string; config: Record<string, JsonValue> } {
+  return { permissions: profile, config: permissionConfig({ base: ':read-only', writeRoots: [], denyPaths: secretPaths(repos), network: false, envExclude: [...ENV_EXCLUDE] }, profile) };
 }
 
 // pnpm 的内容寻址 store：沙箱里 pnpm 写不了 store 的父目录会悄悄在 cwd 另建，所以必须显式指过去（D48）。

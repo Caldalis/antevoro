@@ -217,3 +217,12 @@ test('模型连不上：错误唤醒连续退避 10/20/40/80/120 分钟，紧急
   o.note('error', 'x', t0); o.note('error', 'x', t0);
   assert.equal(o.shouldAnnounce(), true, '复位之后再断线会再提醒一条');
 });
+
+test('给用户看的时刻是本地时间，不是 UTC 的前 16 个字符', async () => {
+  const { localTime, localClock } = await import('../src/shared/time.ts');
+  const d = new Date(2026, 10, 6, 17, 49, 28);
+  assert.equal(localTime(d), '2026-11-06 17:49');
+  assert.equal(localTime(d.toISOString()), '2026-11-06 17:49', 'ISO 字符串也按本地渲染');
+  assert.equal(localClock(d), '17:49');
+  assert.equal(localTime('not a date'), 'not a date');
+});

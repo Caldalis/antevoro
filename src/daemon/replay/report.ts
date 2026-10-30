@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { localTime } from '../../shared/time.ts';
 import { join } from 'node:path';
 import { gist, type CallLike } from './compare.ts';
 import type { ReplayReport, ReplayCall } from './index.ts';
@@ -6,7 +7,7 @@ import type { ReplayReport, ReplayCall } from './index.ts';
 // 回放报告的渲染与列举。报告以 JSON 落在 wakes/<wakeId>/replay-<时刻>.json，旁边一份同名 .md 给人看
 
 export function renderReplay(r: ReplayReport): string {
-  const L = [`# 回放 ${r.wakeId}（${r.ts.slice(0, 16)}）`, '', `模型 ${r.model}；章程 ${r.charter}；${Math.round(r.durationMs / 1000)}s，${r.tokens} token；${r.endedWith}${r.outcome !== r.endedWith ? `（${r.outcome}）` : ''}`];
+  const L = [`# 回放 ${r.wakeId}（${localTime(r.ts)}）`, '', `模型 ${r.model}；章程 ${r.charter}；${Math.round(r.durationMs / 1000)}s，${r.tokens} token；${r.endedWith}${r.outcome !== r.endedWith ? `（${r.outcome}）` : ''}`];
   const ctx: string[] = [];
   if (r.seed === 'fork') ctx.push(`从原线程在这次唤醒之前分叉，前文一致${r.seedNote ? `（${r.seedNote}）` : ''}`);
   else ctx.push(`新线程${r.context.priorWakesInThread !== null && r.context.priorWakesInThread > 0 ? `，原唤醒前同一线程里还有 ${r.context.priorWakesInThread} 次唤醒的上下文，回放没有` : ''}${r.seedNote ? `（${r.seedNote}）` : ''}`);

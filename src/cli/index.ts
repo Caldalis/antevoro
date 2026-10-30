@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { startDaemon } from '../daemon/index.ts';
+import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
 import { writeSpool, writeSpoolRequest, writeAtomic, repliesDir } from '../daemon/sources/spool.ts';
 import { Store } from '../store/repo.ts';
@@ -133,7 +134,7 @@ async function undo(arg: string | undefined, note: string): Promise<void> {
   store.close();
   if (!item) { console.log(arg ? '没有这条' : '没有可撤销的落地'); process.exit(1); }
   if (!item.undo) { console.log(`最近一次落地「${item.title}」（${item.rLevel ?? ''}）没有撤销。要撤更早的一次：antevoro inbox 看序号后 antevoro undo <n>`); process.exit(1); }
-  console.log(`撤销「${item.title}」（${item.reactedAt?.slice(0, 16) ?? ''} 落地）`);
+  console.log(`撤销「${item.title}」（${item.reactedAt ? localTime(item.reactedAt) : ''} 落地）`);
   const id = writeSpoolRequest(SPOOL, { kind: 'undo', itemId: item.id, note });
   const r = await waitReply<{ ok: boolean; detail: string }>(id);
   if (!r) { console.log('daemon 60 秒内没有回执。它在运行吗？'); return; }
@@ -200,7 +201,7 @@ function wakes(id?: string): void {
     console.log('\n--- 工具调用 ---');
     for (const c of store.listToolCalls(id)) console.log(`${c.ts.slice(11, 19)} ${c.tool} ${c.outcome}${c.whyRejected ? `：${c.whyRejected}` : ''} ${JSON.stringify(c.args).slice(0, 120)}`);
   } else {
-    for (const w of store.listWakes(20)) console.log(`${w.id} ${w.ts.slice(0, 16)} ${w.endedWith ?? '进行中'} 工具 ${w.toolCallCount} token ${w.tokens ?? '-'} ${Object.entries(w.flags).filter(([, v]) => v).map(([k]) => k).join(',')} ${(w.outcome ?? '').slice(0, 60)}`);
+    for (const w of store.listWakes(20)) console.log(`${w.id} ${localTime(w.ts)} ${w.endedWith ?? '进行中'} 工具 ${w.toolCallCount} token ${w.tokens ?? '-'} ${Object.entries(w.flags).filter(([, v]) => v).map(([k]) => k).join(',')} ${(w.outcome ?? '').slice(0, 60)}`);
   }
   store.close();
 }
@@ -214,7 +215,7 @@ async function replay(args: string[]): Promise<void> {
     const reports = listReplays(join(ANTEVORO_HOME, 'wakes'), wakeId);
     if (!reports.length) { console.log(`${wakeId} 还没有回放过`); return; }
     if (first === 'show') { console.log(renderReplay(reports[0]!)); return; }
-    for (const r of reports) console.log(`${r.ts.slice(0, 16)} ${r.comparison.verdict} 模型 ${r.model} 调用 ${r.calls.length}（原 ${r.original.length}）token ${r.tokens} ${r.endedWith}`);
+    for (const r of reports) console.log(`${localTime(r.ts)} ${r.comparison.verdict} 模型 ${r.model} 调用 ${r.calls.length}（原 ${r.original.length}）token ${r.tokens} ${r.endedWith}`);
     return;
   }
   const wakeId = first;
@@ -235,7 +236,7 @@ async function replay(args: string[]): Promise<void> {
   const w = store.getWake(wakeId);
   store.close();
   if (!w) { console.log(`没有唤醒 ${wakeId}：antevoro wakes 看列表`); process.exit(1); }
-  console.log(`回放 ${wakeId}（${w.ts.slice(0, 16)}，原来 ${w.toolCallCount} 次工具调用）${seed === 'fresh' || !w.turnId ? '，新线程' : '，从原线程分叉'}${model ? `，模型 ${model}` : ''}${charterPath ? `，章程 ${charterPath}` : ''}。心智要重新想一遍，通常一到几分钟…`);
+  console.log(`回放 ${wakeId}（${localTime(w.ts)}，原来 ${w.toolCallCount} 次工具调用）${seed === 'fresh' || !w.turnId ? '，新线程' : '，从原线程分叉'}${model ? `，模型 ${model}` : ''}${charterPath ? `，章程 ${charterPath}` : ''}。心智要重新想一遍，通常一到几分钟…`);
   const id = writeSpoolRequest(SPOOL, { kind: 'replay', wakeId, charterPath, model, seed });
   const r = await waitReply<{ ok: boolean; path?: string; verdict?: string; detail?: string }>(id, 25 * 60_000);
   if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
@@ -246,7 +247,7 @@ async function replay(args: string[]): Promise<void> {
 
 function tools(): void {
   const store = openStore();
-  for (const c of store.listRecentToolCalls(30)) console.log(`${c.ts.slice(0, 16)} ${c.wakeId} ${c.tool} ${c.outcome}${c.whyRejected ? `：${c.whyRejected}` : ''}`);
+  for (const c of store.listRecentToolCalls(30)) console.log(`${localTime(c.ts)} ${c.wakeId} ${c.tool} ${c.outcome}${c.whyRejected ? `：${c.whyRejected}` : ''}`);
   store.close();
 }
 
@@ -321,7 +322,7 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
   } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard set <键> <JSON> [为什么]'); process.exit(1); }
   const id = writeSpoolRequest(SPOOL, { kind: 'guard_set', values, note });
   const r = await waitReply<{ ok: boolean; detail: string }>(id, 15_000);
-  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？（守卫值要 daemon 写库）');
+  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log');
 }
 
 // 密钥：antevoro secrets 列出；secrets set <环境变量名> 从 stdin 读一行（不经命令行参数，不进 shell 历史）

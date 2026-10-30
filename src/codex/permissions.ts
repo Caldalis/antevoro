@@ -12,15 +12,15 @@ export interface HandPermissions {
 
 export const PROFILE = 'hand';
 
-export function permissionConfig(p: HandPermissions): Record<string, JsonValue> {
+export function permissionConfig(p: HandPermissions, profile: string = PROFILE): Record<string, JsonValue> {
   const fs: Record<string, JsonValue> = {};
   for (const r of p.writeRoots) fs[r] = 'write';
   for (const d of p.denyPaths) fs[d] = 'none';
   const cfg: Record<string, JsonValue> = {
-    [`permissions.${PROFILE}.extends`]: p.base,
-    [`permissions.${PROFILE}.network.enabled`]: p.network,
+    [`permissions.${profile}.extends`]: p.base,
+    [`permissions.${profile}.network.enabled`]: p.network,
   };
-  if (Object.keys(fs).length) cfg[`permissions.${PROFILE}.filesystem`] = fs;
+  if (Object.keys(fs).length) cfg[`permissions.${profile}.filesystem`] = fs;
   if (p.envExclude.length) cfg['shell_environment_policy.exclude'] = p.envExclude;
   return cfg;
 }

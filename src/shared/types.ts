@@ -251,7 +251,7 @@ export interface Hand {
   wakeId: string | null;            // 哪次唤醒派的
   disposed: boolean;                // 心智已处置（发条目、丢弃或续派）
   repo: string | null;              // worktree 从哪个仓库建的（多仓库工作区）
-  dir?: string | null;              // copy：副本从哪个目录复制的（不是 git 仓库的目录）
+  dir?: string | null;              // copy：副本从哪个目录复制的（不是 git 仓库的目录）；read_only 且不在仓库里：它的工作目录（重启后接回要用）
   verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }
 
