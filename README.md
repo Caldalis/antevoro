@@ -42,7 +42,7 @@ export ANTEVORO_MODELBEST_API_KEY=...
 - 心智是 codex app-server 上一条持久线程，daemon 以 dynamicTools 给它十八个工具并亲自执行：recall、remember、forget、propose_goal、update_goal、schedule_wake、cancel_wake、sleep、dispatch_hand、steer_hand、stop_hand、discard_hand、hand_status、publish、ask_user、hold_item、drop_item、request_guard_change
 - 记忆四层：经历只追加；事实与经验带来源类型和可信度，取代不覆盖、归档不删；目标带变更史。`world.md`、`known.md` 是渲染视图，用户改它是一条信号
 - 工作区是 `config.toml` 里 `[workspaces] roots` 下的全部 git 仓库（自动发现，深两层）：每个仓库一个信号源，手的 worktree 按仓库建，落地配方带仓库，心智派手要指明 `repo`
-- 手每只一条线程，异步，完成即信号；网络默认开；凭据禁读、敏感环境变量剔除、只能 commit 到 `work/` 分支；报告过滤密钥；一只 worktree 手一件事，任务里列了三件以上 daemon 拒绝
+- 手每只一条线程，异步，完成即信号；网络默认开；凭据禁读、敏感环境变量剔除、只能 commit 到 `work/` 分支；报告过滤密钥；一只 worktree 手一件事，任务里列了三件以上 daemon 拒绝。不是 git 仓库的目录（笔记、文稿、配置）派 `copy` 的手：在副本里改，成果经 `fs.apply` 搬回原目录，用户在准备期间改过的文件不覆盖，落地前快照、可撤销
 - 机器验证：手完成后 daemon 在它的 worktree 和沙箱里自己跑一遍仓库的测试命令（按出发分支的 package.json、Cargo.toml、pytest、Makefile 探测），条目带"机器✓ / 机器✗ / 机器△（沙箱跑不成）/ 未机器验证"徽章；手改不了测试命令
 - codex 的 `goals`、`memories` 功能在产品的 CODEX_HOME 里关掉：它们的内建工具会截走同名的动态工具（0.162.1 实测，`update_goal` 就是这样被吃掉的）
 - 内建唤醒六种：用户说话、用户反应、手停了、daemon 启动、心智自己约的时间、超过 6 小时没醒的兜底心跳。两条系统触发器：冷启动（一次）、每日整理（之后换新线程）。其余闹钟由心智写
@@ -54,7 +54,7 @@ export ANTEVORO_MODELBEST_API_KEY=...
 - 梯子四档都有投递器：1 环境（`state/badge.txt`）、2 空档一行（`antevoro hook zsh` 的 precmd 钩子，只读文件，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
 - 默认总目标"帮助我"安装即有；用户立的目标并列
 - 工作区信号源：用户工作树里的文件改动、新提交；外部看护进程可往 `spool/` 投任意信号（如 CI 失败），下次唤醒的摘要里有"其他信号"一节
-- 落地配方五种：`git.merge`（R1，手的工作分支快进到出发分支）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威
+- 落地配方七种：`git.merge`（R1，手的工作分支快进到出发分支）、`fs.apply`（R1，副本搬回普通目录）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）、`lark.send`（R2，以 lark-cli 的机器人身份发给用户会话列表里的群或人，24 小时内可撤回）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威
 - 对手复核：R3 必过、R2 按 `adversaryR2Rate` 抽检、R1 只在目标快升 L4 时；另一家模型（`[models.adversary]`）起一次性只读线程，只拿配方、任务、diff 与 daemon 的测试结果，不拿手的报告，用 `verdict` 工具交裁决；通过带"对手✓"徽章，否决则不端给用户、战绩 +adversaryReject、相关能力降一级
 - R3 要单独确认：`antevoro confirm <n>` 打印配方、要推的提交或命令、对手的理由，再读一次 Y 才执行；`react "nY"` 对 R3 不执行。R2 要目标在那类能力上 ≥ L3，R1 要 ≥ L2
 - 撤销是真的：`antevoro undo [n]` 把分支拨回落地前，手的提交留在 `work/` 分支上不丢；分支被用户 checkout 时只在已跟踪文件干净时动；之后又前进过就拒绝自动拨回；撤销进经历、叫醒心智、战绩 +undo
@@ -72,7 +72,9 @@ shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）�
 
 第三轮（`experiments/sim-round3/log.md`，带着新约束跑）：一句话牵两个仓库，一拍派两只手、各自落地；用户离开 14 小时期间网关断线，身体的刹车每次打断但没有退避，92 次错误唤醒（已修）；第 3 档真投进通知中心 3 次，反应 16、4、13 分钟进了注意力账本；两次 R3 推送经对手与 confirm；伪造的 CI 红两次都先复现，一次找到真问题（Node 22 下 `node --test test/` 加载不了目录）。27 次真唤醒、5 只手、6 条决定全 Y、0 撤销。
 
-**下一步：** `fs.apply` 与非 git 目录的手；`lark.send` 配方；product-design 升 v2.3；第 4 档的判断（本轮它用第 4 档推了一次 CI 重跑）；unix socket 接口。
+第三轮第五幕（10-30）：一个不是 git 仓库的 `notes/` 目录，一句话让它整理待办，它派 `copy` 的手、端成 fs.apply；我在它准备期间往原文件加了一行，Y 时落地被拒（"原目录在准备之后被动过"），它重派一只手按最新内容重做、用 `replaces` 换掉失败的那条，Y 落地，`undo` 还原；再让它把三件事用飞书发给我自己：申请 messaging L2、L3 各一次，对手复核 152 秒通过，Y 真发到了飞书，`undo` 真撤回了。
+
+**下一步：** product-design 升 v2.3；第 4 档的判断（本轮它用第 4 档推了一次 CI 重跑）；unix socket 接口；`agent` 配方（GUI 落地）。
 
 ## 开发
 
