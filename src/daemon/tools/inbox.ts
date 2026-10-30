@@ -20,7 +20,7 @@ export const publish: ToolDef = {
         repo: str('哪个仓库：名字或路径，工作区只有一个仓库时可不填'), branch: str('git.*：分支名'), remote: str('git.push：remote 名，默认 origin'),
         cwd: str('shell：在哪个目录跑，须在工作区内，默认目标的仓库'), cmd: str('shell：命令'), undo_cmd: str('shell：能撤回它的命令'), network: bool('shell：要不要网'), expect: str('shell：输出里应含的一段文字，当后置条件'),
         method: str('http：GET/POST/PUT/PATCH/DELETE'), url: str('http：完整 URL'), body: str('http：请求体'), expect_status: num('http：期望的状态码'),
-        chat: str('lark.send：用户会话列表里的群名'), chat_id: str('lark.send：群 id（oc_…）'), user_id: str('lark.send：收件人的 open_id（ou_…）'), text: str('lark.send：要发的文字，daemon 以机器人身份发，原样'),
+        chat: str('lark.send：用户会话列表里的群名'), chat_id: str('lark.send：群 id（oc_…）'), user_id: str('lark.send：收件人的 open_id（ou_…），或 me 表示发给用户自己'), text: str('lark.send：要发的文字，daemon 以机器人身份发，原样'),
       }, ['kind']),
       source: str('来源，不超过一跳'),
       memory_ids: arr(str(''), '依据的记忆 id'),

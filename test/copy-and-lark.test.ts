@@ -138,7 +138,7 @@ function fakeLark(): { run: LarkRunner; sent: string[][]; recalled: string[] } {
     const cmd = args.slice(0, 2).join(' ');
     if (cmd === 'im +chat-list') return { ok: true, data: { chats: [{ chat_id: 'oc_team', name: '团队' }, { chat_id: 'oc_nobot', name: '没机器人' }, { chat_id: 'oc_dup', name: '同名' }, { chat_id: 'oc_dup2', name: '同名' }] }, error: null };
     if (cmd === 'im chats') return args.includes('oc_nobot') ? { ok: false, data: null, error: 'bot not in chat' } : { ok: true, data: { chat_id: args[args.indexOf('--chat-id') + 1] }, error: null };
-    if (cmd === 'contact +get-user') return args.includes('ou_me') ? { ok: true, data: { user: { name: '我' } }, error: null } : { ok: false, data: null, error: 'not found' };
+    if (cmd === 'contact +get-user') return !args.includes('--user-id') ? { ok: true, data: { user: { name: '我', open_id: 'ou_self' } }, error: null } : args.includes('ou_me') ? { ok: true, data: { user: { name: '我' } }, error: null } : { ok: false, data: null, error: 'not found' };
     if (cmd === 'im +messages-send') { sent.push(args); return { ok: true, data: { message_id: `om_${sent.length}`, chat_id: 'oc_team' }, error: null }; }
     if (cmd === 'im messages') { recalled.push(args[args.indexOf('--message-id') + 1]!); return { ok: true, data: {}, error: null }; }
     return { ok: false, data: null, error: `unexpected ${cmd}` };
@@ -158,6 +158,8 @@ test('lark.send：收件人要在会话列表里（群名唯一）或按 open_id
   assert.ok(v.ok); assert.deepEqual(v.ok && v.recipe, { kind: 'lark.send', to: 'oc_team', toName: '团队', toKind: 'chat', text: '今天的进展：lastHitAt 已上线' });
   const vu = await validateLarkSend(lark.run, { user_id: 'ou_me', text: 'hi' });
   assert.ok(vu.ok && vu.recipe.toKind === 'user' && vu.recipe.toName === '我');
+  const me = await validateLarkSend(lark.run, { user_id: 'me', text: 'hi' });
+  assert.ok(me.ok && me.recipe.to === 'ou_self' && /你自己/.test(me.recipe.toName), 'me 解析成自己的 open_id');
   assert.equal(defaultRLevel(v.ok ? v.recipe : (null as never)), 'R2'); assert.equal(recipeCapability(v.ok ? v.recipe : (null as never)), 'messaging');
   const sent = await landLarkSend(v.ok ? v.recipe : (null as never), lark.run, 'antevoro-item-1');
   assert.ok(sent.ok && sent.undo?.kind === 'lark.recall');

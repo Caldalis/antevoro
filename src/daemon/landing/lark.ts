@@ -34,11 +34,14 @@ export async function validateLarkSend(run: LarkRunner, a: { chat_id?: string | 
   const chatId = a.chat_id?.trim() || null, userId = a.user_id?.trim() || null, chatName = a.chat?.trim() || null;
   if ([chatId, userId, chatName].filter(Boolean).length !== 1) return { ok: false, why: 'chat_id、user_id、chat 三者给一个' };
   if (userId) {
-    if (!/^ou_\w+$/.test(userId)) return { ok: false, why: `user_id 要是 open_id（ou_…）：${userId}` };
-    const r = await run(['contact', '+get-user', '--as', 'user', '--user-id', userId]);
-    const user = r.data?.user as { name?: string } | undefined;
+    // "me"：发给用户自己（lark-cli 登录的那个人），最常见的用法，心智不用知道 open_id
+    if (userId !== 'me' && !/^ou_\w+$/.test(userId)) return { ok: false, why: `user_id 要是 open_id（ou_…）或 me：${userId}` };
+    const r = await run(['contact', '+get-user', '--as', 'user', ...(userId === 'me' ? [] : ['--user-id', userId])]);
+    const user = r.data?.user as { name?: string; open_id?: string } | undefined;
     if (!r.ok || !user?.name) return { ok: false, why: `查不到这个人：${r.error ?? userId}` };
-    return { ok: true, recipe: { kind: 'lark.send', to: userId, toName: user.name, toKind: 'user', text } };
+    const to = userId === 'me' ? user.open_id : userId;
+    if (!to) return { ok: false, why: '拿不到你自己的 open_id' };
+    return { ok: true, recipe: { kind: 'lark.send', to, toName: userId === 'me' ? `${user.name}（你自己）` : user.name, toKind: 'user', text } };
   }
   const list = await run(['im', '+chat-list', '--as', 'user', '--types', 'p2p,group', '--page-all']);
   if (!list.ok) return { ok: false, why: `拿不到你的会话列表：${list.error}` };
