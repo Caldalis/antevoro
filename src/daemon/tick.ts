@@ -16,6 +16,7 @@ import { applyReactions, applyUndo, applyGoalPatch, applyConfirm, landItem, addU
 import { codexShellRunner, type Executors } from './landing/index.ts';
 import { Adversary } from './adversary.ts';
 import { Replay } from './replay/index.ts';
+import { Outage } from './outage.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { Workspace } from './workspace.ts';
@@ -64,6 +65,7 @@ export class Daemon {
   private deferredUntil = 0;
   private deferred: PendingBatch[] = [];   // 被守卫推迟的唤醒原因，窗口过了合并成一次再试
   private restarting = false;
+  private outage = new Outage();
   private stopped = false;
   private attentionCache: { state: Attention; idleMinutes: number | null } = { state: 'away', idleMinutes: null };
 
@@ -97,7 +99,14 @@ export class Daemon {
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, log: this.log,
     });
-    this.chief.on('finished', (e: { flags: { consolidation?: boolean }; endedWith: string }) => {
+    this.chief.on('finished', (e: { wakeId: string; flags: { consolidation?: boolean }; endedWith: 'sleep' | 'no_sleep' | 'error' }) => {
+      const wait = this.outage.note(e.endedWith, this.store.getWake(e.wakeId)?.outcome ?? '', Date.now());
+      if (wait) {
+        this.log(`[daemon] wake errored ${this.outage.errors}× in a row; non-urgent wakes backed off ${wait / 60_000} min`);
+        if (this.outage.shouldAnnounce()) this.announceOutage(new Date());
+      } else if (e.endedWith !== 'error' && this.outage.errors === 0 && this.store.listItems({ status: ['published'] }).some((i) => i.type === 'status' && i.title.startsWith('心智连不上模型'))) {
+        for (const i of this.store.listItems({ status: ['published'] })) if (i.type === 'status' && i.title.startsWith('心智连不上模型')) this.store.updateItem(i.id, { status: 'dropped' });
+      }
       if (!e.flags.consolidation) return;
       if (e.endedWith === 'error') {
         // 整理没做成（多半是模型没响应）：把触发器的上次触发时间往前拨，冷却一过就自然再到期。写在库里，重启也不丢
@@ -285,8 +294,10 @@ export class Daemon {
       for (const batch of batches) {
         if (batch.deliver !== 'chief') { this.log(`[daemon] deliver ${batch.deliver} not supported yet`); continue; }
         const guardCtx = this.guard.context(now, this.attentionCache.state);
+        const held = this.outage.holds(now.getTime(), batch.urgent);
         const verdict = this.chief.awake ? { kind: 'pass' as const }
           : now.getTime() < this.deferredUntil && !batch.urgent ? { kind: 'defer' as const, until: new Date(this.deferredUntil), why: '仍在推迟窗口内' }
+          : held ? { kind: 'defer' as const, ...held }
           : this.guard.check(guardCtx, batch.urgent);
         if (!batch.alreadyFired) this.markFired(batch.triggers, now);
         if (verdict.kind === 'drop') {
@@ -339,6 +350,16 @@ export class Daemon {
     for (const i of this.store.listItems({ status: ['published'] })) {
       if (i.type === 'status') this.store.updateItem(i.id, { status: 'reacted', reaction: 'seen', reactedAt: now.toISOString() });
     }
+  }
+
+  // 模型连不上：身体自己放一条状态，每次断线一条，恢复后撤掉
+  private announceOutage(now: Date): void {
+    this.store.insertItem({
+      id: `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId: null, reportId: null, handId: null, status: 'published',
+      title: `心智连不上模型：${(this.outage.lastError ?? '').slice(0, 60)}`, detail: `连续 ${this.outage.errors} 次唤醒出错。心跳、闹钟、整理这类唤醒按 10、20、40、80 分钟退避（封顶 2 小时）；你说话或反应仍会立刻尝试。恢复后这条自动撤掉。`, source: 'daemon', badges: [], rLevel: null, capability: null,
+      options: null, whyNow: '身体替说不了话的心智说一声', nudge: 1, landing: null, undo: null, createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary: null,
+    });
+    this.inbox.renderBadge();
   }
 
   // 预算用完心智就不会再醒：身体自己放一条状态，每天一条，让用户知道为什么安静了

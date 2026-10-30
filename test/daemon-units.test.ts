@@ -18,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
+import { Outage } from '../src/daemon/outage.ts';
 
 // 测试用执行器：shell 直接本机跑
 const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync } = await import('node:child_process'); try { const stdout = execFileSync('/bin/zsh', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }; } catch (e) { const err = e as { status?: number; stdout?: string; stderr?: string }; return { exitCode: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '', durationMs: 1, timedOut: false }; } } };
@@ -197,4 +198,22 @@ test('codex 配置：goals 与 memories 功能必须关掉，缺了补、开着�
   writeFileSync(p, 'model = "x"\n');
   ensureCodexFeatures(p);
   assert.match(readFileSync(p, 'utf8'), /\n\[features\]\ngoals = false\nmemories = false\n/);
+});
+
+test('模型连不上：错误唤醒连续退避 10/20/40/80/120 分钟，紧急唤醒不受影响，成功一次复位，每次断线只提醒一条', () => {
+  const o = new Outage();
+  const t0 = Date.parse('2026-10-29T12:00:00Z');
+  assert.equal(o.holds(t0, false), null);
+  assert.equal(o.note('error', 'turn interrupted；waiting for network', t0), 10 * 60_000);
+  assert.match(o.holds(t0 + 60_000, false)!.why, /连续 1 次.*退避到 12:10/);
+  assert.equal(o.holds(t0 + 60_000, true), null, '紧急的照常尝试');
+  assert.equal(o.holds(t0 + 11 * 60_000, false), null, '窗口过了再试');
+  assert.equal(o.shouldAnnounce(), false, '第一次出错不提醒');
+  assert.equal(o.note('error', 'x', t0 + 11 * 60_000), 20 * 60_000);
+  assert.equal(o.shouldAnnounce(), true); assert.equal(o.shouldAnnounce(), false, '同一次断线只提醒一条');
+  o.note('error', 'x', t0); o.note('error', 'x', t0); assert.equal(o.note('error', 'x', t0), 120 * 60_000); assert.equal(o.note('error', 'x', t0), 120 * 60_000, '封顶 2 小时');
+  assert.equal(o.note('sleep', 'ok', t0), 0);
+  assert.equal(o.errors, 0); assert.equal(o.holds(t0, false), null);
+  o.note('error', 'x', t0); o.note('error', 'x', t0);
+  assert.equal(o.shouldAnnounce(), true, '复位之后再断线会再提醒一条');
 });
