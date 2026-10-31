@@ -68,6 +68,7 @@ export function wakeCause(w: WakeRecord): string {
   if (/^用户反应了/m.test(text)) return '用户反应';
   if (/^手 hand-/m.test(text) || /hand\.(finished|blocked|failed)/.test(text)) return '手停了';
   if (/daemon 重启了|第一次启动|app-server 崩溃后重拉/.test(text)) return 'daemon 启动';
+  if (/解除了紧急停止/.test(text)) return '解除停止';
   if (/sleep until：/.test(text)) return '自己约的 sleep until';
   if (/太久没醒/.test(text)) return '兜底心跳';
   return '自己约的触发器';

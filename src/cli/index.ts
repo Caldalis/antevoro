@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { startDaemon } from '../daemon/index.ts';
 import { grantBrowser } from '../daemon/perception.ts';
-import { readPerception, describePerception } from './status.ts';
+import { readPerception, describePerception, readLark, describeLark } from './status.ts';
+import { SCOPE_HINT } from '../daemon/sources/lark.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
 import { writeSpool, writeSpoolRequest, writeAtomic, repliesDir } from '../daemon/sources/spool.ts';
@@ -25,7 +26,7 @@ import { reviewMemory } from '../daemon/memory-review.ts';
 import { DEFAULT_GUARD } from '../shared/types.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 
 // CLI 是 daemon 的无逻辑客户端（architecture-v3 §1.2）：读库只读，写只经 spool。
 
@@ -278,15 +279,22 @@ function goals(): void {
   store.close();
 }
 
-// 用户直接改目标账本：antevoro goal authority <id> <capability> <L0..L4> [为什么]；antevoro goal drop <id> [为什么]
+// 用户直接改目标账本：antevoro goal authority <id> <capability> <L0..L4> [为什么]；goal scope <id> <capability> '<JSON>'（L4 的范围）；goal drop <id> [为什么]
 async function goalPatch(sub: string, args: string[]): Promise<void> {
   const [goalId, ...rest] = args;
-  if (!goalId) { console.log('用法：antevoro goal authority <id> <capability> <L0-L4> [为什么] | antevoro goal drop <id> [为什么]'); process.exit(1); }
-  let req: { goalId: string; authority: Record<string, string> | null; state: string | null; note: string };
+  if (!goalId) { console.log('用法：antevoro goal authority <id> <capability> <L0-L4> [为什么] | goal scope <id> <capability> \'{"paths":["docs/**"]}\' | goal drop <id> [为什么]'); process.exit(1); }
+  let req: { goalId: string; authority: Record<string, string> | null; scope?: { capability: string; scope: Record<string, unknown> } | null; state: string | null; note: string };
   if (sub === 'authority') {
     const [cap, level, ...why] = rest;
     if (!cap || !level) { console.log('用法：antevoro goal authority <id> <capability> <L0-L4> [为什么]'); process.exit(1); }
     req = { goalId, authority: { [cap]: level.toUpperCase() }, state: null, note: why.join(' ') };
+  } else if (sub === 'scope') {
+    const [cap, raw, ...why] = rest;
+    if (!cap || !raw) { console.log('用法：antevoro goal scope <id> <capability> \'{"paths":["docs/**"],"branches":["work/*"],"repos":[],"note":"…"}\' [为什么]；范围是 glob，L4 的自动落地只在范围内'); process.exit(1); }
+    let scope: unknown;
+    try { scope = JSON.parse(raw); } catch { console.log(`${raw} 不是合法 JSON`); process.exit(1); }
+    if (!scope || typeof scope !== 'object' || Array.isArray(scope)) { console.log('范围要是 JSON 对象'); process.exit(1); }
+    req = { goalId, authority: null, scope: { capability: cap, scope: scope as Record<string, unknown> }, state: null, note: why.join(' ') };
   } else {
     req = { goalId, authority: null, state: 'archived', note: rest.join(' ') };
   }
@@ -335,6 +343,35 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
   const id = writeSpoolRequest(SPOOL, { kind: 'guard_set', values, note });
   const r = await waitReply<{ ok: boolean; detail: string }>(id, 15_000);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log');
+}
+
+// 紧急停止（architecture §11）：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume。daemon 不在跑时请求留在 spool 里，它一起来就先停
+async function haltCmd(why: string): Promise<void> {
+  ensureInitialized(ANTEVORO_HOME);
+  const id = writeSpoolRequest(SPOOL, { kind: 'halt', why });
+  const r = await waitReply<{ ok: boolean; detail: string }>(id, 20_000);
+  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 一启动就先执行它；在跑的话看 daemon.log。要连 daemon 一起停：antevoro service uninstall');
+}
+
+async function resumeCmd(): Promise<void> {
+  ensureInitialized(ANTEVORO_HOME);
+  const id = writeSpoolRequest(SPOOL, { kind: 'resume' });
+  const r = await waitReply<{ ok: boolean; detail: string }>(id, 20_000);
+  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？');
+}
+
+// 飞书信号源的状态：日程、会议、@ 各自在不在跑、缺什么 scope；grant 交给 lark-cli 走一次用户授权（增量，已有的 scope 不丢）
+function larkCmd(sub: string | undefined): void {
+  if (sub === 'grant') {
+    const st = readLark(ANTEVORO_HOME);
+    const missing = new Set<string>();
+    for (const lane of ['calendar', 'meetings', 'mentions'] as const) for (const s of st?.[lane].missingScopes ?? []) missing.add(s);
+    if (!missing.size) { missing.add(SCOPE_HINT.calendar); missing.add(SCOPE_HINT.meetings); }
+    console.log(`要授的 scope：${[...missing].join(' ')}\n下面交给 lark-cli：它会给你一个链接或二维码，在飞书里点一次"同意"。授完 daemon 半小时内自动接上，等不及就 antevoro service restart\n`);
+    const r = spawnSync('lark-cli', ['auth', 'login', '--scope', [...missing].join(' ')], { stdio: 'inherit' });
+    process.exit(r.status ?? 1);
+  }
+  console.log(describeLark(readLark(ANTEVORO_HOME), true));
 }
 
 // 密钥：antevoro secrets 列出；secrets set <环境变量名> 从 stdin 读一行（不经命令行参数，不进 shell 历史）
@@ -421,7 +458,7 @@ switch (command) {
   }
   case 'goal':
     if (sub === 'add') await goalAdd(rest.join(' ').trim());
-    else if (sub === 'authority' || sub === 'drop') await goalPatch(sub, rest);
+    else if (sub === 'authority' || sub === 'drop' || sub === 'scope') await goalPatch(sub, rest);
     else goals();
     break;
   case 'inbox':
@@ -440,6 +477,9 @@ switch (command) {
     break;
   case 'guard': await guardCmd(sub, rest); break;
   case 'perception': await perceptionCmd(sub); break;
+  case 'stop': await haltCmd([sub, ...rest].filter((x): x is string => x !== undefined).join(' ').trim()); break;
+  case 'resume': await resumeCmd(); break;
+  case 'lark': larkCmd(sub); break;
   case 'secrets': await secretsCmd(sub, rest); break;
   case 'service': serviceCmd(sub); break;
   case 'metrics': metrics(sub); break;
@@ -468,13 +508,15 @@ switch (command) {
   guard / guard ceiling <L0-L4|off> [7d|时刻] / guard set <键> <JSON>  看、设守卫；ceiling 是阶段门：所有目标的权威不超过它
   tell <一句话>            对心智说一句（显著度 3，立刻叫醒）
   goal add <一句话>        立一个总目标；goal 列出目标（含战绩与非默认权威）
-  goal authority <id> <能力> <L0-L4>   手动调权威；goal drop <id> 归档
+  goal authority <id> <能力> <L0-L4>   手动调权威；goal scope <id> <能力> '<JSON>' 设 L4 的范围（glob）；goal drop <id> 归档
   inbox / inbox show <n>  看收件箱 / 看一条的细节
   react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈
   confirm <n>             R3 的单独确认：看配方、改动、对手意见，再 Y 一次
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
   status                  手、预算、守卫、注意状态、感知、下次会醒
   perception [grant-browser]  感知助手的状态；grant-browser 给浏览器标签授权（唯一会弹系统框的时刻）
+  lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
+  stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）
   hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
   memory search <词>      查事实与经验；memory show <id> 看版本链；memory review 记忆的账（久没回想、来源失效、疑似矛盾、取代链、体积）

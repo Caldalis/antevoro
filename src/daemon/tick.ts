@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, rmSync, watch, type FSWatcher } from 'node:fs';
-import { localTime } from '../shared/time.ts';
+import { localTime, humanMs } from '../shared/time.ts';
 import { join } from 'node:path';
 import { Store } from '../store/repo.ts';
 import { AppServer } from '../codex/appserver.ts';
@@ -26,10 +26,12 @@ import { setHandNetworkPolicy } from '../codex/permissions.ts';
 import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
+import { LarkSources } from './sources/lark.ts';
 import { Workspace } from './workspace.ts';
 import { NudgeDeliverer } from './nudge.ts';
 import { reviewGoals } from './goals-review.ts';
 import { reviewMemory } from './memory-review.ts';
+import { readHalt, halt, resume, type HaltState } from './halt.ts';
 import { introspect } from './introspection.ts';
 import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE } from './init.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
@@ -44,6 +46,7 @@ const TICK_MS = 30_000;
 const CHIEF_OVERRUN_MS = 30 * 60_000;
 const CHIEF_STALL_MS = 8 * 60_000;        // 这么久没有任何工具调用或 token 进账，当作模型没响应
 const CONSOLIDATION_RETRY_MS = 10 * 60_000;
+const RETURN_AFTER_MS = 10 * 60_000;      // 离开至少这么久再回来才算"回来了"（和 away 的判定一致）
 const BACKUP_KEEP = 14;
 
 export interface DaemonOptions { config: AntevoroConfig; workspaceRoots: string[]; log?: (line: string) => void }
@@ -73,6 +76,7 @@ export class Daemon {
   private triggers: TriggerPort;
   private spool: SpoolSource;
   private sources: WorkspaceSources;
+  private lark: LarkSources;
   private tickTimer: NodeJS.Timeout | null = null;
   private spoolTimer: NodeJS.Timeout | null = null;
   private memWatcher: FSWatcher | null = null;
@@ -81,6 +85,9 @@ export class Daemon {
   private restarting = false;
   private outage = new Outage();
   private stopped = false;
+  private halt: HaltState | null = null;            // 紧急停止（antevoro stop）：库里的状态在内存里的缓存
+  private awaySince: number | null = null;          // 注意状态进入 away 的时刻：回来时算离开了多久
+  private haltNotedAt = 0;
   private attentionCache: { state: Attention; idleMinutes: number | null } = { state: 'away', idleMinutes: null };
 
   constructor(opts: DaemonOptions) {
@@ -103,15 +110,19 @@ export class Daemon {
     this.inbox = new Inbox({
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, log: this.log,
       snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
+      halted: () => this.halt !== null,
     });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r); });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
+    this.lark = new LarkSources({ home: this.home, config: this.cfg.lark, store: this.store, bus: this.bus, log: this.log });
   }
 
   async start(): Promise<void> {
     this.log(`[daemon] starting; workspace ${this.workspace.describe()}; repos ${this.workspace.repos().map((r) => r.name).join(', ') || '(none)'}`);
     const { firstRun } = ensureStoreDefaults(this.store, this.guard, new Date());
+    this.halt = readHalt(this.store);
+    if (this.halt) this.log(`[daemon] HALTED since ${this.halt.at}: ${this.halt.why}（antevoro resume 解除）`);
     this.closeUnfinishedWakes();
     await this.startAppServer();
     this.chief = new Chief({
@@ -151,13 +162,14 @@ export class Daemon {
     this.watchMemory();
     this.sources.start();
     await this.perception.start();
+    void this.lark.start().catch((e) => this.log(`[lark] start failed: ${e instanceof Error ? e.message : e}`));
     this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: firstRun ? 'antevoro 第一次启动' : 'daemon 重启了', salience: 2 });
     this.pollSpool();
     this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
     this.scheduleTick(1000);
   }
 
-  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }) }; }
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null }; }
 
   private async startAppServer(): Promise<void> {
     // 密钥只进 app-server 的环境（provider 按 env_key 取），不进 daemon 自己的 process.env：手、验证、shell 配方从那里 spawn
@@ -174,7 +186,7 @@ export class Daemon {
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     this.hands = new HandManager({
       store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, sidecars: this.sidecars, workspace: this.workspace, codexHome: join(this.home, 'codex'),
-      charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
+      charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, halted: () => this.halt !== null, log: this.log,
     });
   }
 
@@ -260,11 +272,15 @@ export class Daemon {
         reply = o;
       } else if (req.kind === 'perception_grant') {
         reply = this.perception.requestBrowserGrant();
+      } else if (req.kind === 'halt') {
+        reply = await this.applyHalt(req.why);
+      } else if (req.kind === 'resume') {
+        reply = this.applyResume();
       } else if (req.kind === 'replay') {
         const r = await this.replay.run({ wakeId: req.wakeId, charterPath: req.charterPath, model: req.model, seed: req.seed });
         reply = r.ok ? { ok: true, path: r.path, verdict: r.report.comparison.verdict } : { ok: false, detail: r.why };
       } else {
-        const g = addUserGoal(this.store, req.statement, new Date().toISOString());
+        const g = addUserGoal(this.store, (req as { statement: string }).statement, new Date().toISOString());
         this.bus.emit({ id: `told-${req.id}`, ts: new Date().toISOString(), source: 'user', type: 'user.told', key: g.id, summary: `用户立了总目标 ${g.id}：${g.statement}`, salience: 3 });
         reply = { ok: true, goalId: g.id };
       }
@@ -272,6 +288,29 @@ export class Daemon {
       reply = [{ itemId: '', title: '', reaction: '', ok: false, detail: `daemon 出错：${e instanceof Error ? e.message : String(e)}` }];
     }
     writeAtomic(join(repliesDir(join(this.home, 'spool')), `${req.id}.json`), JSON.stringify(reply));
+  }
+
+  private async applyHalt(why: string): Promise<{ ok: boolean; detail: string }> {
+    const r = await halt({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: this.halt }, why);
+    this.halt = r.state;
+    this.inbox.renderBadge();
+    return r;
+  }
+
+  private applyResume(): { ok: boolean; detail: string } {
+    const r = resume({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: this.halt });
+    this.halt = null;
+    this.inbox.renderBadge();
+    return r;
+  }
+
+  // 用户回来了（product-design §3.2、architecture §4.6）：离开 → 在场。记一条注意（三分钟空档）、发一条低显著度信号；
+  // 正在跑的旁路手停下：它看的是用户离开前的快照，用户回来要接着改，它的发现也不该在用户刚坐下时端出来
+  private async onUserReturned(now: Date, awayMs: number): Promise<void> {
+    this.store.insertAttention({ ts: now.toISOString(), state: 'gap', source: 'return', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
+    const stopped = this.hands ? await this.hands.stopAll(`用户回来了（离开 ${humanMs(awayMs)}）`, (h) => h.isolation === 'sidecar', true) : [];
+    this.bus.emit({ id: `return-${now.getTime()}`, ts: now.toISOString(), source: 'perception', type: 'user.returned', summary: `用户回来了，离开了 ${humanMs(awayMs)}${stopped.length ? `；停掉了 ${stopped.length} 只旁路手（${stopped.join('、')}）` : ''}`, salience: 1 });
+    this.log(`[daemon] user returned after ${humanMs(awayMs)}${stopped.length ? `; stopped sidecar ${stopped.join(', ')}` : ''}`);
   }
 
   // 机器睡醒了：睡着的时间不算心智超时，之前的出错不算断线，被推迟的唤醒立刻补（整理多半就在里面）
@@ -329,9 +368,13 @@ export class Daemon {
     try {
       this.sources.poll();
       this.perception.poll(now);
+      void this.lark.poll(now).catch((e) => this.log(`[lark] poll failed: ${e instanceof Error ? e.message : e}`));
       const signals = this.bus.drain();
       for (const s of signals) this.ingest(s);
-      this.attentionCache = deriveAttention(this.store, now, this.perception.snapshot());
+      const before = this.attentionCache.state;
+      this.attentionCache = deriveAttention(this.store, now, this.perception.snapshot(), this.lark.inMeeting());
+      if (this.attentionCache.state === 'away') { if (this.awaySince === null) this.awaySince = now.getTime() - (this.attentionCache.idleMinutes ?? 0) * 60_000; }
+      else if (before === 'away' && this.awaySince !== null) { const awayMs = now.getTime() - this.awaySince; this.awaySince = null; if (awayMs >= RETURN_AFTER_MS) await this.onUserReturned(now, awayMs); }
       this.liftExpiredCeiling(now);
       if (signals.some((s) => s.type === 'inbox.read')) this.closeSeenStatusItems(now);
       // 用户刚说话、刚反应、刚看收件箱、刚开新 shell：都是空档（§4.6），记进注意力账本
@@ -352,6 +395,11 @@ export class Daemon {
       }
       for (const batch of batches) {
         if (batch.deliver !== 'chief') { this.log(`[daemon] deliver ${batch.deliver} not supported yet`); continue; }
+        if (this.halt) {
+          // 紧急停止中：什么都不唤醒，触发器也不算触发过（resume 后该响的立刻响）。信号本身已进库，resume 之后的那次唤醒在"其他信号"里看得到
+          if (now.getTime() - this.haltNotedAt > 3_600_000) { this.haltNotedAt = now.getTime(); this.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `紧急停止中，挡下唤醒：${batch.reasons.join('；').slice(0, 200)}`, meta: {} }); }
+          continue;
+        }
         const guardCtx = this.guard.context(now, this.attentionCache.state);
         const held = this.outage.holds(now.getTime(), batch.urgent) ?? (await this.gatewayHold(now, batch.urgent));
         const verdict = this.chief.awake ? { kind: 'pass' as const }
@@ -389,7 +437,7 @@ export class Daemon {
           // 整理时才算记忆的账与自省的账：平时心智要看就调 introspect
           const memoryReview = flags.consolidation ? reviewMemory(this.store, now, this.workspace.roots) : null;
           const introspection = flags.consolidation ? introspect(this.store, now, this.guard.values()) : null;
-          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(lastTs), goalReview: review, activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), memoryReview, introspection });
+          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(lastTs), goalReview: review, activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), lark: this.lark.snapshot(), memoryReview, introspection });
         } catch (e) {
           this.log(`[daemon] wake failed: ${e instanceof Error ? e.message : e}`);
         }

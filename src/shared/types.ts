@@ -58,6 +58,9 @@ export interface GoalChange { ts: string; by: 'user' | 'chief' | 'system'; patch
 
 export interface GoalRecord { Y: number; N: number; E: number; undo: number; adversaryReject: number; ignored: number }
 
+// L4 的范围（product-design §5.2，2026-10-31 机器化）：自动落地只在范围内。glob 对仓库相对路径、分支名、命令；repos 空即工作区里任一仓库
+export interface L4Scope { repos: string[]; paths: string[]; branches: string[]; commands: string[]; note: string }
+
 export interface Goal {
   id: string;
   kind: 'top' | 'small';
@@ -72,6 +75,7 @@ export interface Goal {
   priority: number;                 // 1 最高
   budgetTokens: number;
   authority: Record<Capability, Level>;
+  scopes?: Partial<Record<Capability, L4Scope>>;   // 升到 L4 的能力各带一个范围；没有范围的 L4 什么都不自动落地
   record: GoalRecord;
   history: GoalChange[];            // 每次变更：谁、何时、改了什么、为什么
   createdAt: string;
@@ -117,7 +121,7 @@ export interface AttentionEntry {
   id?: number;
   ts: string;
   state: Attention;
-  source: string;                   // 'hid-idle' | 'shell.opened' | 'inbox' | 'nudge' | 'cli' | 'wake' | 'unlock'
+  source: string;                   // 'hid-idle' | 'shell.opened' | 'inbox' | 'nudge' | 'cli' | 'wake' | 'unlock' | 'return' | 'meeting'
   inboxReadAt: string | null;
   nudgeTier: Nudge | null;
   nudgeItemId: string | null;

@@ -6,6 +6,8 @@ import { describeCeiling } from '../daemon/record.ts';
 import { localTime } from '../shared/time.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { stateFile, type PerceptionSnapshot } from '../daemon/perception.ts';
+import { larkStateFile, LANE_LABEL, type LarkSnapshot } from '../daemon/sources/lark.ts';
+import { readHalt } from '../daemon/halt.ts';
 
 // antevoro status（architecture §11）：手的状态、预算、守卫值、注意状态、心智线程、下次会醒的时刻
 
@@ -13,16 +15,20 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   const now = new Date();
   const guard = new Guard(store, cfg.guard);
   const perception = readPerception(cfg.home);
-  const attention = deriveAttention(store, now, perception);
+  const lark = readLark(cfg.home);
+  const attention = deriveAttention(store, now, perception, !!lark?.meetings.active);
   const ctx = guard.context(now, attention.state);
   const v = guard.values();
   const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
   const L: string[] = [];
+  const halt = readHalt(store);
+  if (halt) L.push(`紧急停止中（${localTime(halt.at)} 起：${halt.why}）：不唤醒、不派手、不落地。解除：antevoro resume`);
   const lastWake = store.listWakes(1)[0];
   const started = store.getChief('thread_started_at');
   L.push(`心智线程 ${store.getChief('thread_id')?.slice(0, 8) ?? '（无）'}，${started ? `起于 ${localTime(started)}` : ''}，换新 ${store.getChief('rotations') ?? 0} 次；上次唤醒 ${lastWake ? `${localTime(lastWake.ts)} ${lastWake.endedWith ?? '进行中'}` : '（无）'}`);
   L.push(`注意 ${attention.state}${attention.idleMinutes !== null ? `，空闲 ${attention.idleMinutes} 分钟` : ''}；当前最高投递档 ${v.maxNudgeTierByAttention[attention.state]}，最多 ${v.maxHandsByAttention[attention.state]} 只手`);
   L.push(describePerception(perception));
+  L.push(describeLark(lark, false));
   const working = store.listHands({ state: ['working', 'queued'] });
   L.push(`手：在跑 ${working.length}${working.length ? `（${working.map((h) => `${h.id} ${h.what.slice(0, 40)}`).join('；')}）` : ''}；未处置 ${store.listHands({ disposed: false }).filter((h) => h.state !== 'working' && h.state !== 'queued').length}`);
   const open = store.listItems({ status: ['published', 'held'] });
@@ -49,6 +55,35 @@ export function describePerception(p: (PerceptionSnapshot & { writtenAt?: string
   const front = !p.front ? '未知' : p.front.excluded ? '排除名单里的应用' : `${p.front.app}${p.front.fullscreen ? '（全屏）' : ''}${p.front.host ? `（${p.front.host}）` : ''}`;
   const browsers = Object.entries(p.browsers).map(([b, s]) => `${b.split('.').pop()} ${s === 'granted' ? '已授权' : s === 'not-running' ? '没开' : s === 'off' ? '关' : '未授权'}`).join('，');
   return `感知：助手在跑；前台 ${front}；${p.locked ? '锁屏' : '没锁屏'}${p.idleSeconds !== null ? `，空闲 ${p.idleSeconds} 秒` : ''}${p.lastWakeAt ? `；上次睡醒 ${localTime(p.lastWakeAt)}` : ''}${browsers ? `；浏览器：${browsers}` : ''}`;
+}
+
+export function readLark(home: string): LarkSnapshot | null {
+  try { return existsSync(larkStateFile(home)) ? JSON.parse(readFileSync(larkStateFile(home), 'utf8')) as LarkSnapshot : null; } catch { return null; }
+}
+
+export function describeLark(s: LarkSnapshot | null, verbose: boolean): string {
+  if (!s) return '飞书：还没有状态（daemon 没起来过，或 [lark] enabled = false）';
+  const lane = (name: 'calendar' | 'meetings' | 'mentions'): string => {
+    const l = s[name]; const label = LANE_LABEL[name];
+    if (!l.enabled) return `${label} 关`;
+    if (l.ok === null) return `${label} 还没查`;
+    if (l.ok) return `${label} 在跑`;
+    if (l.missingScopes.length) return `${label} 缺授权`;
+    return `${label} 出错（${(l.error ?? '').slice(0, 60)}）`;
+  };
+  const head = `飞书：${lane('calendar')}；${lane('meetings')}；${lane('mentions')}${s.meetings.active ? `；正在开会「${s.meetings.active.topic}」` : ''}`;
+  if (!verbose) return head;
+  const L = [head];
+  if (s.calendar.ok) {
+    const up = s.calendar.events.filter((e) => !e.endAt || new Date(e.endAt).getTime() >= Date.now());
+    L.push(`接下来 ${s.calendar.lookaheadHours} 小时 ${up.length} 场日程${up.length ? `：${up.slice(0, 8).map((e) => `${e.allDay ? `${e.startAt.slice(0, 10)} 全天` : localTime(e.startAt)} ${e.summary}${e.hasMeeting ? '（视频）' : ''}`).join('；')}` : ''}`);
+  }
+  if (s.mentions.ok) L.push(`@ 你：这一轮进程里收到 ${s.mentions.seen} 条${s.mentions.lastMention ? `，最近一条 ${s.mentions.lastMention}` : ''}`);
+  const missing = [...new Set([...s.calendar.missingScopes, ...s.meetings.missingScopes, ...s.mentions.missingScopes])];
+  if (missing.length) L.push(`授权：antevoro lark grant（要授 ${missing.join(' ')}）`);
+  for (const name of ['calendar', 'meetings', 'mentions'] as const) if (s[name].ok === false && !s[name].missingScopes.length && s[name].error) L.push(`${LANE_LABEL[name]} 的错误：${s[name].error}`);
+  L.push(`上次查：日程 ${s.calendar.lastAt ? localTime(s.calendar.lastAt) : '-'}，会议 ${s.meetings.lastAt ? localTime(s.meetings.lastAt) : '-'}，@ ${s.mentions.lastAt ? localTime(s.mentions.lastAt) : '-'}`);
+  return L.join('\n');
 }
 
 function nextEvery(every: string, anchor: string, lastFiredAt: string | null): number | null {

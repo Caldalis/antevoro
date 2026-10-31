@@ -4,6 +4,7 @@ import type { Goal, GoalState, Capability, Level } from '../../shared/types.ts';
 import { CAPABILITIES } from '../../shared/types.ts';
 import type { Workspace } from '../workspace.ts';
 import { levelRank, levelUp, consecutiveAccepts } from '../record.ts';
+import { parseScope, scopeRequirement, describeScope } from '../scope.ts';
 
 // 目标两件：提、改（architecture-v3 §5.3）。图不是树：small 以 serves 挂在 top 上，无父指针（D41）。
 
@@ -93,14 +94,14 @@ const PROMOTE_AFTER = 5;
 export const updateGoal: ToolDef = {
   spec: {
     type: 'function', name: 'update_goal',
-    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升到 L2（准备）或 L3（你点头后执行 R2、R3）用户 Y 就行；升到 L4（不问就做）要连续 5 次被 Y 且无 E/N/撤销，还要给 scope 说清哪类动作、什么范围。权限不够做用户点名的事时，用这个申请，不要用 ask_user 问、也不要让用户自己敲命令。',
+    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升到 L2（准备）或 L3（你点头后执行 R2、R3）用户 Y 就行；升到 L4（不问就做）要连续 5 次被 Y 且无 E/N/撤销，还要给 scope：机器能核对的范围（files_code 要 paths 的 glob，git 要 branches 的 glob），自动落地只在范围内，范围外照常端给用户。权限不够做用户点名的事时，用这个申请，不要用 ask_user 问、也不要让用户自己敲命令。',
     inputSchema: obj({
       id: str('目标 id'),
       patch: obj({
         state: enumOf(STATES, ''), statement: str(''), hypothesis: str(''), serves: arr(str(''), ''), priority: num('1 最高'), roots: arr(str(''), ''),
         authority: { type: 'object', description: '{"files_code":"L3"} 之类，能力 → 新等级，只能比现在高一级', additionalProperties: true },
       }),
-      scope: str('升到 L4 时必填：哪一类动作、什么范围，窄到用户一眼能看懂'),
+      scope: obj({ paths: arr(str(''), 'files_code 的 L4：允许自动落地的文件路径 glob（仓库相对路径），如 "docs/**"、"src/i18n/*.json"'), branches: arr(str(''), 'git 的 L4：允许自动删的分支 glob，如 "work/*"'), commands: arr(str(''), 'terminal：允许的命令 glob'), repos: arr(str(''), '只在这些仓库（名字或路径）；空即工作区里任一'), note: str('一句话给用户看：这个范围是什么意思') }),
       why: str('为什么改'),
     }, ['id', 'patch', 'why']),
   },
@@ -144,6 +145,7 @@ async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<Tool
   const want = a.patch.authority as Record<string, unknown>;
   const accepts = consecutiveAccepts(ctx.store, g.id);
   const next: Record<string, Level> = { ...g.authority };
+  const scopes: Partial<Record<Capability, import('../../shared/types.ts').L4Scope>> = {};
   const changes: string[] = [];
   for (const [cap, lvl] of Object.entries(want)) {
     if (!CAPABILITIES.includes(cap as Capability)) return { ok: false, rejected: `没有叫 ${cap} 的能力类别` };
@@ -155,7 +157,13 @@ async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<Tool
       if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升到 L4' };
     }
     if (cap === 'payments_publishing' && lvl === 'L4') return { ok: false, rejected: '支付与发布永远不能到 L4' };
-    if (lvl === 'L4' && !String(a.scope ?? '').trim()) return { ok: false, rejected: '升到 L4 必须给 scope：哪类动作、什么范围' };
+    if (lvl === 'L4') {
+      const sc = parseScope(a.scope);
+      if (!sc.ok) return { ok: false, rejected: sc.why };
+      const need = scopeRequirement(cap as Capability, sc.scope);
+      if (need) return { ok: false, rejected: need };
+      scopes[cap as Capability] = sc.scope;
+    }
     if (g.kind === 'small') {
       for (const id of g.serves) {
         const t = ctx.store.getGoal(id);
@@ -167,12 +175,12 @@ async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<Tool
   }
   if (!changes.length) return { ok: false, rejected: 'authority 为空' };
   if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
-  const scope = String(a.scope ?? '').trim();
+  const scopeText = Object.entries(scopes).map(([c, s]) => `${c}：${describeScope(s)}`).join('；');
   const r = await ctx.inbox.publish({
-    type: 'decide', title: `给「${g.statement.slice(0, 30)}」升权限：${changes.join('，')}${scope ? `；范围：${scope}` : ''}`,
-    detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}${scope ? `\n范围：${scope}` : ''}\n${Object.values(next).includes('L4') ? 'L4 的意思：这类动作在这个范围内它不再问你，做完报告。' : changes.some((c) => /→ L2$/.test(c)) ? 'L2 的意思：它可以在 worktree 里准备好改动，落地仍要你点头。' : ''}`.trim(),
+    type: 'decide', title: `给「${g.statement.slice(0, 30)}」升权限：${changes.join('，')}${scopeText ? `；范围：${scopeText}` : ''}`,
+    detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}${scopeText ? `\n范围（机器核对，范围外照常问你）：${scopeText}` : ''}\n${Object.values(next).includes('L4') ? 'L4 的意思：这类动作在这个范围内它不再问你，做完报告，收件箱留一条带 undo 提示的状态。' : changes.some((c) => /→ L2$/.test(c)) ? 'L2 的意思：它可以在 worktree 里准备好改动，落地仍要你点头。' : ''}`.trim(),
     whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
-    landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, ...(scope ? { note: `L4 范围：${scope}` } : {}) } }),
+    landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, ...(Object.keys(scopes).length ? { scopes } : {}) } }),
   });
   if (!r.ok) return r;
   return { ok: true, pending_user: true, item_id: r.itemId, note: '权限升级要用户 Y' };

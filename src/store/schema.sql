@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS goals (
   priority INTEGER NOT NULL DEFAULT 99,
   budget_tokens INTEGER NOT NULL,
   authority TEXT NOT NULL,
+  scopes TEXT NOT NULL DEFAULT '{}',
   record TEXT NOT NULL,
   history TEXT NOT NULL DEFAULT '[]',
   created_at TEXT NOT NULL,

@@ -12,6 +12,9 @@ export interface NudgeConfig { tier3: 'lark' | 'notification'; larkChatId: strin
 export interface PerceptionConfig { enabled: boolean; browser: boolean; excludedApps: string[]; excludedHosts: string[]; sampleSeconds: number; retentionDays: number }
 export const DEFAULT_EXCLUDED_APPS = ['1Password', 'Bitwarden', 'Passwords', 'Keychain Access', 'Wallet'];
 
+// 飞书信号源（阶段 III 第三批，经 lark-cli 用户身份只读）：日程给结构性预见，会议给注意状态，@ 你给心智订阅。缺 scope 就那一路不跑并在收件箱说明
+export interface LarkConfig { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; calendarLookaheadHours: number; calendarEveryMin: number; meetingsEverySec: number; mentionsEveryMin: number }
+
 export interface AntevoroConfig {
   home: string;
   models: { chief: ModelRole; hand: ModelRole; adversary: ModelRole };
@@ -19,6 +22,7 @@ export interface AntevoroConfig {
   chief: { rotate: 'daily' | 'never' };
   nudge: NudgeConfig;
   perception: PerceptionConfig;
+  lark: LarkConfig;
   hands: { networkProxy: boolean; allowUnixSockets: string[] };   // 手的网络经沙箱代理（D62）；要给手开 Docker 之类的 unix socket 自己列
   landing: { allowedHosts: string[] };      // http 配方允许请求的主机；空即一律拒
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
@@ -47,6 +51,8 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   const perception = obj(raw.perception);
   const hands = obj(raw.hands);
   const landing = obj(raw.landing);
+  const lark = obj(raw.lark);
+  const num = (v: TomlValue | undefined, min: number, fallback: number): number => (typeof v === 'number' && v >= min ? v : fallback);
   const guard: Record<string, number | string> = {};
   for (const [k, v] of Object.entries(obj(raw.guard))) {
     if (typeof v === 'number' || typeof v === 'string') guard[k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
@@ -68,6 +74,10 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       excludedHosts: strs(perception.excluded_hosts),
       sampleSeconds: typeof perception.sample_seconds === 'number' && perception.sample_seconds >= 2 ? perception.sample_seconds : 5,
       retentionDays: typeof perception.retention_days === 'number' && perception.retention_days >= 1 ? perception.retention_days : 14,
+    },
+    lark: {
+      enabled: lark.enabled !== false, calendar: lark.calendar !== false, meetings: lark.meetings !== false, mentions: lark.mentions !== false,
+      calendarLookaheadHours: num(lark.calendar_lookahead_hours, 1, 36), calendarEveryMin: num(lark.calendar_every_min, 1, 15), meetingsEverySec: num(lark.meetings_every_sec, 30, 120), mentionsEveryMin: num(lark.mentions_every_min, 1, 5),
     },
     hands: { networkProxy: hands.network_proxy !== false, allowUnixSockets: strs(hands.allow_unix_sockets) },
     landing: { allowedHosts: strs(landing.allowed_hosts) },

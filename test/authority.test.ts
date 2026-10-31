@@ -78,6 +78,7 @@ test('用户手动调权威与归档：goal_patch 请求改账本、写 history�
 test('L4 自治：R1 的 decide 不问就落地，留一条带 undo 提示的 status；落地失败也留', async () => {
   const { dir, store, guard } = fresh();
   applyGoalPatch({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'goal_patch', id: 'p', goalId: DEFAULT_GOAL_ID, authority: { files_code: 'L4' }, state: null, note: '' });
+  applyGoalPatch({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'goal_patch', id: 'ps', goalId: DEFAULT_GOAL_ID, authority: null, scope: { capability: 'files_code', scope: { paths: ['**'] } }, state: null, note: '' });
   const landed: string[] = [];
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {}, autoLand: async (item: InboxItem) => { landed.push(item.id); return { ok: true, detail: '已落地（测试）' }; } });
   store.insertHand(hand('h2'));
@@ -108,7 +109,7 @@ test('升回 L2 不要战绩：降级后 update_goal(authority L2) 直接变成 
   const r3 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L3' } }, why: 'x' })).contentItems[0]!.text);
   assert.equal(r3.ok, true, 'L3 仍是逐个点头，提议不要战绩');
   await applyReactions({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'react', id: 'r3', note: '', picks: [{ itemId: r3.item_id, reaction: 'Y' }] });
-  const r4 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L4' } }, scope: 'x', why: 'x' })).contentItems[0]!.text);
+  const r4 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L4' } }, scope: { paths: ['docs/**'] }, why: 'x' })).contentItems[0]!.text);
   assert.equal(r4.ok, false); assert.match(r4.rejected, /要战绩/);
   store.close();
 });

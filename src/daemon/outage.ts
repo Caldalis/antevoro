@@ -12,7 +12,7 @@ export class Outage {
 
   // 一次唤醒结束：出错累计并退避，成功复位。返回这次该退避多久（毫秒），没退避返回 0
   note(endedWith: 'sleep' | 'no_sleep' | 'error', outcome: string, now: number): number {
-    if (endedWith === 'error' && /线程 systemError/.test(outcome)) return 0;   // 线程坏了不是断网：换线程就好，不退避
+    if (endedWith === 'error' && /线程 systemError|用户紧急停止/.test(outcome)) return 0;   // 线程坏了不是断网：换线程就好；用户按停也不是断网
     if (endedWith !== 'error') {
       this.errors = 0; this.until = 0; this.lastError = null; this.announced = false;
       return 0;

@@ -1,6 +1,7 @@
 import type { Store } from '../store/repo.ts';
 import type { Goal, GuardValues } from '../shared/types.ts';
 import { consecutiveAccepts, ceilingAt } from './record.ts';
+import { describeScope } from './scope.ts';
 
 // 目标的事实（product-design §3.3、§5.3）：daemon 不替心智决定目标的去留，但把该看的事实算出来放进摘要。
 // 试用到期、做完了没标 done、长期没产出、连续被 Y 可以提升级：每条都是一句可核对的话。
@@ -54,5 +55,7 @@ export function describeGoalForDigest(g: Goal): string {
   if (g.kind === 'small' && g.trialUntil && g.state === 'trial') bits.push(`试用到 ${g.trialUntil.slice(0, 10)}`);
   const auth = Object.entries(g.authority).filter(([, l]) => l !== 'L2').map(([c, l]) => `${c}=${l}`);
   bits.push(`权威 ${auth.length ? `${auth.join(' ')}，其余 L2` : '全部 L2'}`);
+  const l4 = Object.entries(g.authority).filter(([, l]) => l === 'L4').map(([c]) => `${c} 的范围 ${describeScope(g.scopes?.[c as keyof typeof g.scopes])}`);
+  if (l4.length) bits.push(`L4 ${l4.join('；')}`);
   return bits.join(' —— ');
 }

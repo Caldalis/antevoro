@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 9;
+const SCHEMA_VERSION = 10;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -50,6 +50,7 @@ export class Store {
         if (version < 7) this.addColumn('wakes', 'tools_hash', 'TEXT');
         if (version < 8) this.migrateV7();
         if (version < 9) this.migrateV8();
+        if (version < 10) this.addColumn('goals', 'scopes', "TEXT NOT NULL DEFAULT '{}'");   // v10：L4 的范围
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -169,14 +170,14 @@ export class Store {
     this.db.prepare(`
       INSERT INTO goals (
         id, kind, by, statement, hypothesis, serves, tags, depends_on, roots,
-        state, priority, budget_tokens, authority, record, history,
+        state, priority, budget_tokens, authority, scopes, record, history,
         created_at, trial_until, last_report_at, last_accepted_at, note
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       goal.id, goal.kind, goal.by, goal.statement, goal.hypothesis,
       JSON.stringify(goal.serves), JSON.stringify(goal.tags), JSON.stringify(goal.dependsOn),
       JSON.stringify(goal.roots), goal.state, goal.priority, goal.budgetTokens,
-      JSON.stringify(goal.authority), JSON.stringify(goal.record), JSON.stringify(goal.history ?? []),
+      JSON.stringify(goal.authority), JSON.stringify(goal.scopes ?? {}), JSON.stringify(goal.record), JSON.stringify(goal.history ?? []),
       goal.createdAt,
       goal.trialUntil ?? null, goal.lastReportAt ?? null, goal.lastAcceptedAt ?? null,
       goal.note ?? null
@@ -261,6 +262,10 @@ export class Store {
       signal.id, signal.ts, signal.source, signal.type, signal.key ?? null,
       JSON.stringify(signal), signal.salience, null
     );
+  }
+
+  hasSignalKey(key: string): boolean {
+    return !!this.db.prepare('SELECT 1 FROM signals WHERE key = ? LIMIT 1').get(key);
   }
 
   drainSignals(since: string): Signal[] {
@@ -649,6 +654,7 @@ export class Store {
       priority: r.priority,
       budgetTokens: r.budget_tokens,
       authority: JSON.parse(r.authority),
+      scopes: r.scopes ? JSON.parse(r.scopes) : {},
       record: JSON.parse(r.record),
       history: r.history ? JSON.parse(r.history) : [],
       createdAt: r.created_at,

@@ -27,7 +27,7 @@ export interface GoalAddRequest { kind: 'goal_add'; id: string; statement: strin
 export interface UndoRequest { kind: 'undo'; id: string; itemId: string | null; note: string }
 
 // 用户直接改目标账本：权威等级、状态
-export interface GoalPatchRequest { kind: 'goal_patch'; id: string; goalId: string; authority: Record<string, string> | null; state: string | null; note: string }
+export interface GoalPatchRequest { kind: 'goal_patch'; id: string; goalId: string; authority: Record<string, string> | null; scope?: { capability: string; scope: Record<string, unknown> } | null; state: string | null; note: string }
 
 // R3 的单独确认：CLI 打印完配方、改动与对手意见、再读到一次 Y 之后才写
 export interface ConfirmRequest { kind: 'confirm'; id: string; itemId: string }
@@ -39,8 +39,11 @@ export interface GuardSetRequest { kind: 'guard_set'; id: string; values: Record
 export interface ReplayRequest { kind: 'replay'; id: string; wakeId: string; charterPath: string | null; model: string | null; seed: 'fork' | 'fresh' | null }
 
 export interface PerceptionGrantRequest { kind: 'perception_grant'; id: string }
+// 紧急停止与解除（architecture §11）：停全部手、打断心智、不再唤醒，直到 resume
+export interface HaltRequest { kind: 'halt'; id: string; why: string }
+export interface ResumeRequest { kind: 'resume'; id: string }
 
-export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest | PerceptionGrantRequest;
+export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest | PerceptionGrantRequest | HaltRequest | ResumeRequest;
 
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
@@ -60,7 +63,7 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'> | Omit<PerceptionGrantRequest, 'id'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'> | Omit<PerceptionGrantRequest, 'id'> | Omit<HaltRequest, 'id'> | Omit<ResumeRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -115,6 +118,8 @@ export class SpoolSource {
 const PARSERS: Record<SpoolRequest['kind'], (r: Record<string, unknown>) => SpoolRequest | null> = {
   react: toReactRequest, goal_add: toGoalAddRequest, undo: toUndoRequest, goal_patch: toGoalPatchRequest, confirm: toConfirmRequest, replay: toReplayRequest, guard_set: toGuardSetRequest,
   perception_grant: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'perception_grant', id: r.id } : null),
+  halt: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'halt', id: r.id, why: typeof r.why === 'string' ? r.why.slice(0, 500) : '' } : null),
+  resume: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'resume', id: r.id } : null),
 };
 
 function toReactRequest(r: Record<string, unknown>): ReactRequest | null {
@@ -145,7 +150,9 @@ function toUndoRequest(r: Record<string, unknown>): UndoRequest | null {
 function toGoalPatchRequest(r: Record<string, unknown>): GoalPatchRequest | null {
   if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.goalId !== 'string') return null;
   const authority = r.authority && typeof r.authority === 'object' ? Object.fromEntries(Object.entries(r.authority as Record<string, unknown>).filter(([, v]) => typeof v === 'string').map(([k, v]) => [k.slice(0, 40), String(v).slice(0, 4)])) : null;
-  return { kind: 'goal_patch', id: r.id, goalId: r.goalId.slice(0, 80), authority, state: typeof r.state === 'string' ? r.state.slice(0, 20) : null, note: typeof r.note === 'string' ? r.note.slice(0, 2000) : '' };
+  const sc = r.scope && typeof r.scope === 'object' && typeof (r.scope as Record<string, unknown>).capability === 'string' && (r.scope as Record<string, unknown>).scope && typeof (r.scope as Record<string, unknown>).scope === 'object'
+    ? { capability: String((r.scope as Record<string, unknown>).capability).slice(0, 40), scope: (r.scope as Record<string, unknown>).scope as Record<string, unknown> } : null;
+  return { kind: 'goal_patch', id: r.id, goalId: r.goalId.slice(0, 80), authority, scope: sc, state: typeof r.state === 'string' ? r.state.slice(0, 20) : null, note: typeof r.note === 'string' ? r.note.slice(0, 2000) : '' };
 }
 
 function toConfirmRequest(r: Record<string, unknown>): ConfirmRequest | null {

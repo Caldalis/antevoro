@@ -13,6 +13,7 @@ export { humanMs };
 import type { ActivitySummary, PerceptionSnapshot } from './perception.ts';
 import type { MemoryReview } from './memory-review.ts';
 import type { Introspection } from './introspection.ts';
+import { describeLarkForDigest, type LarkSnapshot } from './sources/lark.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
@@ -34,6 +35,7 @@ export interface DigestInput {
   perception?: PerceptionSnapshot | null;
   memoryReview?: MemoryReview | null;       // 整理时：记忆的账（memory-review.ts）
   introspection?: Introspection | null;     // 整理时：自省的账（introspection.ts）
+  lark?: LarkSnapshot | null;               // 飞书：日程、正在开的会、@ 信号的状态
 }
 
 export function renderDigest(store: Store, d: DigestInput): string {
@@ -92,6 +94,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const lastRead = store.listAttention(50).find((a) => a.inboxReadAt)?.inboxReadAt ?? null;
   L.push(`注意 ${d.attention.state}${d.attention.idleMinutes !== null ? `，空闲 ${d.attention.idleMinutes} 分钟` : '（没有空闲感知）'}，上次看收件箱 ${lastRead ? humanMs(d.now.getTime() - new Date(lastRead).getTime()) + '前' : '未知'}。`);
   for (const l of perceptionLines(d)) L.push(l);
+  for (const l of describeLarkForDigest(d.lark ?? null, d.now)) L.push(l);
   const sinceTs = last?.ts ?? new Date(0).toISOString();
   const reacted = store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') > sinceTs).slice(0, 12);
   if (reacted.length) {

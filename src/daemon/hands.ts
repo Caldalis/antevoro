@@ -20,6 +20,7 @@ import { assessRisk } from './risk.ts';
 import { redactSecrets } from './scrub.ts';
 import { TokenMeter } from './tokens.ts';
 import { detectVerifyCommand, runVerification, describeVerification } from './verify.ts';
+import { HALT_DENIAL } from './halt.ts';
 
 // 手（architecture-v3 §6）：心智下发的目标，不是步骤。每只手一条 app-server 线程、一个 worktree，异步，完成即信号。
 // 同一目标之前的手的报告写进任务提示，所以它记得试过什么；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
@@ -39,6 +40,7 @@ export interface HandsDeps {
   bus: SignalBus;
   guard: Guard;
   attention: () => Attention;
+  halted?: () => boolean;      // 紧急停止中不派手
   log: (line: string) => void;
 }
 
@@ -63,6 +65,7 @@ export class HandManager implements HandsPort {
 
   async dispatch(intent: Parameters<HandsPort['dispatch']>[0]) {
     const bad = (rejected: string) => ({ ok: false as const, rejected });
+    if (this.d.halted?.()) return bad(HALT_DENIAL);
     const g = this.d.guard.values();
     const limit = g.maxHandsByAttention[this.d.attention()];
     if (this.workingCount() >= limit) return bad(`当前注意状态 ${this.d.attention()} 下最多 ${limit} 只手同时跑，现在已有 ${this.workingCount()} 只`);
@@ -315,6 +318,22 @@ export class HandManager implements HandsPort {
     this.d.store.updateHand(handId, { state: 'stopped', finishedAt: new Date().toISOString(), report: `被心智停掉：${why}` });
     this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: handId, text: `心智停掉了手 ${handId}：${why}`, meta: {} });
     return { ok: true as const };
+  }
+
+  // 把在跑的手都停下（紧急停止），或只停满足条件的（用户回来了：正在跑的旁路手）。返回停掉的 id。
+  // quiet：不发 hand.finished（不叫醒心智），旁路手的快照当场清掉并标已处置；用户回来那一刻不该为此多一次唤醒
+  async stopAll(why: string, pick: (h: Hand) => boolean = () => true, quiet = false): Promise<string[]> {
+    const out: string[] = [];
+    for (const h of this.d.store.listHands({ state: ['working', 'queued'] })) {
+      if (!pick(h)) continue;
+      if (h.state === 'working' && h.threadId && h.turnId) { try { await this.d.appServer.turnInterrupt(h.threadId, h.turnId); } catch { /* 可能已结束 */ } }
+      this.d.store.updateHand(h.id, { state: 'stopped', finishedAt: new Date().toISOString(), report: `被停掉：${why}` });
+      this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: h.id, text: `手 ${h.id} 被停掉：${why}`, meta: {} });
+      if (h.isolation === 'sidecar') this.discard(h.id, why);
+      if (!quiet) this.emitSignal({ ...this.d.store.getHand(h.id)! }, 'stopped', null);
+      out.push(h.id);
+    }
+    return out;
   }
 
   status(handId?: string): unknown {

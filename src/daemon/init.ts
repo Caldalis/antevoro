@@ -58,6 +58,14 @@ rotate = "daily"
 tier3 = "notification"
 # lark_user_id = "ou_xxx"
 
+# 飞书信号源（经 lark-cli 的用户身份，只读）：日程给结构性预见、正在开的会算专注、有人 @ 你是一条信号。缺 scope 的那一路不跑，收件箱会说明要授哪个
+[lark]
+enabled = true
+calendar = true
+meetings = true
+mentions = true
+calendar_lookahead_hours = 36
+
 # 手的网络：经 codex 的沙箱代理，任何公网域名的 HTTP(S) 都通、本机端口能监听；Docker、unix socket、私网 IP 字面量、原始 TCP 不通
 # （2026-10-31 实测：手连上 Docker 守护进程就能挂载任意宿主目录，等于绕开沙箱）。真要让手用 Docker：allow_unix_sockets = ["~/.docker/run"]
 [hands]

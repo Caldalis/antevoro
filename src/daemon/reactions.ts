@@ -7,6 +7,8 @@ import { allowedReaction } from '../shared/react-syntax.ts';
 import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { bumpRecord, downgrade, propagateAuthority } from './record.ts';
+import { parseScope, describeScope } from './scope.ts';
+import { HALT_DENIAL } from './halt.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, GuardSetRequest } from './sources/spool.ts';
 import { CAPABILITIES, DEFAULT_GUARD, type Capability, type Level } from '../shared/types.ts';
 
@@ -18,7 +20,7 @@ export interface ReactOutcome { itemId: string; title: string; reaction: string;
 const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
 
-export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void }
+export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void; halted?: () => boolean }
 
 export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Promise<ReactOutcome[]> {
   const { store, bus } = deps;
@@ -31,6 +33,7 @@ export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Pro
     if (!OPEN.includes(item.status)) { out.push({ ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` }); continue; }
     if (!allowedReaction(item.type, p.reaction, item.options?.length ?? 0)) { out.push({ ...base, ok: false, detail: `这类条目（${item.type}）不接受 ${p.reaction}` }); continue; }
     if (item.rLevel === 'R3' && p.reaction === 'Y') { out.push({ ...base, ok: false, detail: 'R3 需要单独确认：antevoro confirm <序号>，看完配方、改动和对手意见再 Y 一次' }); continue; }
+    if (item.type === 'decide' && p.reaction === 'Y' && deps.halted?.()) { out.push({ ...base, ok: false, detail: HALT_DENIAL }); continue; }
     const r = await applyOne(deps, item, p, now);
     out.push({ ...base, ...r });
     // 成功和失败都记：用户点了 Y 但落不了地（main 前进了、worktree 不干净），正是心智该知道的事
@@ -61,6 +64,7 @@ export async function applyConfirm(deps: ReactionDeps, req: ConfirmRequest): Pro
   if (!OPEN.includes(item.status)) return { ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` };
   if (item.type !== 'decide' || item.rLevel !== 'R3') return { ...base, ok: false, detail: '只有 R3 的决定走 confirm；其余用 react' };
   if (item.adversary?.verdict !== 'approve') return { ...base, ok: false, detail: '这条没有对手复核通过的记录，不能执行' };
+  if (deps.halted?.()) return { ...base, ok: false, detail: HALT_DENIAL };
   const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
   if (r.ok) noteReactionDelay(store, item.id);
   store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户单独确认了 R3「${item.title.slice(0, 80)}」。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok } });
@@ -80,7 +84,8 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       if (recipe.kind === 'goal.patch') {
         const g = store.getGoal(recipe.goalId);
         if (!g) return { ok: false, detail: `目标 ${recipe.goalId} 不存在了` };
-        store.updateGoal(g.id, { ...recipe.patch, history: [...g.history, { ts: now, by: 'user', patch: recipe.patch, why: '用户 Y 了心智的提议' }] } as Partial<Goal>);
+        const merged = recipe.patch.scopes && typeof recipe.patch.scopes === 'object' ? { ...recipe.patch, scopes: { ...(g.scopes ?? {}), ...(recipe.patch.scopes as object) } } : recipe.patch;
+        store.updateGoal(g.id, { ...merged, history: [...g.history, { ts: now, by: 'user', patch: recipe.patch, why: '用户 Y 了心智的提议' }] } as Partial<Goal>);
         close('Y');
         const notes = recipe.patch.authority ? propagateAuthority(store, g.id, now, '用户 Y 了升级提议') : [];
         return { ok: true, detail: `目标已改：${JSON.stringify(recipe.patch)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
@@ -181,13 +186,21 @@ export function applyGoalPatch(deps: ReactionDeps, req: GoalPatchRequest): { ok:
     }
     patch.authority = next;
   }
+  if (req.scope) {
+    const cap = req.scope.capability as Capability;
+    if (!CAPABILITIES.includes(cap)) return { ok: false, detail: `没有叫 ${cap} 的能力类别；有：${CAPABILITIES.join('、')}` };
+    const sc = parseScope(req.scope.scope);
+    if (!sc.ok) return { ok: false, detail: sc.why };
+    patch.scopes = { ...(g.scopes ?? {}), [cap]: sc.scope };
+    words.push(`${cap} 的 L4 范围 → ${describeScope(sc.scope)}`);
+  }
   if (req.state) {
     if (!['active', 'paused', 'archived', 'done'].includes(req.state)) return { ok: false, detail: `状态只能是 active、paused、archived、done` };
     patch.state = req.state as Goal['state'];
     words.push(`state ${g.state} → ${req.state}`);
   }
   if (!words.length) return { ok: false, detail: '没有要改的' };
-  store.updateGoal(g.id, { ...patch, history: [...g.history, { ts: now, by: 'user', patch: { ...(patch.authority ? { authority: req.authority } : {}), ...(patch.state ? { state: patch.state } : {}) }, why: req.note || '用户直接改账本' }] });
+  store.updateGoal(g.id, { ...patch, history: [...g.history, { ts: now, by: 'user', patch: { ...(patch.authority ? { authority: req.authority } : {}), ...(patch.scopes ? { scopes: patch.scopes } : {}), ...(patch.state ? { state: patch.state } : {}) }, why: req.note || '用户直接改账本' }] });
   if (patch.authority) words.push(...propagateAuthority(store, g.id, now, req.note || '用户直接改账本').map((n) => `小目标 ${n}`));
   store.appendEpisode({ ts: now, kind: 'reaction', refId: g.id, text: `用户改了目标 ${g.id}：${words.join('，')}${req.note ? `。说：${req.note}` : ''}`, meta: { goalId: g.id } });
   bus.emit({ id: `goalpatch-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `用户改了目标「${g.statement.slice(0, 30)}」：${words.join('，')}${req.note ? `；说：${req.note}` : ''}`, salience: 2 });

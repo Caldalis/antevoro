@@ -9,7 +9,7 @@ import type { PerceptionSnapshot } from './perception.ts';
 
 const AWAY_AFTER_MIN = 10;
 const GAP_WINDOW_MS = 3 * 60_000;
-const GAP_SOURCES = new Set(['shell.opened', 'inbox', 'wake', 'unlock']);
+const GAP_SOURCES = new Set(['shell.opened', 'inbox', 'wake', 'unlock', 'return', 'meeting.ended']);
 
 export function hidIdleSeconds(): number | null {
   try {
@@ -21,13 +21,15 @@ export function hidIdleSeconds(): number | null {
   }
 }
 
-export function deriveAttention(store: Store, now: Date, perception: PerceptionSnapshot | null = null): { state: Attention; idleMinutes: number | null } {
+// inMeeting：飞书说用户正在开会（阶段 III 第三批）。开会时不碰键鼠会被空闲判成离开，第 3 档就会投到他手机上：开会永远算专注
+export function deriveAttention(store: Store, now: Date, perception: PerceptionSnapshot | null = null, inMeeting = false): { state: Attention; idleMinutes: number | null } {
   // 模拟实验用：强制一个注意状态，看心智在用户"不在"或"专注"时的行为。产品路径不读它
   const forced = process.env.ANTEVORO_ATTENTION_OVERRIDE;
   if (forced === 'focused' || forced === 'gap' || forced === 'away') return { state: forced, idleMinutes: forced === 'away' ? 60 : 0 };
   const p = perception?.alive && perception.sampleAt && now.getTime() - new Date(perception.sampleAt).getTime() < 60_000 ? perception : null;
   const idle = p ? p.idleSeconds : hidIdleSeconds();
   const idleMinutes = idle === null ? null : Math.floor(idle / 60);
+  if (inMeeting) return { state: 'focused', idleMinutes };
   if (p && (p.asleep || p.locked)) return { state: 'away', idleMinutes };
   if (idleMinutes !== null && idleMinutes >= AWAY_AFTER_MIN) return { state: 'away', idleMinutes };
   if (p?.front && (p.front.fullscreen || p.front.excluded)) return { state: 'focused', idleMinutes };

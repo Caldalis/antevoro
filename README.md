@@ -21,6 +21,8 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 ./bin/antevoro guard ceiling L1 7d 阶段 II 首周只读
 ./bin/antevoro guard                   # 守卫现值；guard set <键> <JSON> 改一条
 ./bin/antevoro perception              # 感知助手：前台、锁屏、空闲、浏览器授权状态；perception grant-browser 给浏览器标签授权（唯一会弹系统框的时刻）
+./bin/antevoro lark                    # 飞书三路信号（日程、会议、@ 你）的状态；lark grant 授缺的 scope（打开飞书授权页点一次同意）
+./bin/antevoro stop 为什么 / resume     # 紧急停止：打断心智、停全部手，此后不唤醒、不派手、不落地，直到 resume
 
 # 对心智说一句（立刻叫醒）；立一个总目标（一句话就是确认）
 ./bin/antevoro tell "看看依赖有没有过期"
@@ -56,7 +58,7 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 - 守卫用真实计数：每小时唤醒、每日与每月 token、候选目标与高档投递的每日上限、一次唤醒的工具调用上限；被推迟的唤醒排队重试
 - 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"，同一目标同时只有一道开着的问题；同一个配方开着一条就不能再端第二条；Y 了但落地失败的条目留在收件箱并带「落地失败」徽章，摘要里也写明；换个法子重端必须 `publish(replaces: 旧条目)`，旧的自动撤掉
 - 战绩与权威：字母记到条目所在的目标并沿 serves 传到总目标；E、撤销、后置条件失败自动把相关能力降一级、写进目标变更史、收件箱留一条带恢复命令的说明；心智用 `update_goal(authority)` 提议升一级，用户 Y 才生效；L4 要连续 5 次 Y 且给范围；发出一天没人理的条目被撤时记"被无视"
-- 权威是真约束：L1 的目标派不了 worktree 手、端不了 decide，全 L0 连 finding 都不发；L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档；升到 L2、L3 不要战绩（提议本身是一条 decide），L4 才要；总目标升了小目标跟着升
+- 权威是真约束：L1 的目标派不了 worktree 手、端不了 decide，全 L0 连 finding 都不发；L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态，但只在范围内（10-31）：升 L4 的提议必须带机器能核对的范围（文件路径或分支名的 glob，可限仓库），daemon 落地前核对那只手改的每个文件或要删的分支名，范围外的照常端给你并带「L4 范围外」徽章和原因，`antevoro goal scope <id> <能力> '<JSON>'` 随时改；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档；升到 L2、L3 不要战绩（提议本身是一条 decide），L4 才要；总目标升了小目标跟着升
 - 阶段门：`antevoro guard ceiling <L0-L4|off> [7d|时刻]` 给所有目标、全部能力设有效等级的上限；目标自己的等级不动，到期自动解除并留一条状态；拒绝理由写明是用户设的门，心智连 `request_guard_change` 都申请不了它；回放按守卫经历把上限重放到那一刻。阶段 II 第一周用 L1
 - 密钥与常驻：模型 key 放 `~/.antevoro/secrets/<环境变量名>`（0600，`antevoro secrets set` 从 stdin 写），daemon 只把它交给 app-server 的进程环境，自己的环境里没有，手、机器验证、shell 配方拿不到，`secrets/` 也在禁读清单里；产品 CODEX_HOME 带全局 `shell_environment_policy`，心智与对手的 shell 里也 env 不出 key；心智、对手、回放这三种只读线程还带同一份凭据禁读清单（命名权限档），只读沙箱本身挡不住 `cat ~/.ssh`（10-30 实测）。`antevoro service install` 装成 launchd 用户代理（`KeepAlive`，plist 不含 key），daemon 自己写轮转日志，没接住的异常退出让 launchd 重拉
 - 目标的账：每次唤醒 daemon 算出哪个小目标试用到期、哪个像做完了、哪个总目标两周没有被接受的产出、哪个可以提议升级，写进摘要让心智处理
@@ -69,8 +71,11 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 - 对手复核：R3 必过、R2 按 `adversaryR2Rate` 抽检、R1 只在目标快升 L4 时；另一家模型（`[models.adversary]`）起一次性只读线程，只拿配方、任务、diff 与 daemon 的测试结果，不拿手的报告，用 `verdict` 工具交裁决；通过带"对手✓"徽章，否决则不端给用户、战绩 +adversaryReject、相关能力降一级
 - R3 要单独确认：`antevoro confirm <n>` 打印配方、要推的提交或命令、对手的理由，再读一次 Y 才执行；`react "nY"` 对 R3 不执行。R2 要目标在那类能力上 ≥ L3，R1 要 ≥ L2
 - 撤销是真的：`antevoro undo [n]` 把分支拨回落地前，手的提交留在 `work/` 分支上不丢；分支被用户 checkout 时只在已跟踪文件干净时动；之后又前进过就拒绝自动拨回；撤销进经历、叫醒心智、战绩 +undo
-- `antevoro status`（手、预算、守卫、注意状态、感知、下次会醒）、`antevoro metrics [today|7d]`（每个有用决定背后的唤醒数、点头/完成、发现已知率、候选确认率、小目标支持率、每档投递的反应率与中位延迟、专注时第 2 档以上的投递数、旁路发现被标 B 的比例、每日整理连续成功的天数、心智与手的 token；计算与心智整理时读的"自省的账"是同一份）
+- `antevoro status`（停止中与否、手、预算、守卫、注意状态、感知、飞书三路、下次会醒）、`antevoro metrics [today|7d]`（每个有用决定背后的唤醒数、点头/完成、发现已知率、候选确认率、小目标支持率、每档投递的反应率与中位延迟、专注时第 2 档以上的投递数、旁路发现被标 B 的比例、每日整理连续成功的天数、心智与手的 token；计算与心智整理时读的"自省的账"是同一份）
 - 回放：`antevoro replay <wakeId>` 从心智线程在那次唤醒之前 `thread/fork` 一条临时线程（前文一致、工具一样、章程与模型可换），喂同一份态势摘要，工作目录是按当时渲染的 `world.md`、`known.md`，工具由 daemon 从记录应答、读类工具按当时的记忆与权威应答、不执行、不留痕；按要点对比工具调用序列，结论分一致、决定一致、决定不同，报告落在 `wakes/<wakeId>/`。改章程、换模型、查漂移的尺
+- 紧急停止（10-31）：`antevoro stop [为什么]` 打断正在进行的唤醒、停全部在跑的手，状态记在库里（重启仍停），徽章与 `status` 显示停止中；停着时不起任何唤醒（触发器不算触发过，解除后该响的立刻响）、不派手、不自动落地、你点的 Y 与 confirm 不执行（N、E、L、undo 照常）；`antevoro resume` 解除并叫醒心智看停着期间的信号。被你打断的唤醒不算断线
+- 飞书信号（10-31）：经 lark-cli 的用户身份只读轮询三路。日程（接下来 36 小时，15 分钟一次）进摘要给结构性预见，新日程、改时间、20 分钟内开始各一条信号；正在开的会（2 分钟一次）让注意状态永远算专注，散会后三分钟是空档；有人在群里 @ 你（5 分钟一次）是显著度 2 的信号，@所有人是 1，自己发的不算，按消息 id 去重。这些信号不自己叫醒心智，心智可以订阅。缺 scope 的那一路不跑，收件箱留一条带 `antevoro lark grant` 的状态，授完自动撤掉
+- 归来即停（10-31）：离开 10 分钟以上又回来，三分钟内是空档，正在跑的旁路手被安静地停掉（它看的是你离开前的快照），发一条 `user.returned`
 - 身体的刹车：唤醒 8 分钟没有任何进展即打断；整理失败 10 分钟后重试；模型连不上时非紧急唤醒按 10、20、40、80 分钟退避（封顶 2 小时），用户说话仍立刻尝试，收件箱留一条、恢复即撤；落不了地的 Y 也进经历、也叫醒心智；撤掉的决定条目顺手清 worktree；daemon 重启后在跑的手接回线程并续跑（超时从接回重算），刚派出还在起线程的手不算重启残留；心智线程坏了（网关连续 400 到 systemError）立刻换新线程并补跑那次唤醒，不算断线
 
 **端到端已验证：** 本地克隆上的完整链路；模拟仓库上跑了两轮，第二轮的第三幕走通了 R3：用户点名推 main → 心智申请 git L3（一条 decide）→ Y → 推送条目经对手复核（106 秒，理由四条、核过七项）→ 批量 Y 被拒 → `antevoro confirm 1` 预览后再 Y → 推送、后置条件、无撤销。对手探针三个构造案例全对（`experiments/adversary-probe/RESULTS.md`）。第一轮（`experiments/sim-shortlink/`，配合的用户）：33 次唤醒、10 只手、7 次落地全部正确。第二轮（`experiments/sim-round2/`，两个仓库、不配合的用户：N、E、undo、改 world.md、往 main 提交、away、整理换线程）：22 次唤醒、6 只手、2 次落地、1 次撤销拨回正确、权威两次自动降级两次经 decide 升回，用户写 prompt 0 次。两轮记录各在其目录的 `log.md`。
@@ -89,7 +94,7 @@ shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）�
 
 阶段 II 2026-10-30 17:49 起步（`~/work/corporate-web`，上限 L1 到 11-06）：第一天 7 次唤醒、2 只只读手、收件箱 4 条等反应、零次落地。暴露并修掉：只读手和心智的只读沙箱都读得到 appctl 令牌与 `~/.ssh`（禁读清单补齐并给所有只读线程）；重启后在跑的手没续跑挂到超时；心智线程被网关拒掉的 `content: null` reasoning 条目卡成每次 400（换新线程并补跑）；时刻显示成 UTC。
 
-**下一步：** 用户 10-31 定感知、自治、记忆先做完。第一批（感知免费层、旁路、睡醒补跑）与第二批（记忆的账与自省的账、`introspect`）已做，第二批的判据（每个有用决定背后的唤醒数逐周下降、整理连续 7 天成功）从 11-01 03:30 的整理起在真实库上验；第三批：lark-cli 的日历、会议、@ 信号，L4 范围机器化，归来即停，`antevoro stop`。阶段 II 第一周（到 11-06）同时在跑：对收件箱反应，首周判据（`docs/product-design.md` §3.4）在真实仓库上验。另：第 4 档的判断；unix socket 接口；`agent` 配方（GUI 落地）。
+**下一步：** 用户 10-31 定感知、自治、记忆先做完。三批当天做完：第一批感知免费层、旁路、睡醒补跑；第二批记忆的账与自省的账、`introspect`（判据从 11-01 03:30 的整理起在真实库上验）；第三批飞书三路信号、开会算专注、归来即停、L4 范围机器化、紧急停止。要用户做的：`antevoro lark grant` 授 `calendar:calendar.event:read` 与 `vc:meeting.meetingevent:read`。阶段 II 第一周（到 11-06）同时在跑：对收件箱反应，首周判据（`docs/product-design.md` §3.4）在真实仓库上验。另：第 4 档的判断；unix socket 接口；`agent` 配方（GUI 落地）。
 
 ## 开发
 
