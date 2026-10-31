@@ -5,7 +5,7 @@ import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
 import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
-import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
+import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, validateAgent, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
 import { bumpRecord, requireLevel, observeOnly, levelFor, downgrade, consecutiveAccepts } from './record.ts';
 import type { Workspace } from './workspace.ts';
@@ -35,6 +35,8 @@ export interface InboxDeps {
   adversary?: Adversary | null;                          // 对手复核
   autoLand?: (item: InboxItem, now: string) => Promise<{ ok: boolean; detail: string }>;   // L4：R1 动作不问就落地
   halted?: () => boolean;                                // 紧急停止中：不自动落地
+  allowedApps?: string[];                                // agent 配方允许操作的应用（bundle id）
+  accessibility?: () => boolean | null;                  // 感知助手有没有辅助功能权限（agent 配方要）
 }
 
 const FIXED_OPTIONS = ['都不对', '我自己说'];
@@ -285,6 +287,11 @@ export class Inbox implements InboxPort {
       if (!v.ok) return { ok: false, why: v.why };
       return { ok: true, prepared: { recipe: v.recipe, rLevel: 'R2', capability: 'messaging', badges: ['R2', '飞书'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, '\n可撤销：antevoro undo（发出 24 小时内撤回）'].join('\n').trim(), evidence: { intent, diff: v.recipe.text, verification: null, cwd: null } } };
     }
+    if (a.kind === 'agent') {
+      const v = validateAgent(this.d.allowedApps ?? [], this.d.accessibility?.() ?? null, a);
+      if (!v.ok) return { ok: false, why: v.why };
+      return { ok: true, prepared: { recipe: v.recipe, rLevel: 'R3', capability: 'desktop_gui', badges: ['R3', '桌面'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, '\nR3：要你单独 confirm，批量 Y 不执行；无撤销。执行时它会把这个应用带到前台按按钮、打字，你最好在旁边看着，antevoro stop 随时能停'].join('\n').trim(), evidence: { intent, diff: `应用：${v.recipe.appName}（${v.recipe.app}）\n任务：${v.recipe.task}\n后置条件：${v.recipe.expect}`, verification: null, cwd: null } } };
+    }
     if (a.kind === 'http') {
       const v = validateHttp(this.d.allowedHosts, a.method, a.url);
       if (!v.ok) return { ok: false, why: v.why };
@@ -394,5 +401,6 @@ function sameTarget(a: Recipe | null, b: Recipe): boolean {
   if (a.kind === 'http' && b.kind === 'http') return new URL(a.url).host === new URL(b.url).host;
   if (a.kind === 'fs.apply' && b.kind === 'fs.apply') return a.to === b.to;
   if (a.kind === 'lark.send' && b.kind === 'lark.send') return a.to === b.to;
+  if (a.kind === 'agent' && b.kind === 'agent') return a.app === b.app;
   return 'repo' in a && 'repo' in b && a.repo === b.repo;
 }

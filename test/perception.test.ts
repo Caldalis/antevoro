@@ -21,7 +21,7 @@ import type { Hand } from '../src/shared/types.ts';
 
 // 阶段 III 第一批（2026-10-31）：感知的免费层、注意状态升级、旁路手、睡醒补跑
 
-const CFG = { enabled: true, browser: true, excludedApps: ['1Password'], excludedHosts: ['bank.example'], sampleSeconds: 5, retentionDays: 14 };
+const CFG = { enabled: true, browser: true, titles: true, excludedApps: ['1Password'], excludedHosts: ['bank.example'], sampleSeconds: 5, retentionDays: 14 };
 function fresh() {
   const dir = mkdtempSync(join(tmpdir(), 'antevoro-perc-'));
   const store = new Store(join(dir, 's.sqlite'));
@@ -66,7 +66,7 @@ test('感知：助手的事件变成状态与活动账；排除名单里的应�
 test('注意状态：睡着或锁屏是离开；全屏和排除名单里的应用是专注；刚睡醒、刚解锁三分钟内是空档；助手采样过期就退回键鼠空闲', () => {
   const { store } = fresh();
   const now = new Date('2026-10-31T03:00:00Z');
-  const base = { alive: true, reason: null, idleSeconds: 5, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, sampleAt: '2026-10-31T02:59:50Z', front: { app: 'Cursor', bundle: 'c', excluded: false, fullscreen: false, title: null, host: null } };
+  const base = { alive: true, reason: null, idleSeconds: 5, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, accessibility: null, sampleAt: '2026-10-31T02:59:50Z', front: { app: 'Cursor', bundle: 'c', excluded: false, fullscreen: false, title: null, host: null } };
   assert.equal(deriveAttention(store, now, { ...base, locked: true }).state, 'away');
   assert.equal(deriveAttention(store, now, { ...base, asleep: true }).state, 'away');
   assert.equal(deriveAttention(store, now, { ...base, idleSeconds: 900 }).state, 'away');

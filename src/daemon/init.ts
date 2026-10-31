@@ -13,6 +13,7 @@ import { ENV_EXCLUDE } from './worktree.ts';
 export const CHARTER_SOURCE = fileURLToPath(new URL('../../charter/charter-v3.md', import.meta.url));
 export const HAND_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/hand-charter-v3.md', import.meta.url));
 export const ADVERSARY_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/adversary.md', import.meta.url));
+export const DESKTOP_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/desktop.md', import.meta.url));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 export const DEFAULT_GOAL_ID = 'goal-help';
@@ -47,6 +48,8 @@ roots = ["~/work"]
 [perception]
 enabled = true
 browser = true
+# 前台窗口标题要辅助功能权限（antevoro perception grant-accessibility，一次）；不想要设 false
+titles = true
 excluded_apps = ["1Password", "Bitwarden", "Passwords", "Keychain Access", "Wallet"]
 excluded_hosts = []
 
@@ -72,9 +75,10 @@ calendar_lookahead_hours = 36
 network_proxy = true
 allow_unix_sockets = []
 
-# http 配方允许请求的主机名（支持 *.example.com）。空即一律拒绝
+# http 配方允许请求的主机名（支持 *.example.com）；agent 配方（经辅助功能操作 GUI，R3）允许操作的应用 bundle id。都是空即一律拒绝
 [landing]
 allowed_hosts = []
+allowed_apps = []
 
 [guard]
 max_chief_wakes_per_hour = 4

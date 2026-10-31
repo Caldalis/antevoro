@@ -1,16 +1,21 @@
-// antevoro 的感知助手（architecture-v3 §1 感知进程的免权限层）。不申请任何系统权限：
+// antevoro 的感知助手（architecture-v3 §1 感知进程）。免权限层不申请任何系统权限：
 // 前台应用切换、睡眠与唤醒、锁屏与解锁来自 NSWorkspace 与分布式通知；键鼠空闲来自 CGEventSource；全屏来自窗口边界；
 // 浏览器当前标签只在用户已经授权过 Apple Events 时读（先静默查权限，绝不弹窗）。
+// 可选的辅助功能层（用户 antevoro perception grant-accessibility 之后）：前台窗口标题；以及 --desktop 模式下给 agent 配方当手脚（desktop.swift）。
 // 输出 NDJSON 到 stdout，一行一个事件；排除名单里的应用在这里就被抹掉，名字和标题都不出进程。
 import AppKit
 import Foundation
 import CoreGraphics
+import ApplicationServices
 
 struct Options {
   var sampleMs = 5000
   var excluded: [String] = []
   var browser = true
+  var titles = true
   var grantBrowser = false
+  var grantAccessibility = false
+  var desktop: String? = nil
 }
 var opts = Options()
 var args = Array(CommandLine.arguments.dropFirst())
@@ -21,6 +26,9 @@ while !args.isEmpty {
   case "--exclude": if let v = args.first { opts.excluded = v.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }; args.removeFirst() }
   case "--no-browser": opts.browser = false
   case "--grant-browser": opts.grantBrowser = true
+  case "--no-titles": opts.titles = false
+  case "--grant-accessibility": opts.grantAccessibility = true
+  case "--desktop": if let v = args.first { opts.desktop = v; args.removeFirst() }
   default: break
   }
 }
@@ -34,6 +42,23 @@ func emit(_ kind: String, _ fields: [String: Any] = [:]) {
     s.append("\n")
     out.write(s.data(using: .utf8)!)
   }
+}
+
+// 辅助功能权限：只查不问；问只在用户主动要求时（grant-accessibility）
+func axTrusted() -> Bool { AXIsProcessTrusted() }
+func axPrompt() -> Bool {
+  let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+  return AXIsProcessTrustedWithOptions(opts)
+}
+// 前台应用聚焦窗口的标题（要辅助功能权限）。读不到就算了
+func windowTitle(pid: pid_t) -> String? {
+  guard axTrusted() else { return nil }
+  let app = AXUIElementCreateApplication(pid)
+  var win: AnyObject?
+  guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win else { return nil }
+  var title: AnyObject?
+  guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success, let t = title as? String, !t.isEmpty else { return nil }
+  return String(t.prefix(160))
 }
 
 func isExcluded(name: String?, bundle: String?) -> Bool {
@@ -114,6 +139,8 @@ func grantBrowsers() {
   emit("browsers", ["browsers": states])
 }
 if opts.grantBrowser { grantBrowsers(); exit(0) }
+if opts.grantAccessibility { let r = axPrompt(); emit("grant", ["what": "accessibility", "result": r ? "granted" : "prompted"]); exit(0) }
+if let bundle = opts.desktop { runDesktop(bundle: bundle); exit(0) }
 
 // stdin 是 daemon 的命令通道：一行一条。grant-browser 让这个进程去弹授权框
 // stdin 关了就是 daemon 没了：跟着退出，不留孤儿进程
@@ -121,6 +148,7 @@ DispatchQueue.global(qos: .utility).async {
   while let line = readLine(strippingNewline: true) {
     let cmd = line.trimmingCharacters(in: .whitespaces)
     if cmd == "grant-browser" { DispatchQueue.main.async { grantBrowsers() } }
+    if cmd == "grant-accessibility" { DispatchQueue.main.async { let r = axPrompt(); emit("grant", ["what": "accessibility", "result": r ? "granted" : "prompted"]) } }
   }
   exit(0)
 }
@@ -143,10 +171,10 @@ center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, obje
 
 var browserStates: [String: String] = [:]
 for b in browsers.keys where ws.urlForApplication(withBundleIdentifier: b) != nil { browserStates[b] = opts.browser ? automationPermission(bundle: b, ask: false) : "off" }
-emit("hello", ["pid": ProcessInfo.processInfo.processIdentifier, "sample_ms": opts.sampleMs, "excluded": opts.excluded.count, "browsers": browserStates, "locked": screenLocked()])
+emit("hello", ["pid": ProcessInfo.processInfo.processIdentifier, "sample_ms": opts.sampleMs, "excluded": opts.excluded.count, "browsers": browserStates, "locked": screenLocked(), "ax": axTrusted()])
 
 func sample() {
-  var f: [String: Any] = ["idle_s": Int(idleSeconds()), "locked": screenLocked(), "asleep": asleep]
+  var f: [String: Any] = ["idle_s": Int(idleSeconds()), "locked": screenLocked(), "asleep": asleep, "ax": axTrusted()]
   if let app = ws.frontmostApplication {
     if isExcluded(name: app.localizedName, bundle: app.bundleIdentifier) {
       f["excluded"] = true
@@ -155,6 +183,7 @@ func sample() {
       f["bundle"] = app.bundleIdentifier ?? ""
       f["fullscreen"] = frontIsFullscreen(pid: app.processIdentifier)
       if let tab = browserTab(bundle: app.bundleIdentifier ?? "") { f["tab"] = tab }
+      else if opts.titles, let t = windowTitle(pid: app.processIdentifier) { f["title"] = t }
     }
   }
   emit("sample", f)

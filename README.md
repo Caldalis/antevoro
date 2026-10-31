@@ -20,7 +20,7 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 # 阶段门：所有目标、全部能力的权威不超过 L1，七天后自动解除（阶段 II 第一周只读）
 ./bin/antevoro guard ceiling L1 7d 阶段 II 首周只读
 ./bin/antevoro guard                   # 守卫现值；guard set <键> <JSON> 改一条
-./bin/antevoro perception              # 感知助手：前台、锁屏、空闲、浏览器授权状态；perception grant-browser 给浏览器标签授权（唯一会弹系统框的时刻）
+./bin/antevoro perception              # 感知助手：前台、锁屏、空闲、授权状态；perception grant-browser 给浏览器标签授权，grant-accessibility 给窗口标题与 agent 配方授辅助功能权限（会弹系统框的两个时刻）
 ./bin/antevoro lark                    # 飞书三路信号（日程、会议、@ 你）的状态；lark grant 授缺的 scope（打开飞书授权页点一次同意）
 ./bin/antevoro stop 为什么 / resume     # 紧急停止：打断心智、停全部手，此后不唤醒、不派手、不落地，直到 resume
 
@@ -63,11 +63,12 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 - 密钥与常驻：模型 key 放 `~/.antevoro/secrets/<环境变量名>`（0600，`antevoro secrets set` 从 stdin 写），daemon 只把它交给 app-server 的进程环境，自己的环境里没有，手、机器验证、shell 配方拿不到，`secrets/` 也在禁读清单里；产品 CODEX_HOME 带全局 `shell_environment_policy`，心智与对手的 shell 里也 env 不出 key；心智、对手、回放这三种只读线程还带同一份凭据禁读清单（命名权限档），只读沙箱本身挡不住 `cat ~/.ssh`（10-30 实测）。`antevoro service install` 装成 launchd 用户代理（`KeepAlive`，plist 不含 key），daemon 自己写轮转日志，没接住的异常退出让 launchd 重拉
 - 目标的账：每次唤醒 daemon 算出哪个小目标试用到期、哪个像做完了、哪个总目标两周没有被接受的产出、哪个可以提议升级，写进摘要让心智处理
 - 记忆的账与自省的账（阶段 III 第二批，10-31）：每日整理的摘要多两节，由 daemon 算好的事实。记忆的账：30 天没被回想且可信度低于 0.7 的、来源引用（手、条目、经历、文件路径）已不存在的、同一标签下文字相近却一条多了否定或数字不同的候选对、取代链到了第几版、各层体积与库大小；自省的账：近 7 天唤醒数与没做任何决定的唤醒（按谁叫醒的分）、每个有用决定背后的唤醒数并和上周比、整理连续成功了几天、发出一天没人理的条目、每档投递的反应率与中位延迟、你通常几点看收件箱与现有的安静时段。daemon 只算不判：归档、取代、降可信度、取消触发器、提议 `quietHours` 都仍是心智经工具做的决定，章程整理一节写明每类账该动什么。平时心智用只读工具 `introspect(what, days)` 看同一份，你用 `antevoro memory review` 与 `antevoro metrics`
-- 感知（阶段 III 第一批，10-31）：`perception/main.swift` 是一个不申请任何系统权限的助手，daemon 首次启动用 `xcrun swiftc` 编到 `~/.antevoro/bin/` 并监护；报前台应用、睡眠与唤醒、锁屏与解锁、键鼠空闲、全屏、浏览器当前标签（只在授过自动化权限时读，先静默查，绝不弹窗）。排除名单（`[perception] excluded_apps`，默认密码管理器等）在助手里生效，被排除的应用连名字都不出进程。注意状态升到应用级：睡着、锁屏是离开，全屏或排除应用在前台是专注，刚睡醒、刚解锁是空档；活动账按分钟聚合进摘要（在哪些应用、站点、标签上花了多少分钟），保留 14 天。旁路手 `sidecar`：你正在改仓库时，心智可派手到你此刻工作状态的快照（含未提交改动）里跑测试、类型检查，快照可写但 commit 不了、用完即删，产物只能是 finding，`publish(decide)` 直接拒，档位最高 2；文件改动信号同一文件 10 分钟只报一次。睡醒：心智的超时从醒来重算、断线计数清零、被推迟的整理立刻补，出过错时先对网关做 TCP 握手，连不上就再等
+- CLI 经 unix socket（10-31）：`~/.antevoro/antevoro.sock`，一行一条 JSON-RPC（request、signal、ping），请求同步拿回执；daemon 不在跑时退回 `spool/` 文件队列，它一起来就先处理。桌面壳接同一个口
+- 感知（阶段 III 第一批，10-31）：`perception/main.swift` 是一个不申请任何系统权限的助手，daemon 首次启动用 `xcrun swiftc` 编到 `~/.antevoro/bin/` 并监护；报前台应用、睡眠与唤醒、锁屏与解锁、键鼠空闲、全屏、浏览器当前标签（只在授过自动化权限时读，先静默查，绝不弹窗）、前台窗口标题（只在授过辅助功能权限时读，`antevoro perception grant-accessibility`，10-31）。排除名单（`[perception] excluded_apps`，默认密码管理器等）在助手里生效，被排除的应用连名字都不出进程。注意状态升到应用级：睡着、锁屏是离开，全屏或排除应用在前台是专注，刚睡醒、刚解锁是空档；活动账按分钟聚合进摘要（在哪些应用、站点、标签上花了多少分钟），保留 14 天。旁路手 `sidecar`：你正在改仓库时，心智可派手到你此刻工作状态的快照（含未提交改动）里跑测试、类型检查，快照可写但 commit 不了、用完即删，产物只能是 finding，`publish(decide)` 直接拒，档位最高 2；文件改动信号同一文件 10 分钟只报一次。睡醒：心智的超时从醒来重算、断线计数清零、被推迟的整理立刻补，出过错时先对网关做 TCP 握手，连不上就再等
 - 梯子四档都有投递器：1 环境（`state/badge.txt`）、2 空档一行（`antevoro hook zsh` 的 precmd 钩子，只读文件，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
 - 默认总目标"帮助我"安装即有；用户立的目标并列
 - 工作区信号源：用户工作树里的文件改动、新提交；外部看护进程可往 `spool/` 投任意信号（如 CI 失败），下次唤醒的摘要里有"其他信号"一节
-- 落地配方七种：`git.merge`（R1，手的工作分支快进到出发分支）、`fs.apply`（R1，副本搬回普通目录）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）、`lark.send`（R2，以 lark-cli 的机器人身份发给用户会话列表里的群或人，24 小时内可撤回）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威
+- 落地配方八种：`git.merge`（R1，手的工作分支快进到出发分支）、`fs.apply`（R1，副本搬回普通目录）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）、`lark.send`（R2，以 lark-cli 的机器人身份发给用户会话列表里的群或人，24 小时内可撤回）、`agent`（R3，无撤销，10-31：在你 `[landing] allowed_apps` 允许的某个应用里，感知助手以 `--desktop` 模式只伺候那一个应用，一条临时线程用六个 gui 工具按按钮、打字做一件事，做成的标志是界面上出现一段文字、由 daemon 自己核对；要辅助功能权限，desktop_gui 默认 L0 要你手动调到 L3；计算器上 12 × 3 真跑通）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威
 - 对手复核：R3 必过、R2 按 `adversaryR2Rate` 抽检、R1 只在目标快升 L4 时；另一家模型（`[models.adversary]`）起一次性只读线程，只拿配方、任务、diff 与 daemon 的测试结果，不拿手的报告，用 `verdict` 工具交裁决；通过带"对手✓"徽章，否决则不端给用户、战绩 +adversaryReject、相关能力降一级
 - R3 要单独确认：`antevoro confirm <n>` 打印配方、要推的提交或命令、对手的理由，再读一次 Y 才执行；`react "nY"` 对 R3 不执行。R2 要目标在那类能力上 ≥ L3，R1 要 ≥ L2
 - 撤销是真的：`antevoro undo [n]` 把分支拨回落地前，手的提交留在 `work/` 分支上不丢；分支被用户 checkout 时只在已跟踪文件干净时动；之后又前进过就拒绝自动拨回；撤销进经历、叫醒心智、战绩 +undo
@@ -94,7 +95,7 @@ shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）�
 
 阶段 II 2026-10-30 17:49 起步（`~/work/corporate-web`，上限 L1 到 11-06）：第一天 7 次唤醒、2 只只读手、收件箱 4 条等反应、零次落地。暴露并修掉：只读手和心智的只读沙箱都读得到 appctl 令牌与 `~/.ssh`（禁读清单补齐并给所有只读线程）；重启后在跑的手没续跑挂到超时；心智线程被网关拒掉的 `content: null` reasoning 条目卡成每次 400（换新线程并补跑）；时刻显示成 UTC。
 
-**下一步：** 用户 10-31 定感知、自治、记忆先做完。三批当天做完：第一批感知免费层、旁路、睡醒补跑；第二批记忆的账与自省的账、`introspect`（判据从 11-01 03:30 的整理起在真实库上验）；第三批飞书三路信号、开会算专注、归来即停、L4 范围机器化、紧急停止。要用户做的：`antevoro lark grant` 授 `calendar:calendar.event:read` 与 `vc:meeting.meetingevent:read`。阶段 II 第一周（到 11-06）同时在跑：对收件箱反应，首周判据（`docs/product-design.md` §3.4）在真实仓库上验。另：第 4 档的判断；unix socket 接口；`agent` 配方（GUI 落地）。
+**下一步：** 用户 10-31 定感知、自治、记忆先做完。三批当天做完：第一批感知免费层、旁路、睡醒补跑；第二批记忆的账与自省的账、`introspect`（判据从 11-01 03:30 的整理起在真实库上验）；第三批飞书三路信号、开会算专注、归来即停、L4 范围机器化、紧急停止。第四批（更晚）补了三件后置项：unix socket 接口、窗口标题与辅助功能授权、`agent` 配方与桌面模式。要用户做的：`antevoro lark grant` 授 `calendar:calendar.event:read` 与 `vc:meeting.meetingevent:read`；`antevoro perception grant-accessibility` 给助手授辅助功能权限。剩：截图、闲时接管、桌面壳的推送订阅。阶段 II 第一周（到 11-06）同时在跑：对收件箱反应，首周判据（`docs/product-design.md` §3.4）在真实仓库上验。另：第 4 档的判断；unix socket 接口；`agent` 配方（GUI 落地）。
 
 ## 开发
 

@@ -184,7 +184,7 @@ test('停全部手与只停旁路手：在跑的被 interrupt、标 stopped、�
 test('注意状态：开会永远算专注；刚回来三分钟内是空档', () => {
   const { store } = fresh();
   const now = new Date('2026-10-31T03:00:00Z');
-  const base = { alive: true, reason: null, idleSeconds: 900, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, sampleAt: '2026-10-31T02:59:50Z', front: { app: 'Feishu', bundle: 'f', excluded: false, fullscreen: false, title: null, host: null } };
+  const base = { alive: true, reason: null, idleSeconds: 900, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, accessibility: null, sampleAt: '2026-10-31T02:59:50Z', front: { app: 'Feishu', bundle: 'f', excluded: false, fullscreen: false, title: null, host: null } };
   assert.equal(deriveAttention(store, now, base).state, 'away', '空闲 15 分钟');
   assert.equal(deriveAttention(store, now, base, true).state, 'focused', '在开会：键盘不动也不算离开');
   assert.equal(deriveAttention(store, now, { ...base, locked: true }, true).state, 'focused');

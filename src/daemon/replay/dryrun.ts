@@ -81,7 +81,7 @@ export class DryRun {
     if (tool === 'publish' && a.type === 'decide') {
       const action = a.action as { kind?: string; undo_cmd?: string | null } | null | undefined;
       if (action?.kind) {
-        const capability: Capability = action.kind === 'shell' ? 'terminal' : action.kind === 'http' ? 'browser' : action.kind === 'lark.send' ? 'messaging' : 'git';
+        const capability: Capability = action.kind === 'shell' ? 'terminal' : action.kind === 'http' ? 'browser' : action.kind === 'lark.send' ? 'messaging' : action.kind === 'agent' ? 'desktop_gui' : 'git';
         const r1 = action.kind === 'git.branch.delete';
         need = { capability, level: r1 ? 'L2' : 'L3', doing: `端出 ${r1 ? 'R1' : action.kind === 'shell' && action.undo_cmd ? 'R2' : 'R2 或 R3'} 的动作` };
       } else if (a.hand_id) need = { capability: 'files_code', level: 'L2', doing: '端出 R1 的动作' };
@@ -163,6 +163,7 @@ function sketchRecipe(action: Record<string, unknown>): Recipe {
   if (kind === 'http') return { kind: 'http', method: String(action.method ?? 'GET'), url: String(action.url ?? 'http://invalid'), body: null, expectStatus: null };
   if (kind === 'git.push') return { kind: 'git.push', repo, remote: String(action.remote ?? 'origin'), branch: String(action.branch ?? ''), localSha: '', remoteSha: null, shared: true } as Recipe;
   if (kind === 'lark.send') return { kind: 'lark.send', to: String(action.chat_id ?? action.user_id ?? action.chat ?? ''), toName: '', toKind: 'chat', text: String(action.text ?? '') };
+  if (kind === 'agent') return { kind: 'agent', app: String(action.app ?? ''), appName: String(action.app ?? ''), task: String(action.task ?? ''), expect: String(action.expect ?? ''), expectRole: null, maxSteps: 40, timeoutSec: 300 };
   return { kind: 'git.branch.delete', repo, branch: String(action.branch ?? ''), sha: '' } as Recipe;
 }
 

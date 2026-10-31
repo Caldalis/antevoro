@@ -9,7 +9,7 @@ export interface ModelRole { model: string; provider: string; effort?: 'low' | '
 export interface NudgeConfig { tier3: 'lark' | 'notification'; larkChatId: string | null; larkUserId: string | null }
 
 // 感知的免费层（product-design §4.2、architecture §4.6）：前台应用、睡眠与锁屏、键鼠空闲、浏览器标签。排除名单里的应用不产生任何信号
-export interface PerceptionConfig { enabled: boolean; browser: boolean; excludedApps: string[]; excludedHosts: string[]; sampleSeconds: number; retentionDays: number }
+export interface PerceptionConfig { enabled: boolean; browser: boolean; titles: boolean; excludedApps: string[]; excludedHosts: string[]; sampleSeconds: number; retentionDays: number }
 export const DEFAULT_EXCLUDED_APPS = ['1Password', 'Bitwarden', 'Passwords', 'Keychain Access', 'Wallet'];
 
 // 飞书信号源（阶段 III 第三批，经 lark-cli 用户身份只读）：日程给结构性预见，会议给注意状态，@ 你给心智订阅。缺 scope 就那一路不跑并在收件箱说明
@@ -24,7 +24,7 @@ export interface AntevoroConfig {
   perception: PerceptionConfig;
   lark: LarkConfig;
   hands: { networkProxy: boolean; allowUnixSockets: string[] };   // 手的网络经沙箱代理（D62）；要给手开 Docker 之类的 unix socket 自己列
-  landing: { allowedHosts: string[] };      // http 配方允许请求的主机；空即一律拒
+  landing: { allowedHosts: string[]; allowedApps: string[] };      // http 配方允许请求的主机、agent 配方允许操作的应用（bundle id）；空即一律拒
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
 }
 
@@ -69,6 +69,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
     perception: {
       enabled: perception.enabled !== false,
       browser: perception.browser !== false,
+      titles: perception.titles !== false,
       // 旧配置把排除名单写在 [workspaces] 下：两处都认，默认名单总在
       excludedApps: [...new Set([...DEFAULT_EXCLUDED_APPS, ...strs(ws.excluded_apps), ...strs(perception.excluded_apps)])],
       excludedHosts: strs(perception.excluded_hosts),
@@ -80,7 +81,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       calendarLookaheadHours: num(lark.calendar_lookahead_hours, 1, 36), calendarEveryMin: num(lark.calendar_every_min, 1, 15), meetingsEverySec: num(lark.meetings_every_sec, 30, 120), mentionsEveryMin: num(lark.mentions_every_min, 1, 5),
     },
     hands: { networkProxy: hands.network_proxy !== false, allowUnixSockets: strs(hands.allow_unix_sockets) },
-    landing: { allowedHosts: strs(landing.allowed_hosts) },
+    landing: { allowedHosts: strs(landing.allowed_hosts), allowedApps: strs(landing.allowed_apps) },
     guard,
   };
 }

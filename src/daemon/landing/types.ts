@@ -11,9 +11,11 @@ export interface HttpRecipe { kind: 'http'; method: string; url: string; body: s
 // 副本 → 原目录（普通目录的手）。base：建副本时原目录里这些文件的哈希，落地前核对用户没动过
 export interface FsApplyRecipe { kind: 'fs.apply'; from: string; to: string; modified: string[]; created: string[]; deleted: string[]; base: Record<string, string>; snapshotDir: string }
 export interface LarkSendRecipe { kind: 'lark.send'; to: string; toName: string; toKind: 'chat' | 'user'; text: string }
+// agent（阶段 V 的 GUI 落地，2026-10-31 做实）：在一个应用里经辅助功能树做一件事。R3、无撤销、desktop_gui；应用要在 [landing] allowed_apps 里
+export interface AgentRecipe { kind: 'agent'; app: string; appName: string; task: string; expect: string; expectRole: string | null; maxSteps: number; timeoutSec: number }
 export interface GoalPatchRecipe { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> }
 export interface GuardSetRecipe { kind: 'guard.set'; key: string; value: unknown }
-export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | FsApplyRecipe | LarkSendRecipe | GoalPatchRecipe | GuardSetRecipe;
+export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | FsApplyRecipe | LarkSendRecipe | AgentRecipe | GoalPatchRecipe | GuardSetRecipe;
 
 export interface GitResetUndo { kind: 'git.reset'; repo: string; branch: string; to: string; from: string; workBranch: string | null }
 export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
@@ -34,6 +36,7 @@ export function recipeCapability(r: Recipe): Capability | null {
     case 'shell': return 'terminal';
     case 'http': return 'browser';
     case 'lark.send': return 'messaging';
+    case 'agent': return 'desktop_gui';
     default: return null;
   }
 }
@@ -45,6 +48,7 @@ export function defaultRLevel(r: Recipe): RLevel {
     case 'shell': return r.undoCmd ? 'R2' : 'R3';   // 有撤销命令且对手认可才算 R2；对手不认可由 inbox 抬回 R3
     case 'http': return 'R3';
     case 'lark.send': return 'R2';   // 发出后 24 小时内能撤回
+    case 'agent': return 'R3';       // 点过的按钮收不回
   }
 }
 
@@ -60,6 +64,7 @@ export function describeRecipe(r: Recipe): string {
     case 'http': return `${r.method} ${r.url}${r.body ? `\n请求体：${r.body.slice(0, 500)}` : ''}；无撤销`;
     case 'fs.apply': return `把副本里的改动搬回 ${r.to}：改 ${r.modified.length}、新增 ${r.created.length}、删 ${r.deleted.length} 个文件（${[...r.modified, ...r.created, ...r.deleted].slice(0, 8).join('、')}${r.modified.length + r.created.length + r.deleted.length > 8 ? ' …' : ''}）`;
     case 'lark.send': return `以机器人身份发飞书消息给 ${r.toName}（${r.toKind === 'user' ? '私聊' : '群'} ${r.to}）：\n${r.text.slice(0, 500)}${r.text.length > 500 ? ' …' : ''}`;
+    case 'agent': return `在 ${r.appName}（${r.app}）里经辅助功能做：${r.task}\n后置条件：界面上出现${r.expectRole ? ` ${r.expectRole}` : ''}含「${r.expect}」的元素；最多 ${r.maxSteps} 步、${r.timeoutSec} 秒；无撤销`;
     case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
     case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
   }
@@ -94,6 +99,7 @@ export function parseRecipe(raw: string | null | undefined): Recipe | null {
         ? { kind: 'fs.apply', from: s('from')!, to: s('to')!, modified: strs('modified')!, created: strs('created')!, deleted: strs('deleted')!, base: r.base as Record<string, string>, snapshotDir: s('snapshotDir')! } : null;
     }
     case 'lark.send': return s('to') && s('toName') && s('text') && (r.toKind === 'chat' || r.toKind === 'user') ? { kind: 'lark.send', to: s('to')!, toName: s('toName')!, toKind: r.toKind, text: s('text')! } : null;
+    case 'agent': return s('app') && s('task') && s('expect') ? { kind: 'agent', app: s('app')!, appName: s('appName') ?? s('app')!, task: s('task')!, expect: s('expect')!, expectRole: s('expectRole'), maxSteps: typeof r.maxSteps === 'number' ? r.maxSteps : 40, timeoutSec: typeof r.timeoutSec === 'number' ? r.timeoutSec : 300 } : null;
     case 'goal.patch': return s('goalId') && r.patch && typeof r.patch === 'object' ? { kind: 'goal.patch', goalId: s('goalId')!, patch: r.patch as Record<string, unknown> } : null;
     case 'guard.set': return s('key') ? { kind: 'guard.set', key: s('key')!, value: r.value } : null;
     default: return null;

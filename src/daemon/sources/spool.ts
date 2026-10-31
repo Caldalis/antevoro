@@ -38,7 +38,7 @@ export interface GuardSetRequest { kind: 'guard_set'; id: string; values: Record
 // 回放一次唤醒（§11）：同一份摘要在临时线程重跑，工具 dry-run；可换章程、换模型
 export interface ReplayRequest { kind: 'replay'; id: string; wakeId: string; charterPath: string | null; model: string | null; seed: 'fork' | 'fresh' | null }
 
-export interface PerceptionGrantRequest { kind: 'perception_grant'; id: string }
+export interface PerceptionGrantRequest { kind: 'perception_grant'; id: string; what?: 'browser' | 'accessibility' }
 // 紧急停止与解除（architecture §11）：停全部手、打断心智、不再唤醒，直到 resume
 export interface HaltRequest { kind: 'halt'; id: string; why: string }
 export interface ResumeRequest { kind: 'resume'; id: string }
@@ -115,9 +115,19 @@ export class SpoolSource {
   }
 }
 
+// socket 与 spool 共用同一套解析：socket 来的请求也要过这一道
+export function parseRequest(raw: Record<string, unknown>): SpoolRequest | null {
+  if (typeof raw.kind !== 'string' || !(raw.kind in PARSERS)) return null;
+  return PARSERS[raw.kind as keyof typeof PARSERS]!(raw);
+}
+export function parseSignal(raw: unknown): SpoolSignal | null {
+  const s = toSignal(raw, 'sock');
+  return s ? { source: s.source, type: s.type, summary: s.summary, salience: s.salience, ...(s.key ? { key: s.key } : {}) } : null;
+}
+
 const PARSERS: Record<SpoolRequest['kind'], (r: Record<string, unknown>) => SpoolRequest | null> = {
   react: toReactRequest, goal_add: toGoalAddRequest, undo: toUndoRequest, goal_patch: toGoalPatchRequest, confirm: toConfirmRequest, replay: toReplayRequest, guard_set: toGuardSetRequest,
-  perception_grant: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'perception_grant', id: r.id } : null),
+  perception_grant: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'perception_grant', id: r.id, what: r.what === 'accessibility' ? 'accessibility' : 'browser' } : null),
   halt: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'halt', id: r.id, why: typeof r.why === 'string' ? r.why.slice(0, 500) : '' } : null),
   resume: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'resume', id: r.id } : null),
 };

@@ -15,6 +15,7 @@ export function renderConfirm(item: InboxItem): string {
   if (r?.kind === 'shell') L.push('## 命令', `cwd: ${r.cwd}`, `$ ${r.cmd}`, r.undoCmd ? `撤销：$ ${r.undoCmd}` : '没有撤销命令', '');
   if (r?.kind === 'http') L.push('## 请求', `${r.method} ${r.url}`, r.body ?? '（无请求体）', '');
   if (r?.kind === 'lark.send') L.push('## 消息', `收件人：${r.toName}（${r.to}）`, r.text, '');
+  if (r?.kind === 'agent') L.push('## 桌面操作', `应用：${r.appName}（${r.app}）`, `任务：${r.task}`, `做成的标志：界面上出现含「${r.expect}」的${r.expectRole ?? '元素'}`, `上限：${r.maxSteps} 步、${r.timeoutSec} 秒。执行时它会把这个应用带到前台、按按钮、打字；你最好在旁边看着，antevoro stop 随时能停。点过的东西收不回`, '');
   const a = item.adversary;
   L.push('## 对手');
   if (!a) L.push('（没有裁决：这条不能执行）');

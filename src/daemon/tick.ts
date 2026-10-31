@@ -24,7 +24,8 @@ import { SidecarManager } from './sidecar.ts';
 import { Reachability, gatewayHostFrom } from './reachability.ts';
 import { setHandNetworkPolicy } from '../codex/permissions.ts';
 import { loadSecrets } from './secrets.ts';
-import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
+import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type SpoolRequest, type SpoolSignal } from './sources/spool.ts';
+import { SocketServer } from './socket.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { LarkSources } from './sources/lark.ts';
 import { Workspace } from './workspace.ts';
@@ -33,7 +34,8 @@ import { reviewGoals } from './goals-review.ts';
 import { reviewMemory } from './memory-review.ts';
 import { readHalt, halt, resume, type HaltState } from './halt.ts';
 import { introspect } from './introspection.ts';
-import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE } from './init.ts';
+import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE, DESKTOP_CHARTER_SOURCE } from './init.ts';
+import { GuiAgent } from './desktop.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
 
@@ -72,9 +74,11 @@ export class Daemon {
   private hands!: HandManager;
   private adversary!: Adversary;
   private replay!: Replay;
+  private gui!: GuiAgent;
   private executors!: Executors;
   private triggers: TriggerPort;
   private spool: SpoolSource;
+  private socket: SocketServer;
   private sources: WorkspaceSources;
   private lark: LarkSources;
   private tickTimer: NodeJS.Timeout | null = null;
@@ -110,10 +114,11 @@ export class Daemon {
     this.inbox = new Inbox({
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, log: this.log,
       snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
-      halted: () => this.halt !== null,
+      halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, accessibility: () => this.perception.snapshot().accessibility,
     });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
-    this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r); });
+    this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r).then((reply) => writeAtomic(join(repliesDir(join(this.home, 'spool')), `${r.id}.json`), JSON.stringify(reply))); });
+    this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s) });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
     this.lark = new LarkSources({ home: this.home, config: this.cfg.lark, store: this.store, bus: this.bus, log: this.log });
   }
@@ -166,6 +171,7 @@ export class Daemon {
     this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: firstRun ? 'antevoro 第一次启动' : 'daemon 重启了', salience: 2 });
     this.pollSpool();
     this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
+    this.socket.start();
     this.scheduleTick(1000);
   }
 
@@ -182,6 +188,9 @@ export class Daemon {
     if (this.adversary) this.adversary.swap(this.appServer);
     else this.adversary = new Adversary({ appServer: this.appServer, config: this.cfg, charterPath: ADVERSARY_CHARTER_SOURCE, log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     (this.inbox as unknown as { d: { adversary: Adversary | null } }).d.adversary = this.adversary;
+    if (this.gui) this.gui.swap(this.appServer);
+    else this.gui = new GuiAgent({ appServer: this.appServer, config: this.cfg, store: this.store, charterPath: DESKTOP_CHARTER_SOURCE, helperPath: () => this.perception.helperPath(), repos: () => this.workspace.repos().map((r) => r.path), halted: () => this.halt !== null, log: this.log });
+    this.executors.agent = (recipe, ref) => this.gui.run(recipe, ref);
     if (this.replay) this.replay.swap(this.appServer);
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     this.hands = new HandManager({
@@ -191,7 +200,7 @@ export class Daemon {
   }
 
   private wireAppServer(): void {
-    this.appServer.onServerRequest('item/tool/call', async (p) => this.adversary.onToolCall(p) ?? this.replay.onToolCall(p) ?? (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
+    this.appServer.onServerRequest('item/tool/call', async (p) => this.adversary.onToolCall(p) ?? this.replay.onToolCall(p) ?? (await this.gui.onToolCall(p)) ?? (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
     this.appServer.onServerRequest('item/tool/requestUserInput', (p) => this.hands.onUserInputRequest(p));
     for (const m of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'applyPatchApproval', 'execCommandApproval']) {
       this.appServer.onServerRequest(m, () => ({ decision: 'decline' }));
@@ -233,6 +242,7 @@ export class Daemon {
     if (this.tickTimer) clearTimeout(this.tickTimer);
     if (this.spoolTimer) clearInterval(this.spoolTimer);
     this.memWatcher?.close();
+    this.socket.stop();
     this.perception.stop();
     this.sources.stop();
     this.appServer?.stop();
@@ -242,7 +252,16 @@ export class Daemon {
 
   // ---- 外部请求：反应、立目标 ----
 
-  private async handleRequest(req: SpoolRequest): Promise<void> {
+  // CLI 经 socket 投的信号：和 spool 文件一样进总线，下一拍处理
+  private acceptSignal(s: SpoolSignal): { ok: boolean; id: string } {
+    const id = `sock-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    this.bus.emit({ id, ts: new Date().toISOString(), source: s.source, type: s.type, ...(s.key ? { key: s.key } : {}), summary: s.summary.slice(0, 2000), salience: s.salience });
+    if (s.salience >= 2) this.scheduleTick(200);
+    return { ok: true, id };
+  }
+
+  // 请求的回执：socket 的调用方直接拿到；spool 的调用方由 SpoolSource 写回执文件
+  private async handleRequest(req: SpoolRequest): Promise<unknown> {
     let reply: unknown;
     try {
       const deps = this.reactionDeps();
@@ -271,7 +290,7 @@ export class Daemon {
         if (o.ok) syncConsolidationTrigger(this.store, this.guard, new Date());
         reply = o;
       } else if (req.kind === 'perception_grant') {
-        reply = this.perception.requestBrowserGrant();
+        reply = req.what === 'accessibility' ? this.perception.requestAccessibilityGrant() : this.perception.requestBrowserGrant();
       } else if (req.kind === 'halt') {
         reply = await this.applyHalt(req.why);
       } else if (req.kind === 'resume') {
@@ -287,10 +306,11 @@ export class Daemon {
     } catch (e) {
       reply = [{ itemId: '', title: '', reaction: '', ok: false, detail: `daemon 出错：${e instanceof Error ? e.message : String(e)}` }];
     }
-    writeAtomic(join(repliesDir(join(this.home, 'spool')), `${req.id}.json`), JSON.stringify(reply));
+    return reply;
   }
 
   private async applyHalt(why: string): Promise<{ ok: boolean; detail: string }> {
+    await this.gui?.stopAll();
     const r = await halt({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: this.halt }, why);
     this.halt = r.state;
     this.inbox.renderBadge();
@@ -358,6 +378,7 @@ export class Daemon {
 
   private scheduleTick(ms: number): void {
     if (this.stopped) return;
+    if (this.tickTimer) clearTimeout(this.tickTimer);
     this.tickTimer = setTimeout(() => void this.tick(), ms);
   }
 

@@ -54,7 +54,7 @@ export function describePerception(p: (PerceptionSnapshot & { writtenAt?: string
   if (!p.alive) return `感知：助手没在跑${p.reason ? `（${p.reason}）` : ''}，注意状态只靠键鼠空闲`;
   const front = !p.front ? '未知' : p.front.excluded ? '排除名单里的应用' : `${p.front.app}${p.front.fullscreen ? '（全屏）' : ''}${p.front.host ? `（${p.front.host}）` : ''}`;
   const browsers = Object.entries(p.browsers).map(([b, s]) => `${b.split('.').pop()} ${s === 'granted' ? '已授权' : s === 'not-running' ? '没开' : s === 'off' ? '关' : '未授权'}`).join('，');
-  return `感知：助手在跑；前台 ${front}；${p.locked ? '锁屏' : '没锁屏'}${p.idleSeconds !== null ? `，空闲 ${p.idleSeconds} 秒` : ''}${p.lastWakeAt ? `；上次睡醒 ${localTime(p.lastWakeAt)}` : ''}${browsers ? `；浏览器：${browsers}` : ''}`;
+  return `感知：助手在跑；前台 ${front}${p.front?.title && !p.front.host ? `「${p.front.title.slice(0, 40)}」` : ''}；${p.locked ? '锁屏' : '没锁屏'}${p.idleSeconds !== null ? `，空闲 ${p.idleSeconds} 秒` : ''}${p.lastWakeAt ? `；上次睡醒 ${localTime(p.lastWakeAt)}` : ''}${browsers ? `；浏览器：${browsers}` : ''}；辅助功能 ${p.accessibility === null ? '未知' : p.accessibility ? '已授权' : '未授权'}`;
 }
 
 export function readLark(home: string): LarkSnapshot | null {

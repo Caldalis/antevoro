@@ -14,6 +14,7 @@ import type { PerceptionConfig } from '../shared/config.ts';
 // 它不在也能活：注意状态退回只看键鼠空闲，睡醒改由 sysctl 的 kern.waketime 探。
 
 export const HELPER_SOURCE = fileURLToPath(new URL('../../perception/main.swift', import.meta.url));
+export const DESKTOP_SOURCE = fileURLToPath(new URL('../../perception/desktop.swift', import.meta.url));
 
 export interface Front { app: string; bundle: string; excluded: boolean; fullscreen: boolean; title: string | null; host: string | null }
 export interface PerceptionSnapshot {
@@ -27,6 +28,7 @@ export interface PerceptionSnapshot {
   lastWakeAt: string | null;
   lastUnlockAt: string | null;
   browsers: Record<string, string>; // bundle → granted | denied | not-running | would-prompt | off
+  accessibility: boolean | null;    // 辅助功能权限（窗口标题、agent 配方要它）；null 不知道
   sampleAt: string | null;
 }
 export interface ActivitySummary {
@@ -45,10 +47,11 @@ const RESTART_BACKOFF_MS = [5_000, 30_000, 120_000, 300_000];
 
 export class Perception {
   private d: PerceptionDeps;
+  private binPath: string | null = null;
   private proc: ChildProcess | null = null;
   private crashes = 0;
   private stopped = false;
-  private state: PerceptionSnapshot = { alive: false, reason: null, front: null, idleSeconds: null, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, sampleAt: null };
+  private state: PerceptionSnapshot = { alive: false, reason: null, front: null, idleSeconds: null, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, accessibility: null, sampleAt: null };
   private buckets = new Map<string, { minute: string; app: string; host: string | null; title: string | null; seconds: number }>();
   private lastFlushMinute = '';
   private lastPrune = 0;
@@ -63,6 +66,7 @@ export class Perception {
     if (!this.d.config.enabled) { this.state.reason = '配置关掉了（[perception] enabled = false）'; this.d.log('[perception] disabled by config'); this.writeState(0); return; }
     const bin = buildHelper(this.d.home, this.d.log);
     if (!bin.ok) { this.state.reason = bin.why; this.d.log(`[perception] helper unavailable: ${bin.why}`); this.writeState(0); return; }
+    this.binPath = bin.path;
     this.spawnHelper(bin.path);
   }
 
@@ -76,7 +80,7 @@ export class Perception {
 
   private spawnHelper(path: string): void {
     const c = this.d.config;
-    const args = ['--sample-ms', String(c.sampleSeconds * 1000), '--exclude', c.excludedApps.join(','), ...(c.browser ? [] : ['--no-browser'])];
+    const args = ['--sample-ms', String(c.sampleSeconds * 1000), '--exclude', c.excludedApps.join(','), ...(c.browser ? [] : ['--no-browser']), ...(c.titles ? [] : ['--no-titles'])];
     const proc = spawn(path, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
     this.proc = proc;
     this.state.alive = true; this.state.reason = null;
@@ -117,10 +121,14 @@ export class Perception {
         this.crashes = 0;
         this.state.browsers = (e.browsers && typeof e.browsers === 'object' ? e.browsers : {}) as Record<string, string>;
         this.state.locked = !!e.locked;
+        if (typeof e.ax === 'boolean') this.state.accessibility = e.ax;
         return;
       }
       case 'browsers': { this.state.browsers = (e.browsers && typeof e.browsers === 'object' ? e.browsers : {}) as Record<string, string>; return; }
-      case 'grant': { this.d.log(`[perception] browser grant ${String(e.bundle)}: ${String(e.result)}`); return; }
+      case 'grant': {
+        if (e.what === 'accessibility') { this.state.accessibility = e.result === 'granted'; this.d.log(`[perception] accessibility: ${String(e.result)}`); return; }
+        this.d.log(`[perception] browser grant ${String(e.bundle)}: ${String(e.result)}`); return;
+      }
       case 'front': {
         this.state.front = e.excluded ? { app: '', bundle: '', excluded: true, fullscreen: false, title: null, host: null } : { app: String(e.app ?? ''), bundle: String(e.bundle ?? ''), excluded: false, fullscreen: false, title: null, host: null };
         return;
@@ -130,12 +138,14 @@ export class Perception {
         this.state.idleSeconds = typeof e.idle_s === 'number' ? e.idle_s : null;
         this.state.locked = !!e.locked;
         this.state.asleep = !!e.asleep;
+        if (typeof e.ax === 'boolean') this.state.accessibility = e.ax;
         if (e.excluded) { this.state.front = { app: '', bundle: '', excluded: true, fullscreen: false, title: null, host: null }; return; }
         if (typeof e.app !== 'string') { this.state.front = null; return; }
         const tab = e.tab && typeof e.tab === 'object' ? (e.tab as { title?: string; url?: string }) : null;
         const host = tab?.url ? hostOf(tab.url) : null;
         const hostExcluded = !!host && this.d.config.excludedHosts.some((h) => host === h || host.endsWith(`.${h}`));
-        this.state.front = { app: e.app, bundle: String(e.bundle ?? ''), excluded: false, fullscreen: !!e.fullscreen, title: hostExcluded ? null : (tab?.title?.slice(0, 120) ?? null), host: hostExcluded ? null : host };
+        const winTitle = typeof e.title === 'string' && e.title ? e.title.slice(0, 120) : null;   // 窗口标题（辅助功能权限）；浏览器用标签标题
+        this.state.front = { app: e.app, bundle: String(e.bundle ?? ''), excluded: false, fullscreen: !!e.fullscreen, title: hostExcluded ? null : (tab?.title?.slice(0, 120) ?? winTitle), host: hostExcluded ? null : host };
         const idle = this.state.idleSeconds ?? 0;
         if (!this.state.locked && !this.state.asleep && idle < ACTIVE_IDLE_MAX_S && !hostExcluded) this.account(ts, this.state.front);
         this.flush(false, ts);
@@ -197,6 +207,16 @@ export class Perception {
     this.proc.stdin.write('grant-browser\n');
     return { ok: true, detail: '已让助手请求授权：看系统弹框，点"好"；之后 antevoro perception 看结果' };
   }
+
+  // 辅助功能权限（窗口标题、agent 配方）：系统会弹一次框，之后要在"系统设置 → 隐私与安全性 → 辅助功能"里勾上 antevoro-perception
+  requestAccessibilityGrant(): { ok: boolean; detail: string } {
+    if (!this.proc?.stdin || !this.state.alive) return { ok: false, detail: `助手没在跑${this.state.reason ? `（${this.state.reason}）` : ''}` };
+    if (this.state.accessibility) return { ok: true, detail: '辅助功能权限已经有了' };
+    this.proc.stdin.write('grant-accessibility\n');
+    return { ok: true, detail: '已让助手请求辅助功能权限：系统会弹框，去"系统设置 → 隐私与安全性 → 辅助功能"勾上 antevoro-perception；勾完不用重启，助手每次采样都会重新查' };
+  }
+
+  helperPath(): string | null { return this.binPath; }
 
   // 每拍：助手不在时用 sysctl 探睡醒（kern.waketime 变了就是醒过一次）
   poll(now: Date): void {
@@ -261,14 +281,14 @@ export function buildHelper(home: string, log: (l: string) => void): { ok: true;
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, 'antevoro-perception');
   const stamp = `${bin}.hash`;
-  const hash = createHash('sha256').update(readFileSync(HELPER_SOURCE)).digest('hex');
+  const hash = createHash('sha256').update(readFileSync(HELPER_SOURCE)).update(readFileSync(DESKTOP_SOURCE)).digest('hex');
   if (existsSync(bin) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) return { ok: true, path: bin };
   // launchd 下没有 shell 环境：工具链的 swiftc 直接调找不到标准库，要经 xcrun 并显式给 SDK（2026-10-31 实测 unable to load standard library）
   let sdk: string;
   try { sdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return { ok: false, why: '没有 Swift 工具链（装 Xcode 命令行工具：xcode-select --install）' }; }
   const t0 = Date.now();
   try {
-    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-O', '-sdk', sdk, '-o', bin, HELPER_SOURCE], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
+    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-O', '-sdk', sdk, '-o', bin, HELPER_SOURCE, DESKTOP_SOURCE], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
   } catch (e) {
     const err = e as { stderr?: Buffer | string; message?: string };
     return { ok: false, why: `编译失败：${String(err.stderr ?? err.message ?? e).slice(0, 300)}` };

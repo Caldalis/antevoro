@@ -33,7 +33,8 @@ export interface HandsPort {
 
 // 心智能请求 daemon 做的动作（architecture-v3 §7.3）：删分支、推送、命令、请求。档位与能力由 daemon 定，心智只能把档位往上调
 export interface DecideAction {
-  kind: 'git.branch.delete' | 'git.push' | 'shell' | 'http' | 'lark.send';
+  kind: 'git.branch.delete' | 'git.push' | 'shell' | 'http' | 'lark.send' | 'agent';
+  app?: string | null; task?: string | null; expect_role?: string | null; max_steps?: number | null;
   repo?: string | null; branch?: string | null; remote?: string | null;
   chat_id?: string | null; user_id?: string | null; chat?: string | null; text?: string | null;
   cwd?: string | null; cmd?: string | null; undo_cmd?: string | null; network?: boolean | null; expect?: string | null;

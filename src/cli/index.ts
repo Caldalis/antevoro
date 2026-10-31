@@ -5,7 +5,8 @@ import { readPerception, describePerception, readLark, describeLark } from './st
 import { SCOPE_HINT } from '../daemon/sources/lark.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
-import { writeSpool, writeSpoolRequest, writeAtomic, repliesDir } from '../daemon/sources/spool.ts';
+import { writeAtomic } from '../daemon/sources/spool.ts';
+import { request as askDaemon, signal as tellDaemon } from './client.ts';
 import { Store } from '../store/repo.ts';
 import { parseReact } from '../shared/react-syntax.ts';
 import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
@@ -31,7 +32,6 @@ import { execSync, spawnSync } from 'node:child_process';
 // CLI 是 daemon 的无逻辑客户端（architecture-v3 §1.2）：读库只读，写只经 spool。
 
 const DB_PATH = join(ANTEVORO_HOME, 'store.sqlite');
-const SPOOL = join(ANTEVORO_HOME, 'spool');
 const LAST_INBOX = join(ANTEVORO_HOME, 'cli', 'last-inbox.json');
 
 const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'] as const;
@@ -53,13 +53,10 @@ function openStore(): Store {
 function lastInbox(): string[] { try { return JSON.parse(readFileSync(LAST_INBOX, 'utf8')) as string[]; } catch { return []; } }
 const itemAt = (n: number): string | null => lastInbox()[n - 1] ?? null;
 
-async function waitReply<T>(id: string, timeoutMs = 60_000): Promise<T | null> {
-  const reply = join(repliesDir(SPOOL), `${id}.json`);
-  for (let waited = 0; waited < timeoutMs; waited += 500) {
-    if (existsSync(reply)) { const r = JSON.parse(readFileSync(reply, 'utf8')) as T; rmSync(reply, { force: true }); return r; }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  return null;
+// 经 socket 问 daemon；它不在跑就写 spool 等它起来（回执多半等不到，调用方自己说明）
+async function ask<T>(req: Parameters<typeof askDaemon>[1], timeoutMs = 60_000): Promise<T | null> {
+  const r = await askDaemon<T>(ANTEVORO_HOME, req, timeoutMs);
+  return r.reply;
 }
 
 function showInbox(): void {
@@ -69,7 +66,7 @@ function showInbox(): void {
   store.close();
   mkdirSync(join(ANTEVORO_HOME, 'cli'), { recursive: true });
   writeAtomic(LAST_INBOX, JSON.stringify(items.map((i) => i.id)));
-  writeSpool(SPOOL, { source: 'user', type: 'inbox.read', summary: `用户看了收件箱，${items.length} 条`, salience: 0 });
+  void tellDaemon(ANTEVORO_HOME, { source: 'user', type: 'inbox.read', summary: `用户看了收件箱，${items.length} 条`, salience: 0 });
   if (!items.length) { console.log('收件箱是空的'); return; }
   items.forEach((it, i) => printLine(i + 1, it));
   console.log('\n反应：antevoro react "1Y 2A 3=2 一行时机反馈"    细节：antevoro inbox show <n>');
@@ -105,8 +102,7 @@ async function react(input: string): Promise<void> {
   }
   const stray = note.split(/\s+/).filter((t) => /^\d+(=\d+|[YNELABCD])$/i.test(t));
   if (stray.length) console.log(`提醒：反馈文本里的 ${stray.join(' ')} 没有当作反应（字母要放在最前面，反馈放最后）`);
-  const id = writeSpoolRequest(SPOOL, { kind: 'react', picks: mapped, note });
-  const outcomes = await waitReply<Array<{ reaction: string; title: string; ok: boolean; detail: string }>>(id);
+  const outcomes = await ask<Array<{ reaction: string; title: string; ok: boolean; detail: string }>>({ kind: 'react', picks: mapped, note });
   if (!outcomes) { console.log('daemon 60 秒内没有回执。它在运行吗？请求留在 spool 里，daemon 起来后会处理'); return; }
   for (const o of outcomes) console.log(`${o.ok ? '✓' : '✗'} ${o.reaction} ${o.title.slice(0, 50)}：${o.detail}`);
   if (note) console.log(`已记下反馈：${note}`);
@@ -125,8 +121,7 @@ async function confirm(n: number): Promise<void> {
   console.log(renderConfirm(it));
   if (it.adversary?.verdict !== 'approve') { console.log('对手没有通过，这条不能执行'); process.exit(1); }
   if (!(await readConfirmLetter())) { console.log('放弃，条目留在收件箱'); return; }
-  const reqId = writeSpoolRequest(SPOOL, { kind: 'confirm', itemId: it.id });
-  const r = await waitReply<{ ok: boolean; detail: string }>(reqId, 15 * 60_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'confirm', itemId: it.id }, 15 * 60_000);
   if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
   console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
 }
@@ -139,8 +134,7 @@ async function undo(arg: string | undefined, note: string): Promise<void> {
   if (!item) { console.log(arg ? '没有这条' : '没有可撤销的落地'); process.exit(1); }
   if (!item.undo) { console.log(`最近一次落地「${item.title}」（${item.rLevel ?? ''}）没有撤销。要撤更早的一次：antevoro inbox 看序号后 antevoro undo <n>`); process.exit(1); }
   console.log(`撤销「${item.title}」（${item.reactedAt ? localTime(item.reactedAt) : ''} 落地）`);
-  const id = writeSpoolRequest(SPOOL, { kind: 'undo', itemId: item.id, note });
-  const r = await waitReply<{ ok: boolean; detail: string }>(id);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'undo', itemId: item.id, note });
   if (!r) { console.log('daemon 60 秒内没有回执。它在运行吗？'); return; }
   console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
 }
@@ -163,8 +157,7 @@ function status(): void {
 }
 
 async function goalAdd(statement: string): Promise<void> {
-  const id = writeSpoolRequest(SPOOL, { kind: 'goal_add', statement });
-  const r = await waitReply<{ ok: boolean; goalId?: string }>(id, 15_000);
+  const r = await ask<{ ok: boolean; goalId?: string }>({ kind: 'goal_add', statement }, 15_000);
   console.log(r?.ok ? `总目标已建：${r.goalId}。心智会在下一拍醒来定向。` : '已交给 daemon（没等到回执，它可能没在运行）');
 }
 
@@ -250,8 +243,7 @@ async function replay(args: string[]): Promise<void> {
   store.close();
   if (!w) { console.log(`没有唤醒 ${wakeId}：antevoro wakes 看列表`); process.exit(1); }
   console.log(`回放 ${wakeId}（${localTime(w.ts)}，原来 ${w.toolCallCount} 次工具调用）${seed === 'fresh' || !w.turnId ? '，新线程' : '，从原线程分叉'}${model ? `，模型 ${model}` : ''}${charterPath ? `，章程 ${charterPath}` : ''}。心智要重新想一遍，通常一到几分钟…`);
-  const id = writeSpoolRequest(SPOOL, { kind: 'replay', wakeId, charterPath, model, seed });
-  const r = await waitReply<{ ok: boolean; path?: string; verdict?: string; detail?: string }>(id, 25 * 60_000);
+  const r = await ask<{ ok: boolean; path?: string; verdict?: string; detail?: string }>({ kind: 'replay', wakeId, charterPath, model, seed }, 25 * 60_000);
   if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
   if (!r.ok) { console.log(`✗ ${r.detail}`); return; }
   console.log(readFileSync(r.path!, 'utf8'));
@@ -298,8 +290,7 @@ async function goalPatch(sub: string, args: string[]): Promise<void> {
   } else {
     req = { goalId, authority: null, state: 'archived', note: rest.join(' ') };
   }
-  const id = writeSpoolRequest(SPOOL, { kind: 'goal_patch', ...req });
-  const r = await waitReply<{ ok: boolean; detail: string }>(id, 15_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'goal_patch', ...req }, 15_000);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？');
 }
 
@@ -340,23 +331,20 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
     values = { [key]: value };
     note = why.join(' ');
   } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard set <键> <JSON> [为什么]'); process.exit(1); }
-  const id = writeSpoolRequest(SPOOL, { kind: 'guard_set', values, note });
-  const r = await waitReply<{ ok: boolean; detail: string }>(id, 15_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'guard_set', values, note }, 15_000);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log');
 }
 
 // 紧急停止（architecture §11）：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume。daemon 不在跑时请求留在 spool 里，它一起来就先停
 async function haltCmd(why: string): Promise<void> {
   ensureInitialized(ANTEVORO_HOME);
-  const id = writeSpoolRequest(SPOOL, { kind: 'halt', why });
-  const r = await waitReply<{ ok: boolean; detail: string }>(id, 20_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'halt', why }, 20_000);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 一启动就先执行它；在跑的话看 daemon.log。要连 daemon 一起停：antevoro service uninstall');
 }
 
 async function resumeCmd(): Promise<void> {
   ensureInitialized(ANTEVORO_HOME);
-  const id = writeSpoolRequest(SPOOL, { kind: 'resume' });
-  const r = await waitReply<{ ok: boolean; detail: string }>(id, 20_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'resume' }, 20_000);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？');
 }
 
@@ -398,10 +386,15 @@ function readStdin(): Promise<string> {
 // 常驻：antevoro service install|uninstall|restart|status。launchd 用户代理，登录即起、崩了重拉
 // 感知助手的状态；grant-browser 是唯一会弹系统授权框的时刻（读浏览器当前标签要 Apple Events 权限）
 async function perceptionCmd(sub: string | undefined): Promise<void> {
+  if (sub === 'grant-accessibility') {
+    ensureInitialized(ANTEVORO_HOME);
+    const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'accessibility' }, 8_000);
+    console.log(r ? r.detail : '没等到 daemon 的回执：daemon 在跑吗？权限记在助手名下，要由在跑的助手来请求');
+    return;
+  }
   if (sub === 'grant-browser') {
     ensureInitialized(ANTEVORO_HOME);
-    const id = writeSpoolRequest(SPOOL, { kind: 'perception_grant' });
-    const r = await waitReply<{ ok: boolean; detail: string }>(id, 8_000);
+    const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'browser' }, 8_000);
     if (r?.ok) { console.log(r.detail); return; }
     if (r) console.log(`${r.detail}；改在本地弹框（只对前台跑的 daemon 有效）`);
     const rows = grantBrowser(ANTEVORO_HOME, (l) => console.log(l));
@@ -416,6 +409,7 @@ async function perceptionCmd(sub: string | undefined): Promise<void> {
   const cfg = loadConfig(ANTEVORO_HOME).perception;
   console.log(`排除的应用：${cfg.excludedApps.join('、')}${cfg.excludedHosts.length ? `；排除的站点：${cfg.excludedHosts.join('、')}` : ''}；活动账保留 ${cfg.retentionDays} 天`);
   if (p?.alive && Object.values(p.browsers).some((s) => s === 'denied' || s === 'would-prompt')) console.log('浏览器标签还没授权：antevoro perception grant-browser（会弹一次系统授权框）');
+  if (p?.alive && p.accessibility === false) console.log('窗口标题与 agent 配方要辅助功能权限：antevoro perception grant-accessibility（系统设置里勾一次）');
 }
 
 function serviceCmd(sub: string | undefined): void {
@@ -452,8 +446,8 @@ switch (command) {
   case 'tell': {
     const text = argText();
     if (!text) { console.log('用法：antevoro tell <一句话>'); process.exit(1); }
-    writeSpool(SPOOL, { source: 'user', type: 'user.told', summary: text, salience: 3 });
-    console.log('已交给 daemon，下一拍叫醒心智');
+    const via = await tellDaemon(ANTEVORO_HOME, { source: 'user', type: 'user.told', summary: text, salience: 3 });
+    console.log(via === 'socket' ? '已交给 daemon，这一拍就叫醒心智' : 'daemon 没在跑：留在 spool/ 里，它一起来就叫醒心智');
     break;
   }
   case 'goal':
@@ -514,7 +508,7 @@ switch (command) {
   confirm <n>             R3 的单独确认：看配方、改动、对手意见，再 Y 一次
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
   status                  手、预算、守卫、注意状态、感知、下次会醒
-  perception [grant-browser]  感知助手的状态；grant-browser 给浏览器标签授权（唯一会弹系统框的时刻）
+  perception [grant-browser|grant-accessibility]  感知助手的状态；grant-browser 给浏览器标签授权，grant-accessibility 给窗口标题与 agent 配方授辅助功能权限（会弹系统框的两个时刻）
   lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
   stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）
