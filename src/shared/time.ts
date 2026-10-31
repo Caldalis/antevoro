@@ -6,3 +6,12 @@ export const localTime = (d: Date | string): string => {
   return `${t.getFullYear()}-${p2(t.getMonth() + 1)}-${p2(t.getDate())} ${p2(t.getHours())}:${p2(t.getMinutes())}`;
 };
 export const localClock = (d: Date | string): string => localTime(d).slice(11);
+
+export function humanMs(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  if (m < 1) return '不到 1 分钟';
+  if (m < 60) return `${m} 分钟`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} 小时 ${m % 60} 分`;
+  return `${Math.floor(h / 24)} 天`;
+}

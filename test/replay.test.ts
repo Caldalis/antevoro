@@ -208,7 +208,7 @@ test('回放全链路：临时线程、同一份摘要、工具从记录应答�
   assert.equal(started.cwd, join(wakesDir, 'wake-a', 'memory-asof'), '工作目录是按当时渲染的记忆视图');
   assert.ok(existsSync(join(wakesDir, 'wake-a', 'memory-asof', 'world.md')) && readFileSync(join(wakesDir, 'wake-a', 'memory-asof', 'charter.md'), 'utf8') === '你是心智');
   assert.equal(started.ephemeral, true); assert.equal(started.model, 'chief-m'); assert.equal(started.developerInstructions, '你是心智');
-  assert.equal((started.dynamicTools as unknown[]).length, 18, '同一套工具');
+  assert.equal((started.dynamicTools as unknown[]).length, 19, '同一套工具');
   assert.equal(rep.endedWith, 'sleep'); assert.equal(rep.tokens, 1234);
   assert.deepEqual(fake.calls.map((c) => (c.reply as any).ok), [true, true, true, true, false], 'sleep 之后的调用被门禁拒绝');
   assert.equal((fake.calls[1]!.reply as any).handId, 'hand-orig', '写类工具从记录应答');

@@ -1,0 +1,170 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Store } from '../src/store/repo.ts';
+import { Memory } from '../src/daemon/memory.ts';
+import { Guard } from '../src/daemon/guard.ts';
+import { Workspace } from '../src/daemon/workspace.ts';
+import { reviewMemory } from '../src/daemon/memory-review.ts';
+import { introspect, wakeCause } from '../src/daemon/introspection.ts';
+import { computeMetrics } from '../src/daemon/metrics.ts';
+import { renderDigest } from '../src/daemon/digest.ts';
+import { dispatchToolCall } from '../src/daemon/tools/index.ts';
+import type { ToolContext } from '../src/daemon/tools/types.ts';
+import { DEFAULT_GUARD, type InboxItem, type MemoryEntry, type WakeRecord } from '../src/shared/types.ts';
+
+// 阶段 III 第二批：记忆的账与自省的账。身体只算事实，判断归心智。
+
+const NOW = new Date('2026-10-31T12:00:00.000Z');
+const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
+const D = 86_400_000, H = 3_600_000;
+
+function fresh() {
+  const dir = mkdtempSync(join(tmpdir(), 'antevoro-accounts-'));
+  const store = new Store(join(dir, 's.sqlite'));
+  return { dir, store, memory: new Memory(store, dir) };
+}
+const mem = (store: Store, id: string, p: Partial<MemoryEntry>): void => store.insertMemory({
+  id, layer: 'fact', text: `事实 ${id}`, sourceType: 'observed', sourceRef: null, confidence: 0.8, by: 'chief', goalId: null, tags: [],
+  status: 'active', supersedes: null, supersededBy: null, createdAt: ago(1 * D), archivedAt: null, archivedWhy: null, recallCount: 0, lastRecalledAt: null, ...p,
+});
+const item = (store: Store, id: string, p: Partial<InboxItem>): void => store.insertItem({
+  id, type: 'finding', goalId: null, reportId: null, handId: null, status: 'published', title: `条目 ${id}`, detail: null, source: 'hand:h', badges: [], rLevel: null, capability: null,
+  options: null, whyNow: 'w', nudge: 1, landing: null, undo: null, createdAt: ago(2 * H), publishedAt: ago(2 * H), reaction: null, reactedAt: null, undoneAt: null, adversary: null, ...p,
+});
+function wake(store: Store, id: string, ts: string, p: { flags?: WakeRecord['flags']; endedWith?: WakeRecord['endedWith']; reason?: unknown; tools?: string[]; urgent?: boolean }): void {
+  store.insertWake({ id, ts, reason: p.reason ?? ['r'], urgent: !!p.urgent, digestHash: '', flags: p.flags ?? {} });
+  store.finishWake(id, { selfNote: null, tokens: 10, durationMs: 1000, outcome: 'ok', toolCallCount: p.tools?.length ?? 0, endedWith: p.endedWith ?? 'sleep', sleepUntil: null });
+  for (const t of p.tools ?? []) store.insertToolCall({ id: `tc-${id}-${t}-${Math.random().toString(36).slice(2, 5)}`, wakeId: id, ts, tool: t, args: {}, outcome: 'accepted', result: { ok: true }, whyRejected: null, durationMs: 1 });
+}
+
+test('记忆的账：久没回想、来源失效（id 与路径）、疑似矛盾、取代链、体积', () => {
+  const { dir, store } = fresh();
+  const root = join(dir, 'ws'); mkdirSync(join(root, 'repo'), { recursive: true }); writeFileSync(join(root, 'repo', 'README.md'), 'x');
+  mem(store, 'mem-stale', { confidence: 0.5, createdAt: ago(40 * D) });
+  mem(store, 'mem-sure', { confidence: 0.9, createdAt: ago(40 * D) });
+  mem(store, 'mem-fresh', { confidence: 0.5, createdAt: ago(40 * D), lastRecalledAt: ago(2 * D), recallCount: 3 });
+  mem(store, 'mem-hand', { sourceRef: 'hand-gone-abc 的报告' });
+  mem(store, 'mem-path', { sourceRef: `${join(root, 'repo', 'README.md')} 与 /nonexistent/dir/file.md；repo/README.md 也看过；git status/diff 不是路径` });
+  mem(store, 'mem-v1', { createdAt: ago(10 * D), status: 'superseded', supersededBy: 'mem-v2' });
+  mem(store, 'mem-v2', { createdAt: ago(5 * D), status: 'superseded', supersedes: 'mem-v1', supersededBy: 'mem-v3' });
+  mem(store, 'mem-v3', { createdAt: ago(1 * D), supersedes: 'mem-v2', sourceRef: '取代 mem-v2' });
+  mem(store, 'mem-neg-a', { tags: ['部署'], text: 'corporate-web 的 dev 环境已经上线到新集群' });
+  mem(store, 'mem-neg-b', { tags: ['部署'], text: 'corporate-web 的 dev 环境没有上线到新集群' });
+  mem(store, 'mem-num-a', { tags: ['安全'], text: '服务器有 5 个 admin GET 接口匿名可读，会泄露未发布内容' });
+  mem(store, 'mem-num-b', { tags: ['安全'], text: '服务器有 7 个 admin GET 接口匿名可读，会泄露未发布内容' });
+  mem(store, 'mem-other', { tags: ['安全'], text: '用户习惯用 pnpm，不用 npm' });
+  store.appendEpisode({ ts: NOW.toISOString(), kind: 'system', refId: null, text: 'e', meta: {} });
+
+  const r = reviewMemory(store, NOW, [root]);
+  assert.deepEqual(r.stale.map((s) => s.id), ['mem-stale'], '可信度高的、最近回想过的都不算久没回想');
+  assert.equal(r.stale[0]!.idleDays, 40);
+  assert.deepEqual(r.dangling.map((d) => [d.id, d.ref]).sort(), [['mem-hand', 'hand-gone-abc'], ['mem-path', '/nonexistent/dir/file.md']], '存在的路径、工作区相对路径、status/diff 这种词组都不报；来源已被取代的 mem-v2 是版本链不是失效');
+  assert.ok(r.dangling.find((d) => d.id === 'mem-hand')!.why.includes('手的记录不存在'));
+  const kinds = new Map(r.conflicts.map((c) => [[c.a, c.b].sort().join('|'), c.why]));
+  assert.equal(kinds.get('mem-neg-a|mem-neg-b'), '一条多了否定');
+  assert.equal(kinds.get('mem-num-a|mem-num-b'), '数字不同');
+  assert.ok(!r.conflicts.some((c) => c.a === 'mem-other' || c.b === 'mem-other'), '不相似的不算');
+  assert.deepEqual(r.chains, [{ id: 'mem-v3', versions: 3, since: ago(10 * D) }]);
+  assert.equal(r.volume.facts, 11); assert.equal(r.volume.superseded, 2); assert.equal(r.volume.neverRecalled, 10); assert.equal(r.volume.episodes, 1); assert.ok(r.volume.dbMb > 0);
+  assert.ok(r.lines.some((l) => l.startsWith('久没回想')) && r.lines.some((l) => l.startsWith('来源失效')) && r.lines.some((l) => l.startsWith('疑似矛盾')) && r.lines.some((l) => l.startsWith('取代链')) && r.lines.at(-1)!.startsWith('体积'));
+
+  const then = reviewMemory(store, new Date(ago(3 * D)), [root], ago(3 * D));
+  assert.deepEqual(then.chains, [{ id: 'mem-v2', versions: 2, since: ago(10 * D) }], '回放按那一刻看：mem-v3 还没记，mem-v2 还活着');
+  assert.equal(then.volume.superseded, 1);
+  store.close();
+});
+
+test('自省的账：无决定的唤醒按原因分、被无视的条目、看收件箱的时段、整理连续天数、与上周比', () => {
+  const { store } = fresh();
+  // 上周：3 次唤醒 1 个有用决定（3.0）；本周：6 次唤醒 3 个有用决定（2.0），比上周降
+  for (let i = 0; i < 3; i++) wake(store, `wake-p${i}`, ago(10 * D + i * H), { tools: ['recall', 'sleep'] });
+  item(store, 'item-p', { type: 'decide', status: 'reacted', reaction: 'Y', createdAt: ago(10 * D), publishedAt: ago(10 * D), reactedAt: ago(10 * D - H) });
+  wake(store, 'wake-c-err', ago(3 * D + 2 * H), { flags: { consolidation: true }, endedWith: 'error', reason: ['每日整理：…'] });
+  wake(store, 'wake-c-ok', ago(3 * D), { flags: { consolidation: true }, tools: ['recall', 'remember', 'sleep'] });
+  wake(store, 'wake-c-ok2', ago(2 * D), { flags: { consolidation: true }, tools: ['remember', 'sleep'] });
+  wake(store, 'wake-c-ok3', ago(1 * D), { flags: { consolidation: true }, tools: ['remember', 'sleep'] });
+  wake(store, 'wake-boot', ago(2 * H), { reason: ['daemon 重启了'], tools: ['sleep'] });
+  wake(store, 'wake-told', ago(1 * H), { reason: ['用户说了一句话：看看'], tools: ['publish', 'sleep'], urgent: true });
+  for (const [id, r] of [['item-y1', 'Y'], ['item-y2', 'C'], ['item-y3', 'D'], ['item-n', 'N']] as const) item(store, id, { status: 'reacted', reaction: r, createdAt: ago(5 * H), publishedAt: ago(5 * H), reactedAt: ago(4 * H) });
+  item(store, 'item-ignored', { nudge: 2, createdAt: ago(30 * H), publishedAt: ago(30 * H) });
+  item(store, 'item-recent', { createdAt: ago(1 * H), publishedAt: ago(1 * H) });
+  item(store, 'item-status', { type: 'status', createdAt: ago(40 * H), publishedAt: ago(40 * H) });
+  item(store, 'item-dropped', { status: 'dropped', createdAt: ago(2 * D), publishedAt: ago(2 * D) });
+  store.appendEpisode({ ts: ago(10 * H), kind: 'system', refId: 'item-dropped', text: '心智撤掉了「x」：没人理（发出一天以上没有反应，记为被无视）', meta: { ignored: true } });
+  store.appendEpisode({ ts: ago(9 * H), kind: 'system', refId: null, text: '守卫挡下一次唤醒：安静时段（r）', meta: {} });
+  const at = (h: number) => { const d = new Date(NOW); d.setHours(h, 5, 0, 0); return d.toISOString(); };
+  for (const h of [9, 9, 21]) store.insertAttention({ ts: at(h), state: 'gap', source: 'inbox', inboxReadAt: at(h), nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
+  store.insertAttention({ ts: ago(5 * H), state: 'gap', source: 'nudge', inboxReadAt: null, nudgeTier: 2, nudgeItemId: 'item-y1', reactedAfterMs: 3 * 60_000 });
+
+  const r = introspect(store, NOW, DEFAULT_GUARD);
+  assert.equal(r.now.wakes, 6); assert.equal(r.previous.wakes, 3);
+  assert.equal(r.now.wakesPerUsefulDecision, 2); assert.equal(r.previous.wakesPerUsefulDecision, 3);
+  assert.deepEqual(Object.fromEntries(r.idleWakes.map((c) => [c.cause, c.count])), { 'daemon 启动': 1, '出错结束': 1 }, 'remember 与 publish 算决定；只 sleep 的按原因分');
+  assert.deepEqual(r.ignored.map((i) => [i.id, i.status, i.tier]), [['item-ignored', 'open', 2], ['item-dropped', 'dropped', 1]], 'status 条目与一小时前的不算');
+  assert.deepEqual(r.inboxHours, [{ hour: 9, reads: 2 }, { hour: 21, reads: 1 }]);
+  assert.equal(r.droppedByGuard, 1);
+  assert.deepEqual(r.now.consolidation, { streakDays: 3, lastOkAt: ago(1 * D), failed: 1 });
+  assert.deepEqual(r.now.tiers[1], { tier: 2, delivered: 1, reacted: 1, medianDelayMin: 3 });
+  const text = r.lines.join('\n');
+  assert.match(text, /近 7 天唤醒 6（上周 3）：没做任何决定的 2（(出错结束 1、daemon 启动 1|daemon 启动 1、出错结束 1)）/);
+  assert.match(text, /每个有用决定背后的唤醒数 2（上周 3，比上周降）/);
+  assert.match(text, /已连续 3 天成功/);
+  assert.match(text, /收件箱里 1 条发出一天以上没有反应（item-ignored「条目 item-ignored」30 小时、第 2 档）；近 7 天撤掉时记为被无视的 1 条/);
+  assert.match(text, /用户看收件箱：两周内 3 次，集中在 9 点（2 次）、21 点（1 次）；没有设安静时段/);
+  assert.match(text, /守卫挡下 1 次/);
+  const quiet = introspect(store, NOW, { ...DEFAULT_GUARD, quietHours: [{ from: '23:00', to: '07:00' }] });
+  assert.match(quiet.lines.join('\n'), /守卫安静时段 23:00-07:00/);
+
+  const m = computeMetrics(store, ago(20 * D));
+  assert.equal(m.consolidation.streakDays, 3);
+  store.close();
+});
+
+test('整理连续天数：断一天就从头数', () => {
+  const { store } = fresh();
+  const noon = (daysAgo: number) => { const d = new Date(NOW); d.setDate(d.getDate() - daysAgo); d.setHours(12, 0, 0, 0); return d.toISOString(); };
+  for (const d of [6, 5, 3, 2, 1]) wake(store, `wake-c${d}`, noon(d), { flags: { consolidation: true }, tools: ['sleep'] });
+  wake(store, 'wake-c0', noon(0), { flags: { consolidation: true }, endedWith: 'error' });
+  assert.equal(computeMetrics(store, noon(30)).consolidation.streakDays, 3, '1、2、3 天前连着；4 天前没有');
+  store.close();
+});
+
+test('唤醒的原因归类', () => {
+  const w = (reason: unknown, flags: WakeRecord['flags'] = {}, endedWith: WakeRecord['endedWith'] = 'sleep'): WakeRecord => ({ id: 'w', ts: '', reason, urgent: false, flags, selfNote: null, tokens: null, durationMs: null, outcome: null, toolCallCount: 0, endedWith, sleepUntil: null, threadId: null, turnId: null, toolsHash: null });
+  assert.equal(wakeCause(w(['用户说了一句话：x'])), '用户说话');
+  assert.equal(wakeCause(w(['用户反应了：1Y'])), '用户反应');
+  assert.equal(wakeCause(w(['手 hand-abc finished（goal-help）：x'])), '手停了');
+  assert.equal(wakeCause(w(['daemon 重启了'])), 'daemon 启动');
+  assert.equal(wakeCause(w(['sleep until：等手'])), '自己约的 sleep until');
+  assert.equal(wakeCause(w(['以下是被推迟的唤醒原因（守卫限流）：', '每日整理：…'], { consolidation: true })), '每日整理');
+  assert.equal(wakeCause(w(['太久没醒，身体确认一下你还在'], { heartbeat: true })), '兜底心跳');
+  assert.equal(wakeCause(w(['试用期到了（at）'])), '自己约的触发器');
+  assert.equal(wakeCause(w(['x'], {}, 'error')), '出错结束');
+});
+
+test('introspect 工具：只读，两本账可分开看，窗口有上限；整理摘要带两节', async () => {
+  const { dir, store, memory } = fresh();
+  mem(store, 'mem-a', { confidence: 0.5, createdAt: ago(40 * D) });
+  const ctx: ToolContext = { store, memory, guard: { ...DEFAULT_GUARD, maxToolCallsPerWake: 10 }, wakeId: 'wake-t', now: () => NOW, workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false };
+  const call = async (args: unknown) => JSON.parse((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool: 'introspect', arguments: args as never }, ctx)).contentItems[0]!.text);
+  let r = await call({});
+  assert.equal(r.ok, true); assert.equal(r.memory.stale.length, 1); assert.equal(r.self.window_days, 7); assert.ok(Array.isArray(r.self.lines));
+  r = await call({ what: 'memory' }); assert.ok(r.memory && !r.self);
+  r = await call({ what: 'self', days: 30 }); assert.ok(!r.memory && r.self.window_days === 30);
+  r = await call({ days: 400 }); assert.equal(r.ok, false); assert.match(r.rejected, /参数不合规/);
+  assert.equal(store.getMemory('mem-a')!.recallCount, 0, '看账不算回想');
+  assert.equal(store.listToolCalls('wake-t').length, 4, '每次都进审计');
+
+  const guard = new Guard(store);
+  const base = { wakeId: 'wake-1', now: NOW, reasons: ['r'], flags: { consolidation: true }, attention: { state: 'away' as const, idleMinutes: null }, guardCtx: guard.context(NOW, 'away'), guard: guard.values(), terminalAttached: false, workspace: new Workspace([dir]) };
+  const plain = renderDigest(store, base);
+  assert.ok(!plain.includes('## 记忆的账') && !plain.includes('## 自省的账'));
+  const full = renderDigest(store, { ...base, memoryReview: reviewMemory(store, NOW, [dir]), introspection: introspect(store, NOW, guard.values()) });
+  assert.match(full, /## 记忆的账（身体算的事实，归档与取代是你的判断）\n- 久没回想：1 条/);
+  assert.match(full, /## 自省的账（近 7 天，和 antevoro metrics 同一份数）\n- 近 7 天唤醒 0/);
+  assert.match(full, /核对下面"记忆的账"与"自省的账"/);
+  store.close();
+});

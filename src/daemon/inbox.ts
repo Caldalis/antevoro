@@ -36,7 +36,7 @@ export interface InboxDeps {
 }
 
 const FIXED_OPTIONS = ['都不对', '我自己说'];
-const IGNORED_AFTER_MS = 24 * 3_600_000;   // 发出去这么久用户都没反应，撤掉时算一次"被无视"，进战绩
+export const IGNORED_AFTER_MS = 24 * 3_600_000;   // 发出去这么久用户都没反应，撤掉时算一次"被无视"，进战绩
 const PROMOTE_AFTER = 5;
 
 type Prepared = { recipe: Recipe; rLevel: RLevel; capability: Capability | null; badges: string[]; detail: string; evidence: Pick<Evidence, 'intent' | 'diff' | 'verification' | 'cwd'> };

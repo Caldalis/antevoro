@@ -8,8 +8,9 @@ import { scheduleWake, cancelWake, sleep } from './wakes.ts';
 import { dispatchHand, steerHand, stopHand, discardHand, handStatus } from './hands.ts';
 import { publish, askUser, holdItem, dropItem } from './inbox.ts';
 import { requestGuardChange } from './guard.ts';
+import { introspect } from './introspect.ts';
 
-// 心智的十八个工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
+// 心智的十九个工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
 export const CHIEF_TOOLS: ToolDef[] = [
   recall, remember, forget,
   proposeGoal, updateGoal,
@@ -17,6 +18,7 @@ export const CHIEF_TOOLS: ToolDef[] = [
   dispatchHand, steerHand, stopHand, discardHand, handStatus,
   publish, askUser, holdItem, dropItem,
   requestGuardChange,
+  introspect,
 ];
 
 export const CHIEF_TOOL_SPECS: DynamicToolSpec[] = CHIEF_TOOLS.map((t) => t.spec);

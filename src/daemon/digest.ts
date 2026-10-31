@@ -8,8 +8,11 @@ import type { Workspace } from './workspace.ts';
 import { describeGoalForDigest, type GoalReview } from './goals-review.ts';
 import { ceilingAt, describeCeiling } from './record.ts';
 import { describeVerification } from './verify.ts';
-import { localTime } from '../shared/time.ts';
+import { localTime, humanMs } from '../shared/time.ts';
+export { humanMs };
 import type { ActivitySummary, PerceptionSnapshot } from './perception.ts';
+import type { MemoryReview } from './memory-review.ts';
+import type { Introspection } from './introspection.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
@@ -29,6 +32,8 @@ export interface DigestInput {
   goalReview?: GoalReview;
   activity?: ActivitySummary | null;        // 感知：自上次唤醒用户在哪些应用、站点上
   perception?: PerceptionSnapshot | null;
+  memoryReview?: MemoryReview | null;       // 整理时：记忆的账（memory-review.ts）
+  introspection?: Introspection | null;     // 整理时：自省的账（introspection.ts）
 }
 
 export function renderDigest(store: Store, d: DigestInput): string {
@@ -42,7 +47,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   L.push('## 为什么醒');
   for (const r of d.reasons) L.push(`- ${r}`);
   if (d.flags.bootstrap) L.push('- 这是安装后第一次正式唤醒：你对这个用户一无所知，先了解再说话（章程"冷启动"一节）');
-  if (d.flags.consolidation) L.push('- 这是每日整理：回想今天的经历，压成事实与经验，标出矛盾，归档没用的，审视目标，最后给明天的自己写交接（章程"整理"一节）');
+  if (d.flags.consolidation) L.push('- 这是每日整理：回想今天的经历，压成事实与经验，标出矛盾，归档没用的，审视目标，核对下面"记忆的账"与"自省的账"，最后给明天的自己写交接（章程"整理"一节）');
   if (d.flags.rebuilt) L.push('- 你是重建的线程，没有之前的对话记忆：先 recall，世界模型在 world.md、known.md 里');
   L.push('');
 
@@ -115,6 +120,17 @@ export function renderDigest(store: Store, d: DigestInput): string {
     L.push('');
   }
 
+  if (d.memoryReview) {
+    L.push('## 记忆的账（身体算的事实，归档与取代是你的判断）');
+    for (const l of d.memoryReview.lines) L.push(`- ${l}`);
+    L.push('');
+  }
+  if (d.introspection) {
+    L.push(`## 自省的账（近 ${d.introspection.windowDays} 天，和 antevoro metrics 同一份数）`);
+    for (const l of d.introspection.lines) L.push(`- ${l}`);
+    L.push('');
+  }
+
   const open = store.listItems({ status: ['pending', 'published', 'held'] });
   const pending = open.filter((i) => i.status === 'pending').length;
   const published = open.filter((i) => i.status === 'published').length;
@@ -177,11 +193,3 @@ function reactionLine(i: InboxItem): string {
 }
 
 const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
-export function humanMs(ms: number): string {
-  const m = Math.round(ms / 60_000);
-  if (m < 1) return '不到 1 分钟';
-  if (m < 60) return `${m} 分钟`;
-  const h = Math.floor(m / 60);
-  if (h < 48) return `${h} 小时 ${m % 60} 分`;
-  return `${Math.floor(h / 24)} 天`;
-}

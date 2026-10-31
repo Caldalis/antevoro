@@ -10,6 +10,9 @@ import { defaultAuthority } from '../tools/goals.ts';
 import { tooManyConcerns } from '../tools/hands.ts';
 import { failedTwinOf } from '../inbox.ts';
 import { parseRecipe, type Recipe } from '../landing/index.ts';
+import { reviewMemory } from '../memory-review.ts';
+import { introspect } from '../introspection.ts';
+import { DEFAULT_GUARD } from '../../shared/types.ts';
 
 // 回放的 dry-run 应答（architecture-v3 §11）：daemon 从记录应答，不执行。
 // 同名工具按原顺序取下一条记录：accepted 且完整就原样回；rejected 只有参数一模一样才回同样的拒绝（拒绝理由跟参数绑着）。
@@ -21,7 +24,7 @@ import { parseRecipe, type Recipe } from '../landing/index.ts';
 export type AnswerFrom = 'record' | 'live' | 'synth';
 export interface Answer { result: ToolResult; from: AnswerFrom }
 
-const READ_TOOLS = new Set(['recall', 'hand_status']);
+const READ_TOOLS = new Set(['recall', 'hand_status', 'introspect']);
 
 export class DryRun {
   private recorded: ToolCallRecord[];
@@ -109,6 +112,13 @@ export class DryRun {
 
   private live(tool: string, a: Record<string, unknown>): ToolResult {
     const at = this.at.toISOString();
+    if (tool === 'introspect') {
+      const what = (a.what as string | null) ?? 'all';
+      const out: Record<string, unknown> = { ok: true, note: '回放：按原唤醒那一刻算' };
+      if (what !== 'self') { const r = reviewMemory(this.store, this.at, [], at); out.memory = { lines: r.lines, volume: r.volume }; }
+      if (what !== 'memory') { const r = introspect(this.store, this.at, DEFAULT_GUARD, Number(a.days) || 7); out.self = { lines: r.lines }; }
+      return out as ToolResult;
+    }
     if (tool === 'recall') {
       const until = typeof a.until === 'string' && a.until < at ? a.until : at;
       const limit = Math.max(1, Math.min(Number(a.limit) || 20, 100));

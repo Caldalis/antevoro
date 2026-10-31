@@ -550,8 +550,8 @@ export class Store {
   }
 
   // 各角色用了多少（ledger 的 ref 以 chief: / hand: / adversary: / replay: 开头）
-  tokensByRefKind(since: string): { chief: number; hand: number; adversary: number; replay: number; other: number } {
-    const rows = this.db.prepare(`SELECT substr(ref, 1, instr(ref, ':') - 1) k, COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ? GROUP BY k`).all(since) as Array<{ k: string | null; s: number }>;
+  tokensByRefKind(since: string, until?: string): { chief: number; hand: number; adversary: number; replay: number; other: number } {
+    const rows = this.db.prepare(`SELECT substr(ref, 1, instr(ref, ':') - 1) k, COALESCE(SUM(amount), 0) s FROM ledger WHERE kind = 'tokens' AND ts >= ? AND ts <= ? GROUP BY k`).all(since, until ?? '9999') as Array<{ k: string | null; s: number }>;
     const out = { chief: 0, hand: 0, adversary: 0, replay: 0, other: 0 };
     for (const r of rows) { if (r.k === 'chief') out.chief += r.s; else if (r.k === 'hand') out.hand += r.s; else if (r.k === 'adversary') out.adversary += r.s; else if (r.k === 'replay') out.replay += r.s; else out.other += r.s; }
     return out;
@@ -565,6 +565,15 @@ export class Store {
   countNudgesSince(tier: number, ts: string): number {
     const r = this.db.prepare('SELECT COUNT(*) c FROM attention WHERE nudge_tier = ? AND ts >= ?').get(tier, ts) as { c: number };
     return r.c;
+  }
+
+  // 记忆的账要的体积：几张只增的表各有多少行、库文件多大
+  countRows(table: 'episodes' | 'signals' | 'tool_calls' | 'activity' | 'items' | 'wakes'): number {
+    return (this.db.prepare(`SELECT COUNT(*) c FROM ${table}`).get() as { c: number }).c;
+  }
+
+  dbSizeBytes(): number {
+    return (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number);
   }
 
   backupTo(path: string): void {

@@ -21,6 +21,7 @@ import * as launchd from '../daemon/launchd.ts';
 import { fileLogger } from '../daemon/logfile.ts';
 import { Guard } from '../daemon/guard.ts';
 import { describeCeiling } from '../daemon/record.ts';
+import { reviewMemory } from '../daemon/memory-review.ts';
 import { DEFAULT_GUARD } from '../shared/types.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -173,6 +174,15 @@ function memorySearch(q: string): void {
   store.close();
   if (!rows.length) { console.log('没有匹配的记忆'); return; }
   for (const m of rows) console.log(`${m!.id} [${m!.layer} ${m!.status} ${m!.sourceType} ${m!.confidence}] ${m!.text.slice(0, 120)}`);
+}
+
+// 记忆的账：和整理摘要里心智看到的是同一份
+function memoryReview(): void {
+  const store = openStore();
+  const cfg = loadConfig(ANTEVORO_HOME);
+  const r = reviewMemory(store, new Date(), workspaceRoots(cfg.workspaces.roots));
+  store.close();
+  for (const l of r.lines) console.log(`- ${l}`);
 }
 
 function memoryShow(id: string): void {
@@ -441,7 +451,8 @@ switch (command) {
   case 'memory':
     if (sub === 'search') memorySearch(rest.join(' '));
     else if (sub === 'show') memoryShow(rest[0] ?? '');
-    else console.log('用法：antevoro memory search <词> | memory show <id>');
+    else if (sub === 'review') memoryReview();
+    else console.log('用法：antevoro memory search <词> | memory show <id> | memory review');
     break;
   case 'hands': hands(); break;
   case 'wakes': wakes(sub === 'show' ? rest[0] : undefined); break;
@@ -464,9 +475,9 @@ switch (command) {
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
   status                  手、预算、守卫、注意状态、感知、下次会醒
   perception [grant-browser]  感知助手的状态；grant-browser 给浏览器标签授权（唯一会弹系统框的时刻）
-  metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率
+  metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）
   hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
-  memory search <词>      查事实与经验；memory show <id> 看版本链
+  memory search <词>      查事实与经验；memory show <id> 看版本链；memory review 记忆的账（久没回想、来源失效、疑似矛盾、取代链、体积）
   replay <wakeId> [--charter 路径] [--model 名] [--fresh]
                           从原线程在那次唤醒之前分叉、同一份摘要重跑心智（工具不执行），对比工具调用序列；replay list|show <wakeId>
   hands / wakes / wakes show <id> / tools / triggers`);

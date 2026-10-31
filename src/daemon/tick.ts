@@ -29,6 +29,8 @@ import { WorkspaceSources } from './sources/workspace.ts';
 import { Workspace } from './workspace.ts';
 import { NudgeDeliverer } from './nudge.ts';
 import { reviewGoals } from './goals-review.ts';
+import { reviewMemory } from './memory-review.ts';
+import { introspect } from './introspection.ts';
 import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE } from './init.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
@@ -384,7 +386,10 @@ export class Daemon {
         try {
           const review = reviewGoals(this.store, now, this.guard.values());
           const lastTs = this.store.lastWakeTs();
-          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(lastTs), goalReview: review, activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot() });
+          // 整理时才算记忆的账与自省的账：平时心智要看就调 introspect
+          const memoryReview = flags.consolidation ? reviewMemory(this.store, now, this.workspace.roots) : null;
+          const introspection = flags.consolidation ? introspect(this.store, now, this.guard.values()) : null;
+          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(lastTs), goalReview: review, activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), memoryReview, introspection });
         } catch (e) {
           this.log(`[daemon] wake failed: ${e instanceof Error ? e.message : e}`);
         }
