@@ -5,7 +5,8 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseReact, allowedReaction } from '../src/shared/react-syntax.ts';
-import { permissionFlags, permissionConfig, scrubEnv } from '../src/codex/permissions.ts';
+import { permissionFlags, permissionConfig, scrubEnv, setHandNetworkPolicy, handNetworkPolicy } from '../src/codex/permissions.ts';
+import { TLDS } from '../src/codex/tlds.ts';
 import { WorktreeManager } from '../src/daemon/worktree.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { land, parseRecipe } from '../src/daemon/landing/index.ts';
@@ -57,12 +58,28 @@ test('permissionFlags 与 permissionConfig：同一份权限档，两种渲染�
   assert.match(off, /permissions\.hand\.filesystem=\{"\/w"="write","\/s"="none"\}/);
   assert.match(off, /shell_environment_policy\.exclude=\["ANTEVORO_\*"\]/);
   const on = permissionConfig({ ...p, network: true });
-  assert.deepEqual(on, {
-    'permissions.hand.extends': ':workspace',
-    'permissions.hand.network.enabled': true,
-    'permissions.hand.filesystem': { '/w': 'write', '/s': 'none' },
-    'shell_environment_policy.exclude': ['ANTEVORO_*'],
-  });
+  assert.equal(on['permissions.hand.extends'], ':workspace');
+  assert.equal(on['permissions.hand.network.enabled'], true);
+  assert.deepEqual(on['permissions.hand.filesystem'], { '/w': 'write', '/s': 'none' });
+  assert.deepEqual(on['shell_environment_policy.exclude'], ['ANTEVORO_*']);
+  // 开网即经代理（D62）：全部公网顶级域放行、本机可监听；unix socket 默认一个都不开
+  assert.equal(on['features.network_proxy'], true);
+  assert.equal(on['permissions.hand.network.allow_local_binding'], true);
+  const domains = on['permissions.hand.network.domains'] as Record<string, string>;
+  assert.ok(TLDS.length > 1000 && TLDS.includes('com') && TLDS.includes('cn') && TLDS.includes('io'));
+  assert.equal(domains['**.com'], 'allow'); assert.equal(domains['*.cn'], 'allow');
+  assert.equal(on['permissions.hand.network.unix_sockets'], undefined);
+  const onFlags = permissionFlags({ ...p, network: true }).join(' ');
+  assert.match(onFlags, /features\.network_proxy=true/);
+  assert.match(onFlags, /permissions\.hand\.network\.domains=\{"\*\*\.aaa"="allow"/);
+  // 关网就没有代理那一套；用户自己开 Docker 的 socket
+  assert.equal(permissionConfig(p)['features.network_proxy'], undefined);
+  setHandNetworkPolicy({ unixSockets: ['~/.docker/run'] });
+  assert.ok(Object.keys(permissionConfig({ ...p, network: true })['permissions.hand.network.unix_sockets'] as object)[0]!.endsWith('/.docker/run'));
+  setHandNetworkPolicy({ proxy: false, unixSockets: [] });
+  assert.equal(permissionConfig({ ...p, network: true })['features.network_proxy'], undefined);
+  setHandNetworkPolicy({ proxy: true });
+  assert.deepEqual(handNetworkPolicy(), { proxy: true, unixSockets: [] });
 });
 
 test('scrubEnv：按通配剔除敏感变量', () => {

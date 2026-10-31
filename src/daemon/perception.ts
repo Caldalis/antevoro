@@ -1,0 +1,287 @@
+import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline';
+import type { Store } from '../store/repo.ts';
+import type { SignalBus } from './bus.ts';
+import type { PerceptionConfig } from '../shared/config.ts';
+
+// 感知的免费层（product-design §4.2、architecture §4.6，阶段 III 第一批）。
+// 一个不申请任何权限的 Swift 小进程（perception/main.swift）报：前台应用、睡眠与唤醒、锁屏与解锁、键鼠空闲、全屏、浏览器当前标签（只在用户早已授权时）。
+// 这里只做三件事：守着它、把它的事件变成状态与活动账、给注意状态和摘要用。排除名单在助手里就生效，名字和标题不出那个进程。
+// 它不在也能活：注意状态退回只看键鼠空闲，睡醒改由 sysctl 的 kern.waketime 探。
+
+export const HELPER_SOURCE = fileURLToPath(new URL('../../perception/main.swift', import.meta.url));
+
+export interface Front { app: string; bundle: string; excluded: boolean; fullscreen: boolean; title: string | null; host: string | null }
+export interface PerceptionSnapshot {
+  alive: boolean;
+  reason: string | null;            // 助手没起来的原因
+  front: Front | null;
+  idleSeconds: number | null;
+  locked: boolean;
+  asleep: boolean;
+  lastSleepAt: string | null;
+  lastWakeAt: string | null;
+  lastUnlockAt: string | null;
+  browsers: Record<string, string>; // bundle → granted | denied | not-running | would-prompt | off
+  sampleAt: string | null;
+}
+export interface ActivitySummary {
+  sinceMinute: string;
+  activeSeconds: number;
+  apps: Array<{ app: string; seconds: number }>;
+  hosts: Array<{ host: string; seconds: number }>;
+  titles: Array<{ app: string; title: string; seconds: number }>;
+}
+
+export interface PerceptionDeps { home: string; config: PerceptionConfig; store: Store; bus: SignalBus; log: (l: string) => void; onWake?: (asleepMs: number) => void }
+export const stateFile = (home: string): string => join(home, 'state', 'perception.json');
+
+const ACTIVE_IDLE_MAX_S = 120;       // 空闲超过这么久的采样不算在用
+const RESTART_BACKOFF_MS = [5_000, 30_000, 120_000, 300_000];
+
+export class Perception {
+  private d: PerceptionDeps;
+  private proc: ChildProcess | null = null;
+  private crashes = 0;
+  private stopped = false;
+  private state: PerceptionSnapshot = { alive: false, reason: null, front: null, idleSeconds: null, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, sampleAt: null };
+  private buckets = new Map<string, { minute: string; app: string; host: string | null; title: string | null; seconds: number }>();
+  private lastFlushMinute = '';
+  private lastPrune = 0;
+  private lastSysctlWake: number | null = null;
+  private lastStateWrite = 0;
+
+  constructor(deps: PerceptionDeps) { this.d = deps; }
+
+  snapshot(): PerceptionSnapshot { return { ...this.state, front: this.state.front ? { ...this.state.front } : null, browsers: { ...this.state.browsers } }; }
+
+  async start(): Promise<void> {
+    if (!this.d.config.enabled) { this.state.reason = '配置关掉了（[perception] enabled = false）'; this.d.log('[perception] disabled by config'); this.writeState(0); return; }
+    const bin = buildHelper(this.d.home, this.d.log);
+    if (!bin.ok) { this.state.reason = bin.why; this.d.log(`[perception] helper unavailable: ${bin.why}`); this.writeState(0); return; }
+    this.spawnHelper(bin.path);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.flush(true);
+    if (this.proc) { this.proc.kill('SIGTERM'); this.proc = null; }
+    this.state.alive = false;
+    this.writeState(0);
+  }
+
+  private spawnHelper(path: string): void {
+    const c = this.d.config;
+    const args = ['--sample-ms', String(c.sampleSeconds * 1000), '--exclude', c.excludedApps.join(','), ...(c.browser ? [] : ['--no-browser'])];
+    const proc = spawn(path, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
+    this.proc = proc;
+    this.state.alive = true; this.state.reason = null;
+    createInterface({ input: proc.stdout! }).on('line', (line) => { try { this.ingestLine(line); } catch (e) { this.d.log(`[perception] bad line: ${e instanceof Error ? e.message : e}`); } });
+    proc.stderr!.on('data', (b: Buffer) => { const t = b.toString().trim(); if (t) this.d.log(`[perception] ${t.slice(0, 200)}`); });
+    proc.on('exit', (code, signal) => {
+      this.state.alive = false;
+      if (this.stopped) return;
+      const wait = RESTART_BACKOFF_MS[Math.min(this.crashes, RESTART_BACKOFF_MS.length - 1)]!;
+      this.crashes++;
+      this.state.reason = `助手退出（code ${code}, signal ${signal}），${wait / 1000} 秒后重拉`;
+      this.d.log(`[perception] helper exited (code ${code}, signal ${signal}); restarting in ${wait / 1000}s`);
+      setTimeout(() => { if (!this.stopped) this.spawnHelper(path); }, wait);
+    });
+    this.d.log(`[perception] helper started pid ${proc.pid}, sample ${c.sampleSeconds}s, excluded ${c.excludedApps.length} apps${c.browser ? '' : ', browser off'}`);
+  }
+
+  // 助手的一行事件。公开给测试
+  ingestLine(line: string, now: Date = new Date()): void {
+    if (!line.trim()) return;
+    const e = JSON.parse(line) as Record<string, unknown>;
+    const ts = typeof e.ts === 'string' ? e.ts : now.toISOString();
+    this.handle(e, ts);
+    this.writeState(e.kind === 'sample' ? 30_000 : 0);
+  }
+
+  // CLI（status、perception）在另一个进程里，看这个文件
+  private writeState(minIntervalMs: number): void {
+    const t = Date.now();
+    if (t - this.lastStateWrite < minIntervalMs) return;
+    this.lastStateWrite = t;
+    try { mkdirSync(join(this.d.home, 'state'), { recursive: true }); writeFileSync(stateFile(this.d.home), JSON.stringify({ ...this.snapshot(), writtenAt: new Date(t).toISOString() })); } catch { /* 下次再写 */ }
+  }
+
+  private handle(e: Record<string, unknown>, ts: string): void {
+    switch (e.kind) {
+      case 'hello': {
+        this.crashes = 0;
+        this.state.browsers = (e.browsers && typeof e.browsers === 'object' ? e.browsers : {}) as Record<string, string>;
+        this.state.locked = !!e.locked;
+        return;
+      }
+      case 'browsers': { this.state.browsers = (e.browsers && typeof e.browsers === 'object' ? e.browsers : {}) as Record<string, string>; return; }
+      case 'grant': { this.d.log(`[perception] browser grant ${String(e.bundle)}: ${String(e.result)}`); return; }
+      case 'front': {
+        this.state.front = e.excluded ? { app: '', bundle: '', excluded: true, fullscreen: false, title: null, host: null } : { app: String(e.app ?? ''), bundle: String(e.bundle ?? ''), excluded: false, fullscreen: false, title: null, host: null };
+        return;
+      }
+      case 'sample': {
+        this.state.sampleAt = ts;
+        this.state.idleSeconds = typeof e.idle_s === 'number' ? e.idle_s : null;
+        this.state.locked = !!e.locked;
+        this.state.asleep = !!e.asleep;
+        if (e.excluded) { this.state.front = { app: '', bundle: '', excluded: true, fullscreen: false, title: null, host: null }; return; }
+        if (typeof e.app !== 'string') { this.state.front = null; return; }
+        const tab = e.tab && typeof e.tab === 'object' ? (e.tab as { title?: string; url?: string }) : null;
+        const host = tab?.url ? hostOf(tab.url) : null;
+        const hostExcluded = !!host && this.d.config.excludedHosts.some((h) => host === h || host.endsWith(`.${h}`));
+        this.state.front = { app: e.app, bundle: String(e.bundle ?? ''), excluded: false, fullscreen: !!e.fullscreen, title: hostExcluded ? null : (tab?.title?.slice(0, 120) ?? null), host: hostExcluded ? null : host };
+        const idle = this.state.idleSeconds ?? 0;
+        if (!this.state.locked && !this.state.asleep && idle < ACTIVE_IDLE_MAX_S && !hostExcluded) this.account(ts, this.state.front);
+        this.flush(false, ts);
+        return;
+      }
+      case 'sleep': {
+        this.state.asleep = true; this.state.lastSleepAt = ts;
+        this.d.bus.emit({ id: `sleep-${Date.now()}`, ts, source: 'perception', type: 'system.sleep', summary: '电脑睡了', salience: 1 });
+        this.flush(true);
+        return;
+      }
+      case 'wake': {
+        const asleepMs = this.state.lastSleepAt ? Math.max(0, new Date(ts).getTime() - new Date(this.state.lastSleepAt).getTime()) : 0;
+        this.state.asleep = false; this.state.lastWakeAt = ts;
+        this.d.bus.emit({ id: `wake-${Date.now()}`, ts, source: 'perception', type: 'system.wake', summary: `电脑醒了${asleepMs ? `，睡了 ${Math.round(asleepMs / 60_000)} 分钟` : ''}`, salience: 1 });
+        this.d.store.insertAttention({ ts, state: 'gap', source: 'wake', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
+        this.d.onWake?.(asleepMs);
+        return;
+      }
+      case 'lock': case 'session_inactive': { this.state.locked = true; this.flush(true); return; }
+      case 'unlock': case 'session_active': {
+        this.state.locked = false; this.state.lastUnlockAt = ts;
+        this.d.store.insertAttention({ ts, state: 'gap', source: 'unlock', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
+        return;
+      }
+      default: return;
+    }
+  }
+
+  private account(ts: string, f: Front): void {
+    const minute = ts.slice(0, 16);
+    const key = `${minute}|${f.app}|${f.host ?? ''}|${f.title ?? ''}`;
+    const b = this.buckets.get(key) ?? { minute, app: f.app, host: f.host, title: f.title, seconds: 0 };
+    b.seconds += this.d.config.sampleSeconds;
+    this.buckets.set(key, b);
+  }
+
+  // 分钟一换就把上一分钟写库；停机或锁屏时全写
+  private flush(all: boolean, ts = new Date().toISOString()): void {
+    const minute = ts.slice(0, 16);
+    if (!all && minute === this.lastFlushMinute) return;
+    this.lastFlushMinute = minute;
+    const rows = [...this.buckets.values()].filter((b) => all || b.minute < minute);
+    if (rows.length) {
+      try { this.d.store.addActivity(rows.map((b) => ({ ...b, seconds: Math.min(b.seconds, 60) }))); } catch (e) { this.d.log(`[perception] activity write failed: ${e instanceof Error ? e.message : e}`); }
+      for (const [k, b] of this.buckets) if (all || b.minute < minute) this.buckets.delete(k);
+    }
+    const nowMs = new Date(ts).getTime();
+    if (nowMs - this.lastPrune > 3_600_000) {
+      this.lastPrune = nowMs;
+      const before = new Date(nowMs - this.d.config.retentionDays * 86_400_000).toISOString().slice(0, 16);
+      try { const n = this.d.store.pruneActivity(before); if (n) this.d.log(`[perception] pruned ${n} activity rows older than ${this.d.config.retentionDays} days`); } catch { /* 下次再试 */ }
+    }
+  }
+
+  // 让在跑的助手去弹浏览器授权框（launchd 下权限记在它名下，终端里跑 --grant-browser 授的是终端的）
+  requestBrowserGrant(): { ok: boolean; detail: string } {
+    if (!this.proc?.stdin || !this.state.alive) return { ok: false, detail: `助手没在跑${this.state.reason ? `（${this.state.reason}）` : ''}` };
+    this.proc.stdin.write('grant-browser\n');
+    return { ok: true, detail: '已让助手请求授权：看系统弹框，点"好"；之后 antevoro perception 看结果' };
+  }
+
+  // 每拍：助手不在时用 sysctl 探睡醒（kern.waketime 变了就是醒过一次）
+  poll(now: Date): void {
+    if (this.state.alive || !this.d.config.enabled) return;
+    const t = sysctlWake();
+    if (!t) return;
+    if (this.lastSysctlWake === null) { this.lastSysctlWake = t.wake; return; }
+    if (t.wake === this.lastSysctlWake) return;
+    this.lastSysctlWake = t.wake;
+    const asleepMs = t.sleep && t.wake > t.sleep ? (t.wake - t.sleep) * 1000 : 0;
+    const ts = now.toISOString();
+    this.state.lastWakeAt = ts;
+    this.d.bus.emit({ id: `wake-${Date.now()}`, ts, source: 'perception', type: 'system.wake', summary: `电脑醒了${asleepMs ? `，睡了 ${Math.round(asleepMs / 60_000)} 分钟` : ''}（sysctl）`, salience: 1 });
+    this.d.store.insertAttention({ ts, state: 'gap', source: 'wake', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
+    this.d.onWake?.(asleepMs);
+  }
+
+  // 给摘要：自某一刻起你在哪些应用、站点、标签上花了时间（排除名单里的从未进来）
+  activitySince(sinceTs: string | null, now: Date = new Date()): ActivitySummary {
+    const sinceMinute = (sinceTs ?? new Date(now.getTime() - 8 * 3_600_000).toISOString()).slice(0, 16);
+    const rows = [...this.d.store.activitySince(sinceMinute), ...[...this.buckets.values()].filter((b) => b.minute >= sinceMinute)];
+    return summarize(rows, sinceMinute);
+  }
+}
+
+export function summarize(rows: Array<{ minute: string; app: string; host: string | null; title: string | null; seconds: number }>, sinceMinute: string): ActivitySummary {
+  const apps = new Map<string, number>(); const hosts = new Map<string, number>(); const titles = new Map<string, { app: string; title: string; seconds: number }>();
+  let total = 0;
+  for (const r of rows) {
+    total += r.seconds;
+    apps.set(r.app, (apps.get(r.app) ?? 0) + r.seconds);
+    if (r.host) hosts.set(r.host, (hosts.get(r.host) ?? 0) + r.seconds);
+    if (r.title) { const k = `${r.app}|${r.title}`; const t = titles.get(k) ?? { app: r.app, title: r.title, seconds: 0 }; t.seconds += r.seconds; titles.set(k, t); }
+  }
+  const top = <T>(m: Map<string, T>, pick: (k: string, v: T) => { seconds: number } & Record<string, unknown>, n: number) => [...m.entries()].map(([k, v]) => pick(k, v)).sort((a, b) => b.seconds - a.seconds).slice(0, n);
+  return {
+    sinceMinute, activeSeconds: total,
+    apps: top(apps, (app, seconds) => ({ app, seconds }), 6) as ActivitySummary['apps'],
+    hosts: top(hosts, (host, seconds) => ({ host, seconds }), 6) as ActivitySummary['hosts'],
+    titles: top(titles, (_k, v) => v, 5) as ActivitySummary['titles'],
+  };
+}
+
+export function hostOf(url: string): string | null {
+  try { const h = new URL(url).hostname.toLowerCase(); return h.replace(/^www\./, '') || null; } catch { return null; }
+}
+
+function sysctlWake(): { wake: number; sleep: number | null } | null {
+  try {
+    const out = execFileSync('sysctl', ['-n', 'kern.waketime', 'kern.sleeptime'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const nums = [...out.matchAll(/sec = (\d+)/g)].map((m) => Number(m[1]));
+    if (!nums.length) return null;
+    return { wake: nums[0]!, sleep: nums[1] ?? null };
+  } catch { return null; }
+}
+
+// 编译助手到 ~/.antevoro/bin/，按源码哈希缓存；没有 swiftc 就说清楚，感知退回键鼠空闲
+export function buildHelper(home: string, log: (l: string) => void): { ok: true; path: string } | { ok: false; why: string } {
+  if (process.platform !== 'darwin') return { ok: false, why: '只有 macOS 有感知助手' };
+  if (!existsSync(HELPER_SOURCE)) return { ok: false, why: `找不到助手源码 ${HELPER_SOURCE}` };
+  const dir = join(home, 'bin');
+  mkdirSync(dir, { recursive: true });
+  const bin = join(dir, 'antevoro-perception');
+  const stamp = `${bin}.hash`;
+  const hash = createHash('sha256').update(readFileSync(HELPER_SOURCE)).digest('hex');
+  if (existsSync(bin) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) return { ok: true, path: bin };
+  // launchd 下没有 shell 环境：工具链的 swiftc 直接调找不到标准库，要经 xcrun 并显式给 SDK（2026-10-31 实测 unable to load standard library）
+  let sdk: string;
+  try { sdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return { ok: false, why: '没有 Swift 工具链（装 Xcode 命令行工具：xcode-select --install）' }; }
+  const t0 = Date.now();
+  try {
+    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-O', '-sdk', sdk, '-o', bin, HELPER_SOURCE], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
+  } catch (e) {
+    const err = e as { stderr?: Buffer | string; message?: string };
+    return { ok: false, why: `编译失败：${String(err.stderr ?? err.message ?? e).slice(0, 300)}` };
+  }
+  writeFileSync(stamp, hash);
+  log(`[perception] helper compiled in ${Math.round((Date.now() - t0) / 1000)}s → ${bin}`);
+  return { ok: true, path: bin };
+}
+
+// 用户主动要求给浏览器授权：这时才允许系统弹窗
+export function grantBrowser(home: string, log: (l: string) => void): Array<{ bundle: string; result: string }> {
+  const bin = buildHelper(home, log);
+  if (!bin.ok) throw new Error(bin.why);
+  const out = execFileSync(bin.path, ['--grant-browser'], { encoding: 'utf8', timeout: 120_000 });
+  return out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { bundle: string; result: string });
+}

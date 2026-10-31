@@ -4,13 +4,16 @@ import { deriveAttention } from '../daemon/attention.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import { describeCeiling } from '../daemon/record.ts';
 import { localTime } from '../shared/time.ts';
+import { existsSync, readFileSync } from 'node:fs';
+import { stateFile, type PerceptionSnapshot } from '../daemon/perception.ts';
 
 // antevoro status（architecture §11）：手的状态、预算、守卫值、注意状态、心智线程、下次会醒的时刻
 
 export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   const now = new Date();
   const guard = new Guard(store, cfg.guard);
-  const attention = deriveAttention(store, now);
+  const perception = readPerception(cfg.home);
+  const attention = deriveAttention(store, now, perception);
   const ctx = guard.context(now, attention.state);
   const v = guard.values();
   const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
@@ -19,6 +22,7 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   const started = store.getChief('thread_started_at');
   L.push(`心智线程 ${store.getChief('thread_id')?.slice(0, 8) ?? '（无）'}，${started ? `起于 ${localTime(started)}` : ''}，换新 ${store.getChief('rotations') ?? 0} 次；上次唤醒 ${lastWake ? `${localTime(lastWake.ts)} ${lastWake.endedWith ?? '进行中'}` : '（无）'}`);
   L.push(`注意 ${attention.state}${attention.idleMinutes !== null ? `，空闲 ${attention.idleMinutes} 分钟` : ''}；当前最高投递档 ${v.maxNudgeTierByAttention[attention.state]}，最多 ${v.maxHandsByAttention[attention.state]} 只手`);
+  L.push(describePerception(perception));
   const working = store.listHands({ state: ['working', 'queued'] });
   L.push(`手：在跑 ${working.length}${working.length ? `（${working.map((h) => `${h.id} ${h.what.slice(0, 40)}`).join('；')}）` : ''}；未处置 ${store.listHands({ disposed: false }).filter((h) => h.state !== 'working' && h.state !== 'queued').length}`);
   const open = store.listItems({ status: ['published', 'held'] });
@@ -33,6 +37,18 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');
   L.push(`目标：${goals.filter((g) => g.kind === 'top').length} 个总目标，${goals.filter((g) => g.kind === 'small').length} 个小目标（trial ${goals.filter((g) => g.state === 'trial').length}）`);
   return L.join('\n');
+}
+
+export function readPerception(home: string): (PerceptionSnapshot & { writtenAt?: string }) | null {
+  try { return existsSync(stateFile(home)) ? JSON.parse(readFileSync(stateFile(home), 'utf8')) as PerceptionSnapshot & { writtenAt?: string } : null; } catch { return null; }
+}
+
+export function describePerception(p: (PerceptionSnapshot & { writtenAt?: string }) | null): string {
+  if (!p) return '感知：还没有状态（daemon 没起来过？）';
+  if (!p.alive) return `感知：助手没在跑${p.reason ? `（${p.reason}）` : ''}，注意状态只靠键鼠空闲`;
+  const front = !p.front ? '未知' : p.front.excluded ? '排除名单里的应用' : `${p.front.app}${p.front.fullscreen ? '（全屏）' : ''}${p.front.host ? `（${p.front.host}）` : ''}`;
+  const browsers = Object.entries(p.browsers).map(([b, s]) => `${b.split('.').pop()} ${s === 'granted' ? '已授权' : s === 'not-running' ? '没开' : s === 'off' ? '关' : '未授权'}`).join('，');
+  return `感知：助手在跑；前台 ${front}；${p.locked ? '锁屏' : '没锁屏'}${p.idleSeconds !== null ? `，空闲 ${p.idleSeconds} 秒` : ''}${p.lastWakeAt ? `；上次睡醒 ${localTime(p.lastWakeAt)}` : ''}${browsers ? `；浏览器：${browsers}` : ''}`;
 }
 
 function nextEvery(every: string, anchor: string, lastFiredAt: string | null): number | null {

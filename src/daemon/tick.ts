@@ -19,6 +19,10 @@ import { codexShellRunner, larkCliRunner, type Executors } from './landing/index
 import { Adversary } from './adversary.ts';
 import { Replay } from './replay/index.ts';
 import { Outage } from './outage.ts';
+import { Perception } from './perception.ts';
+import { SidecarManager } from './sidecar.ts';
+import { Reachability, gatewayHostFrom } from './reachability.ts';
+import { setHandNetworkPolicy } from '../codex/permissions.ts';
 import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, type SpoolRequest } from './sources/spool.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
@@ -54,6 +58,10 @@ export class Daemon {
   private inbox: Inbox;
   private worktrees: WorktreeManager;
   private copies: CopyManager;
+  private sidecars: SidecarManager;
+  private perception: Perception;
+  private gateway: Reachability | null;
+  private lastWakeFromSleep = 0;
   private appServer!: AppServer;
   private chief!: Chief;
   private hands!: HandManager;
@@ -78,11 +86,16 @@ export class Daemon {
     this.home = opts.config.home;
     this.workspace = new Workspace(opts.workspaceRoots);
     this.log = opts.log ?? ((l) => console.log(l));
+    setHandNetworkPolicy({ proxy: this.cfg.hands.networkProxy, unixSockets: this.cfg.hands.allowUnixSockets });
     this.store = new Store(join(this.home, 'store.sqlite'));
     this.guard = new Guard(this.store, this.cfg.guard);
     this.memory = new Memory(this.store, join(this.home, 'memory'));
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
     this.copies = new CopyManager(join(this.home, 'copies'), () => this.workspace.repos().map((r) => r.path));
+    this.sidecars = new SidecarManager(join(this.home, 'sidecars'), () => this.workspace.repos().map((r) => r.path));
+    this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms) });
+    const host = gatewayHostFrom(join(this.home, 'codex', 'config.toml'));
+    this.gateway = host ? new Reachability(host) : null;
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
     this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner() };
     this.inbox = new Inbox({
@@ -135,6 +148,7 @@ export class Daemon {
     this.inbox.renderBadge();
     this.watchMemory();
     this.sources.start();
+    await this.perception.start();
     this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: firstRun ? 'antevoro 第一次启动' : 'daemon 重启了', salience: 2 });
     this.pollSpool();
     this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
@@ -157,7 +171,7 @@ export class Daemon {
     if (this.replay) this.replay.swap(this.appServer);
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     this.hands = new HandManager({
-      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, workspace: this.workspace, codexHome: join(this.home, 'codex'),
+      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, sidecars: this.sidecars, workspace: this.workspace, codexHome: join(this.home, 'codex'),
       charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, log: this.log,
     });
   }
@@ -205,6 +219,7 @@ export class Daemon {
     if (this.tickTimer) clearTimeout(this.tickTimer);
     if (this.spoolTimer) clearInterval(this.spoolTimer);
     this.memWatcher?.close();
+    this.perception.stop();
     this.sources.stop();
     this.appServer?.stop();
     this.store.close();
@@ -241,6 +256,8 @@ export class Daemon {
         this.log(`[guard] ${o.ok ? '✓' : '✗'} ${o.detail}`);
         if (o.ok) syncConsolidationTrigger(this.store, this.guard, new Date());
         reply = o;
+      } else if (req.kind === 'perception_grant') {
+        reply = this.perception.requestBrowserGrant();
       } else if (req.kind === 'replay') {
         const r = await this.replay.run({ wakeId: req.wakeId, charterPath: req.charterPath, model: req.model, seed: req.seed });
         reply = r.ok ? { ok: true, path: r.path, verdict: r.report.comparison.verdict } : { ok: false, detail: r.why };
@@ -253,6 +270,24 @@ export class Daemon {
       reply = [{ itemId: '', title: '', reaction: '', ok: false, detail: `daemon 出错：${e instanceof Error ? e.message : String(e)}` }];
     }
     writeAtomic(join(repliesDir(join(this.home, 'spool')), `${req.id}.json`), JSON.stringify(reply));
+  }
+
+  // 机器睡醒了：睡着的时间不算心智超时，之前的出错不算断线，被推迟的唤醒立刻补（整理多半就在里面）
+  private onSystemWake(asleepMs: number): void {
+    this.lastWakeFromSleep = Date.now();
+    this.chief?.excuseSleep(asleepMs);
+    if (this.outage.errors) this.log(`[daemon] woke from sleep (${Math.round(asleepMs / 60_000)} min); clearing ${this.outage.errors} outage errors`);
+    this.outage.reset();
+    this.deferredUntil = 0;
+    this.scheduleTick(500);
+  }
+
+  // 出过错或刚睡醒时，先问网关连不连得上（TCP 握手，不调模型）；连不上就再等 5 分钟，不让一次必败的唤醒把退避表从头走一遍
+  private async gatewayHold(now: Date, urgent: boolean): Promise<{ until: Date; why: string } | null> {
+    if (!this.gateway || urgent) return null;
+    if (!this.outage.errors && now.getTime() - this.lastWakeFromSleep > 5 * 60_000) return null;
+    if (await this.gateway.check(now.getTime())) return null;
+    return { until: new Date(now.getTime() + 5 * 60_000), why: `模型网关 ${this.gateway.host}:443 连不上（VPN？）` };
   }
 
   private pollSpool(): void {
@@ -291,9 +326,10 @@ export class Daemon {
     const now = new Date();
     try {
       this.sources.poll();
+      this.perception.poll(now);
       const signals = this.bus.drain();
       for (const s of signals) this.ingest(s);
-      this.attentionCache = deriveAttention(this.store, now);
+      this.attentionCache = deriveAttention(this.store, now, this.perception.snapshot());
       this.liftExpiredCeiling(now);
       if (signals.some((s) => s.type === 'inbox.read')) this.closeSeenStatusItems(now);
       // 用户刚说话、刚反应、刚看收件箱、刚开新 shell：都是空档（§4.6），记进注意力账本
@@ -315,7 +351,7 @@ export class Daemon {
       for (const batch of batches) {
         if (batch.deliver !== 'chief') { this.log(`[daemon] deliver ${batch.deliver} not supported yet`); continue; }
         const guardCtx = this.guard.context(now, this.attentionCache.state);
-        const held = this.outage.holds(now.getTime(), batch.urgent);
+        const held = this.outage.holds(now.getTime(), batch.urgent) ?? (await this.gatewayHold(now, batch.urgent));
         const verdict = this.chief.awake ? { kind: 'pass' as const }
           : now.getTime() < this.deferredUntil && !batch.urgent ? { kind: 'defer' as const, until: new Date(this.deferredUntil), why: '仍在推迟窗口内' }
           : held ? { kind: 'defer' as const, ...held }
@@ -347,7 +383,8 @@ export class Daemon {
         }
         try {
           const review = reviewGoals(this.store, now, this.guard.values());
-          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(this.store.lastWakeTs()), goalReview: review });
+          const lastTs = this.store.lastWakeTs();
+          await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(lastTs), goalReview: review, activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot() });
         } catch (e) {
           this.log(`[daemon] wake failed: ${e instanceof Error ? e.message : e}`);
         }

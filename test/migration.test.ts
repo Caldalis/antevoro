@@ -33,7 +33,7 @@ test('迁移 v1 → 现行：补列、reports 放宽、items 外键仍指向 rep
   const path = v1Db();
   const store = new Store(path);
   const raw = store.raw();
-  assert.equal(raw.pragma('user_version', { simple: true }), 8);
+  assert.equal(raw.pragma('user_version', { simple: true }), 9);
   const itemsSql = (raw.prepare(`SELECT sql FROM sqlite_master WHERE name='items'`).get() as { sql: string }).sql;
   assert.ok((raw.prepare(`PRAGMA table_info(items)`).all() as Array<{ name: string }>).some((c) => c.name === 'undone_at'), 'v4 补了 undone_at');
   assert.ok((raw.prepare(`PRAGMA table_info(hands)`).all() as Array<{ name: string }>).some((c) => c.name === 'verification'), 'v4 补了 hands.verification');
@@ -41,6 +41,8 @@ test('迁移 v1 → 现行：补列、reports 放宽、items 外键仍指向 rep
   assert.ok((raw.prepare(`PRAGMA table_info(wakes)`).all() as Array<{ name: string }>).some((c) => c.name === 'tools_hash'), 'v7 补了 wakes.tools_hash');
   assert.match((raw.prepare(`SELECT sql FROM sqlite_master WHERE name='hands'`).get() as { sql: string }).sql, /'copy'/, 'v8 重建 hands：isolation 允许 copy');
   assert.ok((raw.prepare(`PRAGMA table_info(hands)`).all() as Array<{ name: string }>).some((c) => c.name === 'dir'), 'v8 补了 hands.dir');
+  assert.match((raw.prepare(`SELECT sql FROM sqlite_master WHERE name='hands'`).get() as { sql: string }).sql, /'sidecar'/, 'v9 重建 hands：isolation 允许 sidecar');
+  assert.ok(raw.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name='activity'`).get(), 'v9 建了 activity 表');
   assert.match(itemsSql, /REFERENCES reports\(id\)/);
   assert.doesNotMatch(itemsSql, /reports_v1/);
   assert.equal(store.getReport('rep-1')?.body, 'old report');

@@ -38,7 +38,9 @@ export interface GuardSetRequest { kind: 'guard_set'; id: string; values: Record
 // 回放一次唤醒（§11）：同一份摘要在临时线程重跑，工具 dry-run；可换章程、换模型
 export interface ReplayRequest { kind: 'replay'; id: string; wakeId: string; charterPath: string | null; model: string | null; seed: 'fork' | 'fresh' | null }
 
-export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest;
+export interface PerceptionGrantRequest { kind: 'perception_grant'; id: string }
+
+export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest | PerceptionGrantRequest;
 
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
@@ -58,7 +60,7 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'> | Omit<PerceptionGrantRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -112,6 +114,7 @@ export class SpoolSource {
 
 const PARSERS: Record<SpoolRequest['kind'], (r: Record<string, unknown>) => SpoolRequest | null> = {
   react: toReactRequest, goal_add: toGoalAddRequest, undo: toUndoRequest, goal_patch: toGoalPatchRequest, confirm: toConfirmRequest, replay: toReplayRequest, guard_set: toGuardSetRequest,
+  perception_grant: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'perception_grant', id: r.id } : null),
 };
 
 function toReactRequest(r: Record<string, unknown>): ReactRequest | null {

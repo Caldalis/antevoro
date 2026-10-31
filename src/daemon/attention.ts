@@ -1,11 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import type { Attention } from '../shared/types.ts';
 import type { Store } from '../store/repo.ts';
+import type { PerceptionSnapshot } from './perception.ts';
 
-// 注意状态（architecture-v3 §4.6）。阶段 1 只用一个免费信号：HIDIdleTime。宁可漏判，不可误判。
+// 注意状态（architecture-v3 §4.6、product-design §4.2）。宁可漏判，不可误判。
+// 阶段 I 只有键鼠空闲；阶段 III 起加感知助手：睡着、锁屏算离开；全屏（会议、演示）和排除名单里的应用在前台算专注；刚睡醒、刚解锁是空档。
+// 助手不在就退回键鼠空闲；连键鼠空闲都拿不到就按离开算。
 
 const AWAY_AFTER_MIN = 10;
 const GAP_WINDOW_MS = 3 * 60_000;
+const GAP_SOURCES = new Set(['shell.opened', 'inbox', 'wake', 'unlock']);
 
 export function hidIdleSeconds(): number | null {
   try {
@@ -17,17 +21,19 @@ export function hidIdleSeconds(): number | null {
   }
 }
 
-export function deriveAttention(store: Store, now: Date): { state: Attention; idleMinutes: number | null } {
+export function deriveAttention(store: Store, now: Date, perception: PerceptionSnapshot | null = null): { state: Attention; idleMinutes: number | null } {
   // 模拟实验用：强制一个注意状态，看心智在用户"不在"或"专注"时的行为。产品路径不读它
   const forced = process.env.ANTEVORO_ATTENTION_OVERRIDE;
   if (forced === 'focused' || forced === 'gap' || forced === 'away') return { state: forced, idleMinutes: forced === 'away' ? 60 : 0 };
-  const idle = hidIdleSeconds();
+  const p = perception?.alive && perception.sampleAt && now.getTime() - new Date(perception.sampleAt).getTime() < 60_000 ? perception : null;
+  const idle = p ? p.idleSeconds : hidIdleSeconds();
   const idleMinutes = idle === null ? null : Math.floor(idle / 60);
+  if (p && (p.asleep || p.locked)) return { state: 'away', idleMinutes };
   if (idleMinutes !== null && idleMinutes >= AWAY_AFTER_MIN) return { state: 'away', idleMinutes };
-  const recent = store.listAttention(5);
+  if (p?.front && (p.front.fullscreen || p.front.excluded)) return { state: 'focused', idleMinutes };
   const sinceMs = now.getTime() - GAP_WINDOW_MS;
-  for (const a of recent) {
-    if ((a.source === 'shell.opened' || a.source === 'inbox') && new Date(a.ts).getTime() >= sinceMs) return { state: 'gap', idleMinutes };
+  for (const a of store.listAttention(8)) {
+    if (GAP_SOURCES.has(a.source) && new Date(a.ts).getTime() >= sinceMs) return { state: 'gap', idleMinutes };
   }
   if (idleMinutes === null) return { state: 'away', idleMinutes };   // 没有感知就按最保守的来
   return { state: 'focused', idleMinutes };

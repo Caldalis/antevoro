@@ -14,6 +14,7 @@ import type { ToolContext, HandsPort, InboxPort, WakesPort } from './tools/types
 import { renderDigest, type WakeFlags } from './digest.ts';
 import type { RepoSnapshot } from './sources/workspace.ts';
 import type { GoalReview } from './goals-review.ts';
+import type { ActivitySummary, PerceptionSnapshot } from './perception.ts';
 import type { Workspace } from './workspace.ts';
 import { TokenMeter } from './tokens.ts';
 import { readOnlyThread } from './worktree.ts';
@@ -118,7 +119,7 @@ export class Chief extends EventEmitter {
   }
 
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
-  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview }): Promise<string> {
+  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null }): Promise<string> {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
@@ -139,7 +140,7 @@ export class Chief extends EventEmitter {
       endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
       toolCallCount: 0, asleep: false,
     };
-    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspace: this.d.workspace, repos: input.repos, goalReview: input.goalReview });
+    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspace: this.d.workspace, repos: input.repos, goalReview: input.goalReview, activity: input.activity ?? null, perception: input.perception ?? null });
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);
@@ -262,6 +263,13 @@ export class Chief extends EventEmitter {
     if (!this.active?.turnId || !this.threadId) return;
     this.d.log(`[chief] interrupting wake ${this.active.wakeId}: ${why}`);
     try { await this.d.appServer.turnInterrupt(this.threadId, this.active.turnId); } catch { /* 可能已结束 */ }
+  }
+
+  // 机器睡了一觉：睡着的时间不算心智的超时与卡死（2026-10-31 实测：整理在 03:39 起跑，Mac 22:53 就睡了，7 次都被看门狗按"8 分钟没进展"打断）
+  excuseSleep(asleepMs: number): void {
+    if (!this.active || asleepMs <= 0) return;
+    this.active.startedAt += asleepMs;
+    this.active.lastActivityAt = Date.now();
   }
 
   // 唤醒跑太久、或太久没有任何进展（模型没响应、网关挂了），都由 tick 打断

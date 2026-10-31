@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -49,6 +49,7 @@ export class Store {
         if (version < 6) { this.addColumn('wakes', 'thread_id', 'TEXT'); this.addColumn('wakes', 'turn_id', 'TEXT'); }
         if (version < 7) this.addColumn('wakes', 'tools_hash', 'TEXT');
         if (version < 8) this.migrateV7();
+        if (version < 9) this.migrateV8();
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -101,6 +102,25 @@ export class Store {
     const keep = cols.filter((c) => c !== 'dir').join(', ');
     this.db.exec(`INSERT INTO hands (${keep}) SELECT ${keep} FROM hands_v7`);
     this.db.exec(`DROP TABLE hands_v7`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state)`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_goal ON hands(goal_id)`);
+  }
+
+  // v9：hands.isolation 的 CHECK 加 sidecar（旁路手）。activity 表由 SCHEMA_SQL 建
+  private migrateV8(): void {
+    if (!this.hasTable('hands') || /'sidecar'/.test(this.tableSql('hands'))) return;
+    const cols = this.columns('hands').join(', ');
+    this.db.exec(`ALTER TABLE hands RENAME TO hands_v8`);
+    this.db.exec(`CREATE TABLE hands (
+      id TEXT PRIMARY KEY, goal_id TEXT, thread_id TEXT,
+      state TEXT NOT NULL CHECK(state IN ('queued', 'working', 'finished', 'blocked', 'failed', 'stopped', 'lost')),
+      what TEXT NOT NULL, why TEXT NOT NULL,
+      isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy', 'sidecar')),
+      network INTEGER NOT NULL DEFAULT 1, worktree TEXT, branch TEXT, base_branch TEXT, budget_tokens INTEGER, tokens_used INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT, finished_at TEXT, report TEXT, risk TEXT, changes TEXT, turn_id TEXT, wake_id TEXT, disposed INTEGER NOT NULL DEFAULT 0, repo TEXT, verification TEXT, dir TEXT,
+      FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL)`);
+    this.db.exec(`INSERT INTO hands (${cols}) SELECT ${cols} FROM hands_v8`);
+    this.db.exec(`DROP TABLE hands_v8`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state)`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_goal ON hands(goal_id)`);
   }
@@ -561,6 +581,20 @@ export class Store {
       entry.ts, entry.state, entry.source, entry.inboxReadAt ?? null,
       entry.nudgeTier ?? null, entry.nudgeItemId ?? null, entry.reactedAfterMs ?? null
     );
+  }
+
+  // ---- 感知的活动账（§4.6）----
+  addActivity(rows: Array<{ minute: string; app: string; host: string | null; title: string | null; seconds: number }>): void {
+    const stmt = this.db.prepare('INSERT INTO activity (minute, app, host, title, seconds) VALUES (?, ?, ?, ?, ?)');
+    this.db.transaction(() => { for (const r of rows) stmt.run(r.minute, r.app, r.host, r.title, r.seconds); })();
+  }
+
+  activitySince(minute: string): Array<{ minute: string; app: string; host: string | null; title: string | null; seconds: number }> {
+    return this.db.prepare('SELECT minute, app, host, title, seconds FROM activity WHERE minute >= ? ORDER BY minute').all(minute) as Array<{ minute: string; app: string; host: string | null; title: string | null; seconds: number }>;
+  }
+
+  pruneActivity(beforeMinute: string): number {
+    return this.db.prepare('DELETE FROM activity WHERE minute < ?').run(beforeMinute).changes;
   }
 
   listAttention(limit: number): AttentionEntry[] {

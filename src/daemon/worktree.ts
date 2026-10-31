@@ -10,6 +10,23 @@ import { ANTEVORO_HOME } from '../shared/config.ts';
 
 const execFileP = promisify(execFile);
 
+// 在手的沙箱里按 pnpm 锁文件装依赖；worktree 手与旁路手共用
+export async function installDeps(path: string, perms: HandPermissions, codexHome: string): Promise<string> {
+  if (!existsSync(join(path, 'pnpm-lock.yaml'))) return '';
+  const root = pnpmStore().root;
+  const args = ['sandbox', '-C', path, ...permissionFlags(perms), '-P', 'hand', '--', 'pnpm', 'install', '--frozen-lockfile', '--prefer-offline', ...(root ? ['--store-dir', root] : [])];
+  const t0 = Date.now();
+  try {
+    await execFileP('codex', args, { cwd: path, env: { ...scrubEnv(process.env, perms.envExclude), ...handEnv(), CODEX_HOME: codexHome }, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+    return `依赖已按 pnpm-lock.yaml 装好（${Math.round((Date.now() - t0) / 1000)} 秒），node_modules 就绪。`;
+  } catch (e) {
+    const err = e as { stdout?: string; stderr?: string; message?: string };
+    const tail = `${err.stdout ?? ''}\n${err.stderr ?? ''}`.split('\n').filter((l) => l.trim() && !/^\([\w.-]+\) /.test(l)).slice(-8).join('\n');
+    return `依赖安装失败，你可能要自己处理：\n${tail || err.message || String(e)}`;
+  }
+}
+export const pnpmWritable = (): string[] => pnpmStore().writable;
+
 // 手的 worktree 与沙箱（architecture-v3 §6.2）。固定在这里的只有保护用户的几条：
 // 只写自己的副本、.git 只放开几块、凭据禁读、敏感环境变量剔除。网络默认全开（D55），由派发时决定。
 
@@ -71,7 +88,7 @@ export function handEnv(): Record<string, string> {
 
 const JUNK_PATH = /(^|\/)(node_modules|\.pnpm-store)(\/|$)/;
 
-const gitPath = (cwd: string, flag: string): string =>
+export const gitPath = (cwd: string, flag: string): string =>
   execFileSync('git', ['rev-parse', '--path-format=absolute', flag], { cwd, encoding: 'utf8' }).trim();
 
 export interface WorktreeContext { path: string; repo: string; handId: string; baseBranch: string; workBranch: string; createdAt: string }
@@ -124,21 +141,7 @@ export class WorktreeManager {
   }
 
   // 手开工前由 daemon 把依赖装好：只认 pnpm 锁文件，按锁装；同一套沙箱。失败不致命，原因写进手的提示。
-  async prepareDeps(ctx: WorktreeContext, codexHome: string): Promise<string> {
-    if (!existsSync(join(ctx.path, 'pnpm-lock.yaml'))) return '';
-    const perms = this.handPermissions(ctx, true);
-    const root = pnpmStore().root;
-    const args = ['sandbox', '-C', ctx.path, ...permissionFlags(perms), '-P', 'hand', '--', 'pnpm', 'install', '--frozen-lockfile', '--prefer-offline', ...(root ? ['--store-dir', root] : [])];
-    const t0 = Date.now();
-    try {
-      await execFileP('codex', args, { cwd: ctx.path, env: { ...scrubEnv(process.env, perms.envExclude), ...handEnv(), CODEX_HOME: codexHome }, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
-      return `依赖已按 pnpm-lock.yaml 装好（${Math.round((Date.now() - t0) / 1000)} 秒），node_modules 就绪。`;
-    } catch (e) {
-      const err = e as { stdout?: string; stderr?: string; message?: string };
-      const tail = `${err.stdout ?? ''}\n${err.stderr ?? ''}`.split('\n').filter((l) => l.trim() && !/^\([\w.-]+\) /.test(l)).slice(-8).join('\n');
-      return `依赖安装失败，你可能要自己处理：\n${tail || err.message || String(e)}`;
-    }
-  }
+  prepareDeps(ctx: WorktreeContext, codexHome: string): Promise<string> { return installDeps(ctx.path, this.handPermissions(ctx, true), codexHome); }
 
   // 相对出发分支的全部改动：已提交的和没提交的都算
   analyzeChanges(ctx: WorktreeContext): Changes {

@@ -8,6 +8,7 @@ import type { Workspace, RepoInfo } from '../workspace.ts';
 // 都是显著度 1，自己不叫醒心智；心智可以 schedule_wake 订阅，摘要里也能看到。
 
 const FS_COALESCE_MS = 90_000;
+const FS_FILE_COOLDOWN_MS = 10 * 60_000;   // 同一个文件 10 分钟内只报一次：用户在反复保存同一处，不是新事
 const IGNORE = /(^|\/)(\.git|node_modules|\.pnpm-store|dist|build|data|\.DS_Store)(\/|$)|\.(sqlite|sqlite-wal|sqlite-shm|log|tmp)$/;
 
 export interface RepoSnapshot {
@@ -29,6 +30,7 @@ export class RepoSource {
   private pendingPaths = new Set<string>();
   private flushTimer: NodeJS.Timeout | null = null;
   private quietUntil = 0;
+  private reportedAt = new Map<string, number>();
 
   constructor(root: string, bus: SignalBus, log: (l: string) => void) {
     this.root = root; this.bus = bus; this.log = log;
@@ -64,11 +66,14 @@ export class RepoSource {
     this.lastHead = this.git('rev-parse', 'HEAD');
   }
 
-  private flushFs(): void {
+  flushFs(now = Date.now()): void {
     this.flushTimer = null;
-    const paths = [...this.pendingPaths].slice(0, 8);
-    const n = this.pendingPaths.size;
+    const fresh = [...this.pendingPaths].filter((p) => now - (this.reportedAt.get(p) ?? 0) >= FS_FILE_COOLDOWN_MS);
     this.pendingPaths.clear();
+    for (const [p, t] of this.reportedAt) if (now - t > FS_FILE_COOLDOWN_MS) this.reportedAt.delete(p);
+    for (const p of fresh) this.reportedAt.set(p, now);
+    const paths = fresh.slice(0, 8);
+    const n = fresh.length;
     if (!n) return;
     this.bus.emit({
       id: `fs-${Date.now()}`, ts: new Date().toISOString(), source: 'fs', type: 'fs.userEdited', key: this.root,

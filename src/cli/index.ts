@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 import { startDaemon } from '../daemon/index.ts';
+import { grantBrowser } from '../daemon/perception.ts';
+import { readPerception, describePerception } from './status.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
 import { writeSpool, writeSpoolRequest, writeAtomic, repliesDir } from '../daemon/sources/spool.ts';
@@ -347,6 +349,28 @@ function readStdin(): Promise<string> {
 }
 
 // 常驻：antevoro service install|uninstall|restart|status。launchd 用户代理，登录即起、崩了重拉
+// 感知助手的状态；grant-browser 是唯一会弹系统授权框的时刻（读浏览器当前标签要 Apple Events 权限）
+async function perceptionCmd(sub: string | undefined): Promise<void> {
+  if (sub === 'grant-browser') {
+    ensureInitialized(ANTEVORO_HOME);
+    const id = writeSpoolRequest(SPOOL, { kind: 'perception_grant' });
+    const r = await waitReply<{ ok: boolean; detail: string }>(id, 8_000);
+    if (r?.ok) { console.log(r.detail); return; }
+    if (r) console.log(`${r.detail}；改在本地弹框（只对前台跑的 daemon 有效）`);
+    const rows = grantBrowser(ANTEVORO_HOME, (l) => console.log(l));
+    if (!rows.length) { console.log('没有找到支持的浏览器（Chrome、Safari、Edge、Brave、Arc）'); return; }
+    for (const r of rows) console.log(`${r.bundle}：${r.result === 'granted' ? '已授权' : r.result === 'not-running' ? '浏览器没开，先打开它再来一次' : r.result === 'denied' ? '被拒绝了（系统设置 → 隐私与安全性 → 自动化 里可以改）' : r.result}`);
+    console.log('常驻的话 antevoro service restart 让助手重新查一次权限');
+    return;
+  }
+  const p = readPerception(ANTEVORO_HOME);
+  console.log(describePerception(p));
+  if (p?.alive && p.front && !p.front.excluded) console.log(`前台：${p.front.app}${p.front.title ? `「${p.front.title}」` : ''}${p.front.host ? ` ${p.front.host}` : ''}；采样于 ${p.sampleAt ? localTime(p.sampleAt) : '-'}`);
+  const cfg = loadConfig(ANTEVORO_HOME).perception;
+  console.log(`排除的应用：${cfg.excludedApps.join('、')}${cfg.excludedHosts.length ? `；排除的站点：${cfg.excludedHosts.join('、')}` : ''}；活动账保留 ${cfg.retentionDays} 天`);
+  if (p?.alive && Object.values(p.browsers).some((s) => s === 'denied' || s === 'would-prompt')) console.log('浏览器标签还没授权：antevoro perception grant-browser（会弹一次系统授权框）');
+}
+
 function serviceCmd(sub: string | undefined): void {
   if (sub === 'install') {
     ensureInitialized(ANTEVORO_HOME);
@@ -405,6 +429,7 @@ switch (command) {
     await confirm(Number(sub));
     break;
   case 'guard': await guardCmd(sub, rest); break;
+  case 'perception': await perceptionCmd(sub); break;
   case 'secrets': await secretsCmd(sub, rest); break;
   case 'service': serviceCmd(sub); break;
   case 'metrics': metrics(sub); break;
@@ -437,7 +462,8 @@ switch (command) {
   react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈
   confirm <n>             R3 的单独确认：看配方、改动、对手意见，再 Y 一次
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
-  status                  手、预算、守卫、注意状态、下次会醒
+  status                  手、预算、守卫、注意状态、感知、下次会醒
+  perception [grant-browser]  感知助手的状态；grant-browser 给浏览器标签授权（唯一会弹系统框的时刻）
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率
   hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
   memory search <词>      查事实与经验；memory show <id> 看版本链

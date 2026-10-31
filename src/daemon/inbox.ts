@@ -64,6 +64,8 @@ export class Inbox implements InboxPort {
     // 条目挂在哪个目标上决定战绩记给谁：心智没写就随手
     const goalId = input.goalId ?? (handId ? this.d.store.getHand(handId)?.goalId ?? null : null);
 
+    const sidecarHand = handId ? this.d.store.getHand(handId)?.isolation === 'sidecar' : false;
+    if (sidecarHand && input.type === 'decide') return bad('旁路手的产物只能是 finding：它看的是用户正在改的东西，不能变成要用户点头的动作（product-design §2.3）。要准备改动就另派 worktree 的手');
     if (input.type === 'decide' && input.action) {
       if (handId) return bad('decide 的 hand_id 和 action 只能给一个');
       const p = await this.prepareAction(input, goalId);
@@ -99,7 +101,7 @@ export class Inbox implements InboxPort {
       if (handId) {
         const h = this.d.store.getHand(handId);
         if (!h) return bad(`手 ${handId} 不存在`);
-        badges.push('手');
+        badges.push(h.isolation === 'sidecar' ? '旁路' : '手');
       }
     }
     if (input.type === 'candidate') {
@@ -150,7 +152,8 @@ export class Inbox implements InboxPort {
       }
     }
 
-    const nudge = this.clampNudge(input.nudge, now);
+    // 旁路的发现不抢焦点：最高第 2 档（专注时守卫再截到 1）
+    const nudge = this.clampNudge(sidecarHand ? Math.min(input.nudge, 2) : input.nudge, now);
     const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const item: InboxItem = {
       id, type: input.type, goalId, reportId: null, handId, status: 'published',
@@ -186,6 +189,7 @@ export class Inbox implements InboxPort {
     if (!h) return { ok: false, why: `手 ${handId} 不存在` };
     if (h.state === 'working' || h.state === 'queued') return { ok: false, why: `手 ${handId} 还在跑` };
     if (h.isolation === 'copy') return this.prepareFsApply(input, h);
+    if (h.isolation === 'sidecar') return { ok: false, why: `手 ${handId} 是旁路手，只能出 finding` };
     if (!h.worktree || !h.branch || !h.baseBranch) return { ok: false, why: `手 ${handId} 是只读的，没有可落地的改动` };
     const repo = h.repo ?? repoOfWorktree(h.worktree);
     if (!repo) return { ok: false, why: `手 ${handId} 的 worktree 找不到所属仓库` };

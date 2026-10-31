@@ -117,7 +117,7 @@ export interface AttentionEntry {
   id?: number;
   ts: string;
   state: Attention;
-  source: string;                   // 'hid-idle' | 'shell.opened' | 'inbox' | 'nudge'
+  source: string;                   // 'hid-idle' | 'shell.opened' | 'inbox' | 'nudge' | 'cli' | 'wake' | 'unlock'
   inboxReadAt: string | null;
   nudgeTier: Nudge | null;
   nudgeItemId: string | null;
@@ -256,7 +256,7 @@ export interface Hand {
 }
 
 // 手的隔离方式：worktree 是 git 仓库的独立副本；copy 是普通目录的副本（§6.1，2026-10-30）；read_only 只看不改
-export type HandIsolation = 'worktree' | 'read_only' | 'copy';
+export type HandIsolation = 'worktree' | 'read_only' | 'copy' | 'sidecar';   // sidecar：用户当前工作状态的只读快照（含未提交改动），只能跑测试、查文档，产物只能是发现（§2.3 旁路）
 
 export interface HandVerification { command: string; ok: boolean; exitCode: number | null; durationMs: number; tail: string; ranAt: string; limited: string | null }
 

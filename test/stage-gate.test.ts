@@ -88,7 +88,7 @@ test('上限之下：派 worktree 手被拒、decide 被拒、finding 照发、�
   const digest = renderDigest(store, { wakeId: 'wake-1', now: new Date(), reasons: ['r'], flags: {}, attention: { state: 'gap', idleMinutes: 1 }, guardCtx: guard.context(new Date(), 'gap'), guard: guard.values(), terminalAttached: false, workspace: new Workspace([dir]) });
   assert.match(digest, /权威上限 L1.*阶段门/);
   const { renderStatus } = await import('../src/cli/status.ts');
-  assert.match(renderStatus(store, { home: dir, models: { chief: { model: 'm', provider: 'p' }, hand: { model: 'm', provider: 'p' }, adversary: { model: 'm', provider: 'p' } }, workspaces: { roots: [dir], excludedApps: [] }, chief: { rotate: 'daily' }, nudge: { tier3: 'notification', larkChatId: null, larkUserId: null }, landing: { allowedHosts: [] }, guard: {} }), /权威上限 L1/);
+  assert.match(renderStatus(store, { home: dir, models: { chief: { model: 'm', provider: 'p' }, hand: { model: 'm', provider: 'p' }, adversary: { model: 'm', provider: 'p' } }, workspaces: { roots: [dir], excludedApps: [] }, perception: { enabled: false, browser: false, excludedApps: [], excludedHosts: [], sampleSeconds: 5, retentionDays: 14 }, hands: { networkProxy: true, allowUnixSockets: [] }, chief: { rotate: 'daily' }, nudge: { tier3: 'notification', larkChatId: null, larkUserId: null }, landing: { allowedHosts: [] }, guard: {} }), /权威上限 L1/);
   store.close();
 });
 

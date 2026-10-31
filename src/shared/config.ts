@@ -8,12 +8,18 @@ export interface ModelRole { model: string; provider: string; effort?: 'low' | '
 // 梯子第 3 档走哪条流：飞书私聊（要 lark-cli 已登录，给 chat_id 或自己的 user_id）或通知中心静默档
 export interface NudgeConfig { tier3: 'lark' | 'notification'; larkChatId: string | null; larkUserId: string | null }
 
+// 感知的免费层（product-design §4.2、architecture §4.6）：前台应用、睡眠与锁屏、键鼠空闲、浏览器标签。排除名单里的应用不产生任何信号
+export interface PerceptionConfig { enabled: boolean; browser: boolean; excludedApps: string[]; excludedHosts: string[]; sampleSeconds: number; retentionDays: number }
+export const DEFAULT_EXCLUDED_APPS = ['1Password', 'Bitwarden', 'Passwords', 'Keychain Access', 'Wallet'];
+
 export interface AntevoroConfig {
   home: string;
   models: { chief: ModelRole; hand: ModelRole; adversary: ModelRole };
   workspaces: { roots: string[]; excludedApps: string[] };
   chief: { rotate: 'daily' | 'never' };
   nudge: NudgeConfig;
+  perception: PerceptionConfig;
+  hands: { networkProxy: boolean; allowUnixSockets: string[] };   // 手的网络经沙箱代理（D62）；要给手开 Docker 之类的 unix socket 自己列
   landing: { allowedHosts: string[] };      // http 配方允许请求的主机；空即一律拒
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
 }
@@ -38,6 +44,8 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   const ws = obj(raw.workspaces);
   const chief = obj(raw.chief);
   const nudge = obj(raw.nudge);
+  const perception = obj(raw.perception);
+  const hands = obj(raw.hands);
   const landing = obj(raw.landing);
   const guard: Record<string, number | string> = {};
   for (const [k, v] of Object.entries(obj(raw.guard))) {
@@ -52,6 +60,16 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
     },
     chief: { rotate: str(chief.rotate) === 'never' ? 'never' : 'daily' },
     nudge: { tier3: str(nudge.tier3) === 'lark' ? 'lark' : 'notification', larkChatId: str(nudge.lark_chat_id) ?? null, larkUserId: str(nudge.lark_user_id) ?? null },
+    perception: {
+      enabled: perception.enabled !== false,
+      browser: perception.browser !== false,
+      // 旧配置把排除名单写在 [workspaces] 下：两处都认，默认名单总在
+      excludedApps: [...new Set([...DEFAULT_EXCLUDED_APPS, ...strs(ws.excluded_apps), ...strs(perception.excluded_apps)])],
+      excludedHosts: strs(perception.excluded_hosts),
+      sampleSeconds: typeof perception.sample_seconds === 'number' && perception.sample_seconds >= 2 ? perception.sample_seconds : 5,
+      retentionDays: typeof perception.retention_days === 'number' && perception.retention_days >= 1 ? perception.retention_days : 14,
+    },
+    hands: { networkProxy: hands.network_proxy !== false, allowUnixSockets: strs(hands.allow_unix_sockets) },
     landing: { allowedHosts: strs(landing.allowed_hosts) },
     guard,
   };

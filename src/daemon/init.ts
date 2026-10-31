@@ -20,7 +20,7 @@ export const BOOTSTRAP_TRIGGER_ID = 'sys-bootstrap';
 export const CONSOLIDATION_TRIGGER_ID = 'sys-consolidation';
 
 export function ensureInitialized(home: string): void {
-  for (const d of ['codex', 'memory', 'state', 'worktrees', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
+  for (const d of ['codex', 'memory', 'state', 'worktrees', 'sidecars', 'bin', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
   mkdirSync(join(home, 'secrets'), { recursive: true, mode: 0o700 });
   const configPath = join(home, 'config.toml');
   if (!existsSync(configPath)) {
@@ -41,7 +41,14 @@ provider = "modelbest"
 
 [workspaces]
 roots = ["~/work"]
-excluded_apps = ["1Password", "Bitwarden"]
+
+# 感知的免费层（不申请任何系统权限）：前台应用、睡眠与锁屏、键鼠空闲、全屏、浏览器当前标签（只在你给过自动化权限时读：antevoro perception grant-browser）。
+# 排除名单里的应用不产生任何信号、不进任何摘要；excluded_hosts 是浏览器里不记的站点
+[perception]
+enabled = true
+browser = true
+excluded_apps = ["1Password", "Bitwarden", "Passwords", "Keychain Access", "Wallet"]
+excluded_hosts = []
 
 [chief]
 rotate = "daily"
@@ -50,6 +57,12 @@ rotate = "daily"
 [nudge]
 tier3 = "notification"
 # lark_user_id = "ou_xxx"
+
+# 手的网络：经 codex 的沙箱代理，任何公网域名的 HTTP(S) 都通、本机端口能监听；Docker、unix socket、私网 IP 字面量、原始 TCP 不通
+# （2026-10-31 实测：手连上 Docker 守护进程就能挂载任意宿主目录，等于绕开沙箱）。真要让手用 Docker：allow_unix_sockets = ["~/.docker/run"]
+[hands]
+network_proxy = true
+allow_unix_sockets = []
 
 # http 配方允许请求的主机名（支持 *.example.com）。空即一律拒绝
 [landing]

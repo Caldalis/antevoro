@@ -215,7 +215,7 @@ CREATE TABLE IF NOT EXISTS hands (
   state TEXT NOT NULL CHECK(state IN ('queued', 'working', 'finished', 'blocked', 'failed', 'stopped', 'lost')),
   what TEXT NOT NULL,
   why TEXT NOT NULL,
-  isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy')),
+  isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy', 'sidecar')),
   network INTEGER NOT NULL DEFAULT 1,
   worktree TEXT,
   branch TEXT,
@@ -243,3 +243,15 @@ CREATE TABLE IF NOT EXISTS chief (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- 感知的活动账（architecture §4.6）：按分钟聚合的前台应用、浏览器站点与标签标题，排除名单里的从不进来；保留 retention_days
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  minute TEXT NOT NULL,
+  app TEXT NOT NULL,
+  host TEXT,
+  title TEXT,
+  seconds INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_activity_minute ON activity(minute);
+

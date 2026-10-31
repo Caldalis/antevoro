@@ -24,6 +24,9 @@ export class Outage {
     return wait;
   }
 
+  // 机器刚睡醒：之前的出错多半是它睡着了，不是网关坏了。清零，让该补的唤醒立刻补
+  reset(): void { this.errors = 0; this.until = 0; this.lastError = null; this.announced = false; }
+
   // 这一拍要不要把这批唤醒往后推
   holds(now: number, urgent: boolean): { until: Date; why: string } | null {
     if (urgent || now >= this.until) return null;

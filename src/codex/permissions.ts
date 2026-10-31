@@ -1,4 +1,5 @@
 import type { JsonValue } from './types.ts';
+import { TLDS } from './tlds.ts';
 
 // 手的权限档。两种渲染：给 app-server thread/start 的 config 对象（点号键，RESULTS A9），
 // 和给 `codex sandbox` 子命令的 -c 参数（daemon 自己跑装依赖时用）。
@@ -6,9 +7,20 @@ export interface HandPermissions {
   base: ':workspace' | ':read-only';
   writeRoots: string[];       // 工作目录之外额外放开写的绝对路径
   denyPaths: string[];        // 禁读的绝对路径
-  network: boolean;           // true 即全网（不开 network_proxy，D55）
+  network: boolean;           // true 即任何公网域名的 HTTP(S) 都通（经沙箱代理，见下）；false 一点网都没有
   envExclude: string[];       // 从手的 shell 里剔除的环境变量通配
 }
+
+// 手的网络怎么通（2026-10-31，D62）：开着网的沙箱能连本机任何 unix socket，连上 Docker 守护进程就能挂载任意宿主目录，等于绕开沙箱
+// （阶段 II 第二天的第一只旁路手就顺手 docker build 了一次）。所以网络经 codex 的 network_proxy 走：seatbelt 里只剩到代理的那条口子，
+// Docker、unix socket、私网 IP 字面量、原始 TCP 都不通；代理按域名放行，它不认全局通配，就把 IANA 全部顶级域都列上，公网域名照旧全通（D55 的本意）；
+// 本机端口照样能监听、能连自己起的服务。真要让手用 Docker 的用户在 config 里 allow_unix_sockets 自己开。
+export interface HandNetworkPolicy { proxy: boolean; unixSockets: string[] }
+let networkPolicy: HandNetworkPolicy = { proxy: true, unixSockets: [] };
+export function setHandNetworkPolicy(p: Partial<HandNetworkPolicy>): void { networkPolicy = { ...networkPolicy, ...p, unixSockets: [...(p.unixSockets ?? networkPolicy.unixSockets)] }; }
+export function handNetworkPolicy(): HandNetworkPolicy { return { ...networkPolicy, unixSockets: [...networkPolicy.unixSockets] }; }
+const domainTable = (): Record<string, string> => Object.fromEntries(TLDS.flatMap((t) => [[`**.${t}`, 'allow'], [`*.${t}`, 'allow']]));
+const socketTable = (): Record<string, string> => Object.fromEntries(networkPolicy.unixSockets.map((s) => [s.replace(/^~(?=$|\/)/, process.env.HOME ?? ''), 'allow']));
 
 export const PROFILE = 'hand';
 
@@ -21,6 +33,12 @@ export function permissionConfig(p: HandPermissions, profile: string = PROFILE):
     [`permissions.${profile}.network.enabled`]: p.network,
   };
   if (Object.keys(fs).length) cfg[`permissions.${profile}.filesystem`] = fs;
+  if (p.network && networkPolicy.proxy) {
+    cfg['features.network_proxy'] = true;
+    cfg[`permissions.${profile}.network.allow_local_binding`] = true;
+    cfg[`permissions.${profile}.network.domains`] = domainTable();
+    if (networkPolicy.unixSockets.length) cfg[`permissions.${profile}.network.unix_sockets`] = socketTable();
+  }
   if (p.envExclude.length) cfg['shell_environment_policy.exclude'] = p.envExclude;
   return cfg;
 }
@@ -35,6 +53,10 @@ export function permissionFlags(p: HandPermissions): string[] {
   for (const d of p.denyPaths) fs.push([d, 'none']);
   if (fs.length) flags.push('-c', `permissions.${PROFILE}.filesystem=${tomlMap(fs)}`);
   flags.push('-c', `permissions.${PROFILE}.network.enabled=${p.network ? 'true' : 'false'}`);
+  if (p.network && networkPolicy.proxy) {
+    flags.push('-c', 'features.network_proxy=true', '-c', `permissions.${PROFILE}.network.allow_local_binding=true`, '-c', `permissions.${PROFILE}.network.domains=${tomlMap(Object.entries(domainTable()))}`);
+    if (networkPolicy.unixSockets.length) flags.push('-c', `permissions.${PROFILE}.network.unix_sockets=${tomlMap(Object.entries(socketTable()))}`);
+  }
   if (p.envExclude.length) flags.push('-c', `shell_environment_policy.exclude=${tomlArray(p.envExclude)}`);
   return flags;
 }

@@ -17,6 +17,7 @@ const SANDBOX_LIMITS: Array<{ re: RegExp; needsNetwork: boolean; why: string }> 
   { re: /syscall: 'listen'|listen EPERM|EPERM.*listen|EACCES.*listen/i, needsNetwork: true, why: '沙箱没开网络，测试不能监听端口' },
   { re: /ENOTFOUND|ECONNREFUSED.*(registry|npmjs|pypi)|getaddrinfo/i, needsNetwork: true, why: '沙箱没开网络，测试要联网' },
   { re: /EROFS|Read-only file system|Operation not permitted.*(mkdir|open|write)/i, needsNetwork: false, why: '沙箱不许写测试要写的位置' },
+  { re: /blocked-by-allowlist|blocked by network policy|private network addresses are blocked|x-proxy-error|docker.*(Cannot connect|permission denied|Operation not permitted)/i, needsNetwork: false, why: '沙箱的网络代理挡了这个地址：只放行公网域名的 HTTP(S)，Docker、unix socket、私网 IP、非 HTTP 的连接不通' },
 ];
 
 // baseRef 给了就按出发分支上的 package.json 定命令：手改不了"测试命令"来糊弄验证
