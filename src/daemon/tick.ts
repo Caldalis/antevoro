@@ -22,6 +22,7 @@ import { Outage } from './outage.ts';
 import { Perception } from './perception.ts';
 import { SidecarManager } from './sidecar.ts';
 import { Reachability, gatewayHostFrom } from './reachability.ts';
+import { isDarkWake } from './power.ts';
 import { setHandNetworkPolicy } from '../codex/permissions.ts';
 import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type SpoolRequest, type SpoolSignal } from './sources/spool.ts';
@@ -49,6 +50,8 @@ const CHIEF_OVERRUN_MS = 30 * 60_000;
 const CHIEF_STALL_MS = 8 * 60_000;        // 这么久没有任何工具调用或 token 进账，当作模型没响应
 const CONSOLIDATION_RETRY_MS = 10 * 60_000;
 const RETURN_AFTER_MS = 10 * 60_000;      // 离开至少这么久再回来才算"回来了"（和 away 的判定一致）
+const SLEEP_GAP_MS = 3 * 60_000;          // 两拍之间隔了这么久，中间就是睡着了（感知助手不报暗醒，sysctl 只记最后一段）
+const DARK_WAKE_MAX_MS = 15 * 60_000;     // 维护醒最多几分钟；一直"暗"着多半是没接显示器的机器，照常跑
 const BACKUP_KEEP = 14;
 
 export interface DaemonOptions { config: AntevoroConfig; workspaceRoots: string[]; log?: (line: string) => void }
@@ -69,6 +72,9 @@ export class Daemon {
   private perception: Perception;
   private gateway: Reachability | null;
   private lastWakeFromSleep = 0;
+  private lastTickAt = Date.now();                  // 上一拍真正跑过的时刻；暗醒的拍不算
+  private darkSince = 0;                            // 这一段连续暗醒从何时起；中间睡过（拍间隔超过 3 分钟）就重新数
+  private lastDarkAt = 0;
   private appServer!: AppServer;
   private chief!: Chief;
   private hands!: HandManager;
@@ -106,7 +112,7 @@ export class Daemon {
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
     this.copies = new CopyManager(join(this.home, 'copies'), () => this.workspace.repos().map((r) => r.path));
     this.sidecars = new SidecarManager(join(this.home, 'sidecars'), () => this.workspace.repos().map((r) => r.path));
-    this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms) });
+    this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms, '感知') });
     const host = gatewayHostFrom(join(this.home, 'codex', 'config.toml'));
     this.gateway = host ? new Reachability(host) : null;
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
@@ -172,6 +178,7 @@ export class Daemon {
     this.pollSpool();
     this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
     this.socket.start();
+    this.lastTickAt = Date.now();
     this.scheduleTick(1000);
   }
 
@@ -333,11 +340,14 @@ export class Daemon {
     this.log(`[daemon] user returned after ${humanMs(awayMs)}${stopped.length ? `; stopped sidecar ${stopped.join(', ')}` : ''}`);
   }
 
-  // 机器睡醒了：睡着的时间不算心智超时，之前的出错不算断线，被推迟的唤醒立刻补（整理多半就在里面）
-  private onSystemWake(asleepMs: number): void {
+  // 机器睡醒了：睡着的时间不算心智与手的超时，之前的出错不算断线，被推迟的唤醒立刻补（整理多半就在里面）。
+  // 感知助手的 wake 事件和主循环的拍间隔都会报，谁先到算谁的，一分钟内的第二次不重复算
+  private onSystemWake(asleepMs: number, via: string): void {
+    if (Date.now() - this.lastWakeFromSleep < 60_000) return;
     this.lastWakeFromSleep = Date.now();
     this.chief?.excuseSleep(asleepMs);
-    if (this.outage.errors) this.log(`[daemon] woke from sleep (${Math.round(asleepMs / 60_000)} min); clearing ${this.outage.errors} outage errors`);
+    this.hands?.excuseSleep(asleepMs);
+    this.log(`[daemon] woke from sleep (${Math.round(asleepMs / 60_000)} min, ${via})${this.outage.errors ? `; clearing ${this.outage.errors} outage errors` : ''}`);
     this.outage.reset();
     this.deferredUntil = 0;
     this.scheduleTick(500);
@@ -386,6 +396,16 @@ export class Daemon {
 
   private async tick(): Promise<void> {
     const now = new Date();
+    // 暗醒（合盖后系统自己醒几秒做维护，没有屏幕、多半没有网）：这一拍什么都不做。
+    // 2026-11-01 到 11-04 四夜：心跳在暗醒里起 turn 然后机器又睡了、被看门狗按 8 分钟没进展打断，29 次"用户回来了"是假的，飞书每夜失败 150 次
+    if (isDarkWake(now.getTime())) {
+      if (now.getTime() - this.lastDarkAt > SLEEP_GAP_MS) { this.darkSince = now.getTime(); this.log('[daemon] dark wake (no screen); holding'); }
+      this.lastDarkAt = now.getTime();
+      if (now.getTime() - this.darkSince < DARK_WAKE_MAX_MS) { this.scheduleTick(TICK_MS); return; }
+    } else this.lastDarkAt = 0;
+    const gap = now.getTime() - this.lastTickAt;
+    this.lastTickAt = now.getTime();
+    if (gap > SLEEP_GAP_MS) this.onSystemWake(gap - TICK_MS, '拍间隔');
     try {
       this.sources.poll();
       this.perception.poll(now);

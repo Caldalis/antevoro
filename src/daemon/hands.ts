@@ -369,6 +369,15 @@ export class HandManager implements HandsPort {
     }
   }
 
+  // 机器睡了一觉：睡着的时间不算手的 45 分钟（和心智的 excuseSleep 一样）
+  excuseSleep(asleepMs: number): void {
+    if (asleepMs <= 0) return;
+    for (const h of this.d.store.listHands({ state: ['working'] })) {
+      const since = Math.max(h.startedAt ? new Date(h.startedAt).getTime() : 0, this.resumedAt.get(h.id) ?? 0);
+      this.resumedAt.set(h.id, Math.min(Date.now(), since + asleepMs));
+    }
+  }
+
   // 线程还在 rollout 里，turn 随上一个 app-server 进程一起没了：接回线程（权限档再给一遍），起一个 turn 让它从停下的地方接着做
   private async reattach(h: Hand): Promise<void> {
     try {
