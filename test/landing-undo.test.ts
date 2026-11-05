@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { Guard } from '../src/daemon/guard.ts';
@@ -20,7 +20,7 @@ Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 function repoWithWork() {
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-undo-'));
+  const root = tmp('undo');
   const repo = join(root, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   writeFileSync(join(repo, 'f.txt'), 'a\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');

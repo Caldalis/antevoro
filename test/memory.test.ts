@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Memory } from '../src/daemon/memory.ts';
 import { dispatchToolCall, CHIEF_TOOL_SPECS } from '../src/daemon/tools/index.ts';
@@ -11,7 +11,7 @@ import { Workspace } from '../src/daemon/workspace.ts';
 import { DEFAULT_GUARD } from '../src/shared/types.ts';
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-mem-'));
+  const dir = tmp('mem');
   const store = new Store(join(dir, 'store.sqlite'));
   const memory = new Memory(store, dir);
   const ctx: ToolContext = {

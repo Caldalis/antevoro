@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { validatePush, landPush, undoGit, validateShell, landShell, undoShell, shellPerms, validateHttp, hostAllowed, landHttp, parseRecipe, parseUndo, defaultRLevel, describeRecipe, pushPreview, type ShellRunner } from '../src/daemon/landing/index.ts';
 import { needsReview } from '../src/daemon/adversary.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
@@ -22,7 +22,7 @@ const localShell: ShellRunner = async (cwd, cmd) => { try { const stdout = execF
 const EXEC = { shell: localShell };
 
 function repoWithRemote() {
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-push-'));
+  const root = tmp('push');
   const repo = join(root, 'repo'); const bare = join(root, 'origin.git');
   execFileSync('git', ['init', '-q', '--bare', bare]);
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
@@ -50,7 +50,7 @@ test('推送配方：无人共享的分支 R2 可撤、主分支 R3；远端动�
   const m = validatePush(repo, 'origin', 'main');
   assert.ok(m.ok && m.recipe.shared && defaultRLevel(m.recipe) === 'R3');
   // 远端在准备之后动过：不推
-  const other = mkdtempSync(join(tmpdir(), 'antevoro-other-'));
+  const other = tmp('other');
   execFileSync('git', ['clone', '-q', '-b', 'main', join(repo, '..', 'origin.git'), other]);
   writeFileSync(join(other, 'z'), 'z'); git(other, 'add', '.'); git(other, 'commit', '-qm', 'other'); git(other, 'push', '-q', 'origin', 'main');
   const r2 = landPush(m.ok ? m.recipe : (null as never));
@@ -58,7 +58,7 @@ test('推送配方：无人共享的分支 R2 可撤、主分支 R3；远端动�
 });
 
 test('shell 配方：cwd 要在工作区内；退出码与 expect 当后置条件；有撤销命令是 R2 并能撤', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-shell-'));
+  const dir = tmp('shell');
   const ws = new Workspace([dir]);
   assert.equal(validateShell(ws, '/etc', 'ls', null).ok, false);
   assert.equal(validateShell(ws, null, '', null).ok, false);
@@ -184,6 +184,6 @@ test('shell 的沙箱：cwd 在仓库里时放开那个仓库的 .git（打 tag 
   assert.ok(p.denyPaths.some((d) => d.endsWith('/.ssh')));
   const sub = join(repo, 'sub'); execFileSync('mkdir', ['-p', sub]);
   assert.deepEqual(shellPerms(sub, false, [repo]).writeRoots, [gitDir], '子目录也认到所属仓库的 .git');
-  const plain = mkdtempSync(join(tmpdir(), 'antevoro-plain-'));
+  const plain = tmp('plain');
   assert.deepEqual(shellPerms(plain, false, [repo]).writeRoots, [], '不是仓库就不放');
 });

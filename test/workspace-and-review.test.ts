@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { detectVerifyCommand } from '../src/daemon/verify.ts';
 import { reviewGoals } from '../src/daemon/goals-review.ts';
@@ -21,7 +21,7 @@ const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync
 const initRepo = (p: string) => { mkdirSync(p, { recursive: true }); execFileSync('git', ['init', '-q', '-b', 'main', p]); };
 
 test('工作区：发现 roots 下的仓库，跳过 node_modules，按名字或路径解析，多个时要指明', () => {
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-ws-'));
+  const root = tmp('ws');
   initRepo(join(root, 'alpha')); initRepo(join(root, 'nested', 'beta')); initRepo(join(root, 'alpha', 'node_modules', 'junk'));
   mkdirSync(join(root, 'plain'));
   const ws = new Workspace([root]);
@@ -39,7 +39,7 @@ test('工作区：发现 roots 下的仓库，跳过 node_modules，按名字或
 });
 
 test('机器验证命令按仓库约定探测：pnpm/npm 的 test 脚本、Cargo、pytest、Makefile；没有就 null', () => {
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-verify-'));
+  const root = tmp('verify');
   const mk = (name: string, files: Record<string, string>) => { const d = join(root, name); mkdirSync(d); for (const [f, c] of Object.entries(files)) writeFileSync(join(d, f), c); return d; };
   assert.deepEqual(detectVerifyCommand(mk('pnpm', { 'package.json': '{"scripts":{"test":"node --test"}}', 'pnpm-lock.yaml': '' })), ['pnpm', 'test']);
   assert.deepEqual(detectVerifyCommand(mk('npm', { 'package.json': '{"scripts":{"test":"jest"}}' })), ['npm', 'test']);
@@ -53,7 +53,7 @@ test('机器验证命令按仓库约定探测：pnpm/npm 的 test 脚本、Cargo
 const goal = (id: string, extra: Partial<Goal>): Goal => ({ id, kind: 'small', by: 'chief', statement: id, hypothesis: 'h', serves: [DEFAULT_GOAL_ID], tags: [], dependsOn: [], roots: [], state: 'trial', priority: 50, budgetTokens: 1, authority: defaultAuthority(), record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 }, history: [], createdAt: '2026-10-20T00:00:00Z', trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: null, ...extra });
 
 test('目标的账：试用到期、像做完了、总目标久无产出、连续 Y 可提升级', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-review-'));
+  const dir = tmp('review');
   const store = new Store(join(dir, 's.sqlite'));
   ensureStoreDefaults(store, new Guard(store), new Date('2026-10-20T00:00:00Z'));
   const now = new Date('2026-10-28T12:00:00Z');
@@ -73,7 +73,7 @@ test('目标的账：试用到期、像做完了、总目标久无产出、连�
 });
 
 test('效率指标从库里数：唤醒、有用决定、点头/完成、梯子反应率、token 按角色', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-metrics-'));
+  const dir = tmp('metrics');
   const store = new Store(join(dir, 's.sqlite'));
   const since = '2026-10-28T00:00:00Z';
   for (const [i, tools] of [['w1', ['recall', 'publish', 'sleep']], ['w2', ['sleep']], ['w3', ['dispatch_hand', 'sleep']]] as Array<[string, string[]]>) {
@@ -99,7 +99,7 @@ test('效率指标从库里数：唤醒、有用决定、点头/完成、梯子�
 });
 
 test('收件箱：gap 时第 3 档能投；第 4 档不受注意状态限制但每天一条；撤掉发出一天没反应的条目记为被无视', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-nudge-'));
+  const dir = tmp('nudge');
   const store = new Store(join(dir, 's.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());

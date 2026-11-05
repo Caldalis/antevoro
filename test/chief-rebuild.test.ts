@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { Memory } from '../src/daemon/memory.ts';
@@ -15,7 +15,7 @@ import { ensureStoreDefaults } from '../src/daemon/init.ts';
 // 线程只是缓存：坏了立刻换新线程，没调过工具的那次唤醒原样补跑，摘要标 rebuilt；这不是断网，不进退避。
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-chief-'));
+  const dir = tmp('chief');
   const store = new Store(join(dir, 's.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());

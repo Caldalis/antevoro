@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Memory } from '../src/daemon/memory.ts';
 import { Guard } from '../src/daemon/guard.ts';
@@ -22,7 +22,7 @@ const ago = (ms: number) => new Date(NOW.getTime() - ms).toISOString();
 const D = 86_400_000, H = 3_600_000;
 
 function fresh() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-accounts-'));
+  const dir = tmp('accounts');
   const store = new Store(join(dir, 's.sqlite'));
   return { dir, store, memory: new Memory(store, dir) };
 }

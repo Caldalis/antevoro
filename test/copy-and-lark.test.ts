@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { CopyManager, manifestOf, listFiles } from '../src/daemon/copydir.ts';
 import { landFsApply, undoFs, validateLarkSend, landLarkSend, undoLark, parseRecipe, parseUndo, describeRecipe, defaultRLevel, recipeCapability, type LarkRunner, type FsApplyRecipe } from '../src/daemon/landing/index.ts';
 import { Store } from '../src/store/repo.ts';
@@ -18,7 +18,7 @@ import type { Hand } from '../src/shared/types.ts';
 const EXEC = { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }) };
 
 function notesDir() {
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-copy-'));
+  const root = tmp('copy');
   const dir = join(root, 'notes');
   mkdirSync(join(dir, 'daily'), { recursive: true });
   mkdirSync(join(dir, 'node_modules', 'x'), { recursive: true });
@@ -173,7 +173,7 @@ test('lark.send：收件人要在会话列表里（群名唯一）或按 open_id
   assert.ok(recalled.ok); assert.deepEqual(lark.recalled, ['om_1']);
 
   // 全链路
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-lark-'));
+  const root = tmp('lark');
   const store = new Store(join(root, 's.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());

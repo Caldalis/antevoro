@@ -1,8 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -21,7 +20,7 @@ import type { ToolContext } from '../src/daemon/tools/types.ts';
 const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync } = await import('node:child_process'); try { const stdout = execFileSync('/bin/zsh', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }; } catch (e) { const err = e as { status?: number; stdout?: string; stderr?: string }; return { exitCode: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '', durationMs: 1, timedOut: false }; } } };
 
 function fresh() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-auth-'));
+  const dir = tmp('auth');
   const store = new Store(join(dir, 's.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());

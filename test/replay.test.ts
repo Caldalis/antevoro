@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Memory } from '../src/daemon/memory.ts';
 import { Guard } from '../src/daemon/guard.ts';
@@ -20,7 +20,7 @@ const rec = (i: number, tool: string, args: unknown, result: unknown, outcome: T
   ({ id: `tc-${i}`, wakeId: 'wake-a', ts: new Date(AT.getTime() + i * 1000).toISOString(), tool, args, outcome, result, whyRejected: outcome === 'accepted' ? null : (result as { rejected: string }).rejected, durationMs: 1 });
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-replay-'));
+  const dir = tmp('replay');
   const store = new Store(join(dir, 's.sqlite'));
   const memory = new Memory(store, dir);
   return { dir, store, memory };

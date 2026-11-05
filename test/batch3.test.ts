@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -28,7 +28,7 @@ import type { LarkConfig } from '../src/shared/config.ts';
 
 const EXEC = { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }) };
 function fresh() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-b3-'));
+  const dir = tmp('b3');
   const store = new Store(join(dir, 's.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());

@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { SocketServer, socketPath } from '../src/daemon/socket.ts';
 import { request, signal, ping } from '../src/cli/client.ts';
 import { parseRequest, parseSignal } from '../src/daemon/sources/spool.ts';
@@ -15,7 +15,7 @@ import type { InboxItem } from '../src/shared/types.ts';
 // 第四批（后置项）：unix socket 接口、agent 配方、辅助功能层
 
 test('socket：请求同步拿回执、信号进总线、ping；坏 JSON 与未知方法有错误码；daemon 不在时客户端退回 spool', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'antevoro-sock-'));
+  const home = tmp('sock');
   const seen: unknown[] = []; const signals: unknown[] = [];
   const srv = new SocketServer({ home, log: () => {}, parseRequest, parseSignal, onRequest: async (r) => { seen.push(r); return { ok: true, echo: r.kind }; }, onSignal: (s) => { signals.push(s); return { ok: true, id: 'sig-1' }; } });
   srv.start();

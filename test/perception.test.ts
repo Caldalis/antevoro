@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync } from 'node:fs';
+import { writeFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
@@ -11,6 +11,7 @@ import { Workspace } from '../src/daemon/workspace.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
 import { Perception, summarize, hostOf } from '../src/daemon/perception.ts';
 import { deriveAttention } from '../src/daemon/attention.ts';
+import { parseDarkWake } from '../src/daemon/power.ts';
 import { SidecarManager } from '../src/daemon/sidecar.ts';
 import { RepoSource } from '../src/daemon/sources/workspace.ts';
 import { Outage } from '../src/daemon/outage.ts';
@@ -23,7 +24,7 @@ import type { Hand } from '../src/shared/types.ts';
 
 const CFG = { enabled: true, browser: true, titles: true, excludedApps: ['1Password'], excludedHosts: ['bank.example'], sampleSeconds: 5, retentionDays: 14 };
 function fresh() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-perc-'));
+  const dir = tmp('perc');
   const store = new Store(join(dir, 's.sqlite'));
   const bus = new SignalBus();
   const guard = new Guard(store);
@@ -87,7 +88,7 @@ Object.assign(process.env, GIT_ENV);
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 test('旁路快照：含未提交改动与未跟踪文件，不建分支；对象库不可写所以 commit 不了；清掉后仓库里不剩东西', () => {
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-sc-'));
+  const root = tmp('sc');
   const repo = join(root, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   writeFileSync(join(repo, 'a.txt'), 'a\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
@@ -157,10 +158,18 @@ test('睡醒：断线计数清零；网关主机从 codex 配置里读出来', (
   assert.ok(o.holds(2, false));
   o.reset();
   assert.equal(o.holds(2, false), null); assert.equal(o.errors, 0);
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-gw-'));
+  const dir = tmp('gw');
   writeFileSync(join(dir, 'config.toml'), '[model_providers.modelbest]\nbase_url = "https://llm-center.modelbest.co/v1"\n');
   assert.equal(gatewayHostFrom(join(dir, 'config.toml')), 'llm-center.modelbest.co');
   assert.equal(gatewayHostFrom(join(dir, 'nope.toml')), null);
   const s = summarize([{ minute: 'm', app: 'A', host: null, title: null, seconds: 10 }, { minute: 'm', app: 'A', host: 'h', title: 't', seconds: 20 }], 'm');
   assert.deepEqual(s.apps, [{ app: 'A', seconds: 30 }]);
+});
+
+test('暗醒：pmset 的能力行没有 Graphics 就是暗醒；真醒、读不到、格式不对都不算', () => {
+  assert.equal(parseDarkWake('Current System Capabilities are: CPU Network \nCurrent Power State: 4\n'), true, '合盖后的维护醒：只有 CPU 与网络');
+  assert.equal(parseDarkWake('Current System Capabilities are: CPU Graphics Audio Network \nCurrent Power State: 4\n'), false, '真醒');
+  assert.equal(parseDarkWake('Current System Capabilities are: CPU \n'), true);
+  assert.equal(parseDarkWake(''), false, '读不到按真醒：宁可多跑不可漏跑');
+  assert.equal(parseDarkWake('Current Power State: 4\n'), false);
 });

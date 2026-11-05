@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { tmpdir, homedir } from 'node:os';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
@@ -27,7 +28,7 @@ function fakeApp() {
 }
 
 function setup() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-hands-'));
+  const dir = tmp('hands');
   const store = new Store(join(dir, 's.sqlite'));
   const bus = new SignalBus();
   const charter = join(dir, 'hand-charter.md');
@@ -117,6 +118,24 @@ test('超时从接回那一刻重新算：跑了 30 分钟被重启、接回后 
     Date.now = () => realNow() + 46 * 60_000;
     await hm.reconcile();
     assert.equal(store.getHand('h-long')?.state, 'failed');
+    assert.ok(fake.calls.some((c) => c.method === 'turn/interrupt'));
+  } finally { Date.now = realNow; }
+  store.close();
+});
+
+test('睡着的时间不算手的超时：跑了 10 分钟睡 8 小时，醒来按 10 分钟算', async () => {
+  const { store, hm, fake } = setup();
+  store.insertHand(hand('h-sleep', { startedAt: minutesAgo(0) }));
+  await hm.reconcile(true);   // 接回：超时从这一刻算
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 10 * 60_000 + 8 * 3_600_000;   // 跑了 10 分钟，然后睡了 8 小时
+    hm.excuseSleep(8 * 3_600_000);
+    await hm.reconcile();
+    assert.equal(store.getHand('h-sleep')?.state, 'working', '按墙钟算 8 小时 10 分，扣掉睡着的只有 10 分');
+    Date.now = () => realNow() + 46 * 60_000 + 8 * 3_600_000;
+    await hm.reconcile();
+    assert.equal(store.getHand('h-sleep')?.state, 'failed', '醒来再跑 36 分钟就到 45 分钟了');
     assert.ok(fake.calls.some((c) => c.method === 'turn/interrupt'));
   } finally { Date.now = realNow; }
   store.close();

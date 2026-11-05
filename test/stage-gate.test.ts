@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, statSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, statSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -23,7 +23,7 @@ import type { ToolContext } from '../src/daemon/tools/types.ts';
 const EXEC = { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }) };
 
 function fresh() {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-gate-'));
+  const dir = tmp('gate');
   const store = new Store(join(dir, 's.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());
@@ -112,7 +112,7 @@ test('回放：上限按守卫经历重放到那一刻，同一毫秒按写入�
 });
 
 test('密钥目录：一文件一值、0600；别人可读的警告；名字不合规的不读', () => {
-  const home = mkdtempSync(join(tmpdir(), 'antevoro-sec-'));
+  const home = tmp('sec');
   const path = writeSecret(home, 'ANTEVORO_MODELBEST_API_KEY', 'sk-test-1\n');
   assert.equal((statSync(path).mode & 0o777).toString(8), '600');
   assert.equal((statSync(join(home, 'secrets')).mode & 0o777).toString(8), '700');
@@ -127,7 +127,7 @@ test('密钥目录：一文件一值、0600；别人可读的警告；名字不�
 });
 
 test('日志文件：带时间戳追加，超过上限轮转、留几份', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-log-'));
+  const dir = tmp('log');
   const path = join(dir, 'daemon.log');
   const log = fileLogger(path, 120, 2);
   for (let i = 0; i < 12; i++) log(`line ${i} ${'x'.repeat(20)}`);
@@ -146,7 +146,7 @@ test('launchd plist：标签、node 与 CLI 路径、ANTEVORO_HOME、日志路�
 });
 
 test('codex 配置：缺 [shell_environment_policy] exclude 就补上，有了不动；心智线程的 shell 里不能有 key', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-codexcfg-'));
+  const dir = tmp('codexcfg');
   const path = join(dir, 'config.toml');
   writeFileSync(path, 'model = "m"\n\n[features]\ngoals = false\n');
   assert.equal(ensureCodexEnvPolicy(path), true);

@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 
 // 10-24 到 10-26 的 v1 库的形状，只留迁移会碰到的部分
@@ -22,7 +21,7 @@ INSERT INTO wakes (id, ts, reason, digest_hash, decisions) VALUES ('wake-1', '20
 `;
 
 function v1Db(): string {
-  const path = join(mkdtempSync(join(tmpdir(), 'antevoro-mig-')), 's.sqlite');
+  const path = join(tmp('mig'), 's.sqlite');
   const db = new Database(path);
   db.exec(V1);
   db.close();

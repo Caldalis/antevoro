@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 
 // 协议锁：v3.3 依赖 codex-cli 0.162.1 的这些字段。codex 升级或字段变了，这里先红。
 const LOCKED_VERSION = '0.162.1';
@@ -16,7 +16,7 @@ test('协议锁：codex 版本与 v3.3 依赖的字段', (t) => {
   const v = codexAvailable();
   if (!v) { t.skip('没有 codex'); return; }
   assert.ok(v.includes(LOCKED_VERSION), `codex 版本 ${v}，锁定的是 ${LOCKED_VERSION}；升级前先重验 experiments/mcp-probe`);
-  const out = mkdtempSync(join(tmpdir(), 'antevoro-protocol-'));
+  const out = tmp('protocol');
   try {
     execFileSync('codex', ['app-server', 'generate-ts', '--experimental', '--out', out], { stdio: 'ignore' });
     const read = (f: string) => readFileSync(join(out, f), 'utf8');

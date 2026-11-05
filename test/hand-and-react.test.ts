@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
 import { parseReact, allowedReaction } from '../src/shared/react-syntax.ts';
 import { permissionFlags, permissionConfig, scrubEnv, setHandNetworkPolicy, handNetworkPolicy } from '../src/codex/permissions.ts';
 import { TLDS } from '../src/codex/tlds.ts';
@@ -23,7 +23,7 @@ Object.assign(process.env, GIT_ENV);
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 
 function repoWithWork(): { root: string; repo: string; wt: string; branch: string } {
-  const root = mkdtempSync(join(tmpdir(), 'antevoro-test-'));
+  const root = tmp('test');
   const repo = join(root, 'repo');
   execFileSync('git', ['init', '-q', '-b', 'main', repo]);
   writeFileSync(join(repo, 'f.txt'), 'a\n');

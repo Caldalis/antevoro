@@ -1,7 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../src/store/repo.ts';
 import { Guard, nextLocalTime } from '../src/daemon/guard.ts';
@@ -16,6 +14,7 @@ import { applyReactions } from '../src/daemon/reactions.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync, readFileSync } from 'node:fs';
+import { tmp } from './support/tmp.ts';
 import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { Outage } from '../src/daemon/outage.ts';
@@ -23,7 +22,7 @@ import { Outage } from '../src/daemon/outage.ts';
 // 测试用执行器：shell 直接本机跑
 const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync } = await import('node:child_process'); try { const stdout = execFileSync('/bin/zsh', ['-c', cmd], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); return { exitCode: 0, stdout, stderr: '', durationMs: 1, timedOut: false }; } catch (e) { const err = e as { status?: number; stdout?: string; stderr?: string }; return { exitCode: err.status ?? 1, stdout: err.stdout ?? '', stderr: err.stderr ?? '', durationMs: 1, timedOut: false }; } } };
 
-const fresh = () => { const dir = mkdtempSync(join(tmpdir(), 'antevoro-unit-')); return { dir, store: new Store(join(dir, 's.sqlite')) }; };
+const fresh = () => { const dir = tmp('unit'); return { dir, store: new Store(join(dir, 's.sqlite')) }; };
 const sig = (type: string, salience: 0 | 1 | 2 | 3 = 2, source: Signal['source'] = 'user'): Signal => ({ id: `s-${type}`, ts: new Date().toISOString(), source, type, summary: type, salience });
 const trg = (when: Trigger['when'], extra: Partial<Trigger> = {}): Trigger => ({ id: 't1', by: 'chief', goalId: null, why: 'w', when, deliver: 'chief', coalesceMs: 0, cooldownMs: 0, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: '2026-10-27T00:00:00.000Z', lastFiredAt: null, ...extra });
 
@@ -185,7 +184,7 @@ test('删分支配方：校验、落地、撤销点；主分支与 work/ 分支�
 });
 
 test('codex 配置：goals 与 memories 功能必须关掉，缺了补、开着的改掉、已关的不动', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'antevoro-codexcfg-'));
+  const dir = tmp('codexcfg');
   const p = join(dir, 'config.toml');
   writeFileSync(p, 'model = "x"\n\n[features]\nhooks = false\n\n[model_providers.m]\nname = "m"\n');
   assert.deepEqual(ensureCodexFeatures(p), ['goals', 'memories']);
