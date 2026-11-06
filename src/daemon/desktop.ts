@@ -8,13 +8,27 @@ import type { AgentRecipe, LandResult } from './landing/types.ts';
 import type { Store } from '../store/repo.ts';
 import { readOnlyThread } from './worktree.ts';
 import { obj, str, num, arr, enumOf } from './tools/types.ts';
+import type { Events } from './events.ts';
 
 // GUI 执行器（agent 配方，architecture §1 desktop-helper）：一条临时的只读线程，带六个 gui_* 工具，
 // 工具由 daemon 转给感知助手的 --desktop <bundle> 子进程（要辅助功能权限）。助手只伺候那一个应用：
 // 别的应用的树读不到、键盘事件只投给它。步数、时间有上限；后置条件由 daemon 自己查（gui_check 心智看得到，但判定不信它说的）。
 // 紧急停止会打断线程并杀掉助手。无撤销：点过的东西收不回，所以是 R3。
+// 闲时接管（2026-11-06）：用户离开时才跑，跑着的时候盯人。盯人在助手里做（guard）：只要有真实的键鼠事件，助手自己就不再碰界面，
+// 打到一半的字也停；daemon 每秒问它一次，人回来了就收尾。我们投的合成按键不算人：系统"任意事件"的空闲会被它清零，逐类型的不会（实测）。
 
-export interface DesktopDeps { appServer: AppServer; config: AntevoroConfig; store: Store; charterPath: string; helperPath: () => string | null; repos: () => string[]; halted: () => boolean; log: (l: string) => void }
+export interface DesktopDeps {
+  appServer: AppServer; config: AntevoroConfig; store: Store; charterPath: string; helperPath: () => string | null; repos: () => string[]; halted: () => boolean; log: (l: string) => void;
+  events?: Events;
+  perception?: () => { locked: boolean; asleep: boolean } | null;          // 执行中锁屏了、机器睡了也停
+}
+
+const WATCH_MS = 1000;
+export const USER_ACTIVE = 'user-active';   // 助手的 guard 说的：有真实键鼠事件，它不再碰界面
+
+function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise((resolve) => { const t = setTimeout(() => resolve(fallback), ms); void p.then((v) => { clearTimeout(t); resolve(v); }); });
+}
 
 type HelperReply = Record<string, unknown> & { ok?: boolean; error?: string };
 
@@ -23,6 +37,7 @@ export class DesktopHelper {
   private proc: ChildProcess;
   private pending = new Map<number, (r: HelperReply) => void>();
   private seq = 0;
+  private closed = false;
   readonly hello: Promise<HelperReply>;
   constructor(bin: string, bundle: string) {
     this.proc = spawn(bin, ['--desktop', bundle], { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
@@ -35,18 +50,22 @@ export class DesktopHelper {
       const w = this.pending.get(Number(r.id));
       if (w) { this.pending.delete(Number(r.id)); w(r); }
     });
-    this.proc.on('exit', () => { for (const w of this.pending.values()) w({ ok: false, error: '助手退出了' }); this.pending.clear(); });
+    this.proc.on('exit', () => { this.closed = true; for (const w of this.pending.values()) w({ ok: false, error: '助手退出了' }); this.pending.clear(); });
+    // 进程起不来、或被杀之后还往它的 stdin 写：都不能变成没接住的异常把 daemon 带走
+    this.proc.on('error', (e) => { this.closed = true; sayHello({ ok: false, error: e.message }); for (const w of this.pending.values()) w({ ok: false, error: `助手起不来：${e.message}` }); this.pending.clear(); });
+    this.proc.stdin?.on('error', () => { this.closed = true; });
   }
   call(op: string, fields: Record<string, unknown> = {}, timeoutMs = 20_000): Promise<HelperReply> {
     const id = ++this.seq;
     return new Promise((res) => {
       const t = setTimeout(() => { if (this.pending.delete(id)) res({ ok: false, error: `助手 ${timeoutMs / 1000} 秒没应答` }); }, timeoutMs);
       this.pending.set(id, (r) => { clearTimeout(t); res(r); });
-      if (!this.proc.stdin?.writable) { this.pending.delete(id); clearTimeout(t); res({ ok: false, error: '助手已关' }); return; }
+      if (this.closed || !this.proc.stdin?.writable) { this.pending.delete(id); clearTimeout(t); res({ ok: false, error: '助手已关' }); return; }
       this.proc.stdin.write(JSON.stringify({ id, op, ...fields }) + '\n');
     });
   }
-  close(): void { try { this.proc.stdin?.end(); } catch { /* 忽略 */ } setTimeout(() => { if (this.proc.exitCode === null) this.proc.kill('SIGTERM'); }, 1500); }
+  close(): void { this.closed = true; try { this.proc.stdin?.end(); } catch { /* 忽略 */ } setTimeout(() => { if (this.proc.exitCode === null) this.proc.kill('SIGTERM'); }, 1500).unref(); }
+  kill(): void { this.closed = true; try { this.proc.kill('SIGKILL'); } catch { /* 忽略 */ } }
 }
 
 export const GUI_TOOLS: DynamicToolSpec[] = [
@@ -58,7 +77,8 @@ export const GUI_TOOLS: DynamicToolSpec[] = [
   { type: 'function', name: 'done', description: '做完了，或做不下去了。daemon 会自己核对后置条件，不信你说的。', inputSchema: obj({ outcome: enumOf(['done', 'failed'], ''), summary: str('做了什么、看到了什么') }, ['outcome', 'summary']) },
 ];
 
-interface Run { threadId: string; helper: DesktopHelper; recipe: AgentRecipe; steps: number; log: string[]; resolve: (r: { outcome: 'done' | 'failed'; summary: string }) => void; startedAt: number }
+type Outcome = { outcome: 'done' | 'failed' | 'aborted'; summary: string };
+interface Run { threadId: string; helper: DesktopHelper; recipe: AgentRecipe; ref: string; steps: number; log: string[]; resolve: (r: Outcome) => void; startedAt: number; aborted: string | null; watch: boolean; polling: boolean }
 
 export class GuiAgent {
   private d: DesktopDeps;
@@ -67,6 +87,26 @@ export class GuiAgent {
   swap(appServer: AppServer): void { this.d.appServer = appServer; }
   get busy(): boolean { return this.runs.size > 0; }
 
+  // 每秒问助手一次：它的 guard 看到真实键鼠事件就是人回来了（它自己已经停手）；锁屏、机器睡了也停
+  private async watchUser(run: Run): Promise<void> {
+    if (run.aborted || run.polling) return;
+    run.polling = true;
+    try {
+      const r = await run.helper.call('idle', {}, 3_000);
+      const p = this.d.perception?.();
+      const why = r.user_active === true ? '用户回来了：键鼠动了' : p?.locked ? '屏幕锁了' : p?.asleep ? '机器睡了' : !r.ok && /退出|已关/.test(String(r.error ?? '')) ? '桌面助手退出了' : null;
+      if (why) this.abort(run, why);
+    } finally { run.polling = false; }
+  }
+
+  private abort(run: Run, why: string): void {
+    if (run.aborted) return;
+    run.aborted = why;
+    this.d.log(`[gui] ${run.recipe.appName}: aborting after ${run.steps} steps: ${why}`);
+    this.d.events?.emit('gui', { phase: 'aborted', ref: run.ref, app: run.recipe.appName, steps: run.steps, why });
+    run.resolve({ outcome: 'aborted', summary: why });
+  }
+
   // app-server 的 item/tool/call 路由到这里：只认自己线程的工具
   async onToolCall(p: DynamicToolCallParams): Promise<{ contentItems: Array<{ type: 'inputText'; text: string }>; success: boolean } | null> {
     const run = this.runs.get(p.threadId);
@@ -74,6 +114,7 @@ export class GuiAgent {
     const a = (p.arguments ?? {}) as Record<string, unknown>;
     const reply = (r: unknown) => ({ contentItems: [{ type: 'inputText' as const, text: JSON.stringify(r) }], success: true });
     if (this.d.halted()) return reply({ ok: false, rejected: '用户紧急停止：停手，调 done(failed)' });
+    if (run.aborted) return reply({ ok: false, rejected: `已停手（${run.aborted}）：不要再动，调 done(failed)` });
     if (p.tool === 'done') {
       run.resolve({ outcome: a.outcome === 'done' ? 'done' : 'failed', summary: String(a.summary ?? '').slice(0, 1000) });
       return reply({ ok: true, note: '收到，可以结束' });
@@ -89,22 +130,34 @@ export class GuiAgent {
       case 'gui_check': r = await run.helper.call('check', { contains: String(a.contains ?? ''), role: a.role ?? undefined }); break;
       default: return reply({ ok: false, rejected: `没有叫 ${p.tool} 的工具` });
     }
+    if (r.error === USER_ACTIVE) {
+      run.log.push(`${run.steps}. ${p.tool} ${JSON.stringify(a).slice(0, 160)} → 没做：键鼠动了${typeof r.typed === 'number' ? `（已打 ${r.typed} 个字）` : ''}`);
+      this.abort(run, '用户回来了：键鼠动了');
+      return reply({ ok: false, rejected: `已停手（${run.aborted}）：不要再动，调 done(failed)` });
+    }
     run.log.push(`${run.steps}. ${p.tool} ${JSON.stringify(a).slice(0, 160)} → ${r.ok ? 'ok' : `失败：${String(r.error ?? r.detail ?? '')}`}`);
+    this.d.events?.emit('gui', { phase: 'step', ref: run.ref, app: run.recipe.appName, step: run.steps, tool: p.tool, ok: !!r.ok, detail: String(r.detail ?? r.error ?? '').slice(0, 120) });
     const { id: _id, ...rest } = r;
     return reply(r.ok ? { ok: true, ...rest } : { ok: false, rejected: String(r.error ?? r.detail ?? '失败') });
   }
 
-  // 落地：起助手、起线程、等它调 done 或超时，再由 daemon 自己查后置条件
-  async run(recipe: AgentRecipe, ref: string): Promise<LandResult> {
+  // 落地：起助手、起线程、等它调 done 或超时，再由 daemon 自己查后置条件。watchUser：用户离开时跑的，人一回来就停
+  async run(recipe: AgentRecipe, ref: string, opts: { watchUser?: boolean } = {}): Promise<LandResult> {
     const bin = this.d.helperPath();
     if (!bin) return { ok: false, why: '感知助手没编译好，GUI 执行器起不来' };
     if (this.busy) return { ok: false, why: '已有一个 GUI 任务在跑，一次只做一件' };
+    // 预留位置防竞态：后面 await 很多次，第二个 run 可能在第一个设 runs.set 之前进来
+    const placeholder = `placeholder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    this.runs.set(placeholder, null as never);
     const helper = new DesktopHelper(bin, recipe.app);
-    const hello = await Promise.race([helper.hello, new Promise<HelperReply>((res) => setTimeout(() => res({ ok: false, error: '助手没起来' }), 10_000))]);
-    if (!hello.ok || hello.ax !== true) { helper.close(); return { ok: false, why: hello.ax === false ? '感知助手没有辅助功能权限（antevoro perception grant-accessibility）' : `桌面助手起不来：${String(hello.error ?? '')}` }; }
+    const hello = await withTimeout<HelperReply>(helper.hello, 10_000, { ok: false, error: '助手没起来' });
+    if (!hello.ok || hello.ax !== true) { this.runs.delete(placeholder); helper.close(); return { ok: false, why: hello.ax === false ? '感知助手没有辅助功能权限（antevoro perception grant-accessibility）' : `桌面助手起不来：${String(hello.error ?? '')}` }; }
+    // 盯人从动手之前开始：打开应用、带到前台也算动手
+    if (opts.watchUser) await helper.call('guard', { on: true });
     const launch = await helper.call('launch', {}, 30_000);
-    if (!launch.ok) { helper.close(); return { ok: false, why: `打不开 ${recipe.appName}：${String(launch.error ?? '')}` }; }
-    await helper.call('activate');
+    if (!launch.ok) { this.runs.delete(placeholder); helper.close(); return launch.error === USER_ACTIVE ? { ok: false, why: '用户回来了：键鼠动了，还没开始动手', interrupted: true } : { ok: false, why: `打不开 ${recipe.appName}：${String(launch.error ?? '')}` }; }
+    const front = await helper.call('activate');
+    if (front.error === USER_ACTIVE) { this.runs.delete(placeholder); helper.close(); return { ok: false, why: '用户回来了：键鼠动了，还没开始动手', interrupted: true }; }
     const model = this.d.config.models.hand;
     let threadId: string;
     try {
@@ -115,34 +168,49 @@ export class GuiAgent {
       threadId = t.thread.id;
     } catch (e) { helper.close(); return { ok: false, why: `GUI 线程起不来：${e instanceof Error ? e.message : String(e)}` }; }
     const t0 = Date.now();
-    const finished = new Promise<{ outcome: 'done' | 'failed'; summary: string }>((resolve) => {
-      this.runs.set(threadId, { threadId, helper, recipe, steps: 0, log: [], resolve, startedAt: t0 });
-      setTimeout(() => { const r = this.runs.get(threadId); if (r) r.resolve({ outcome: 'failed', summary: `超过 ${recipe.timeoutSec} 秒` }); }, recipe.timeoutSec * 1000);
-    });
+    let resolveRun: (r: Outcome) => void = () => {};
+    const finished = new Promise<Outcome>((resolve) => { resolveRun = resolve; });
+    const run: Run = { threadId, helper, recipe, ref, steps: 0, log: [], resolve: resolveRun, startedAt: t0, aborted: null, watch: !!opts.watchUser, polling: false };
+    this.runs.delete(placeholder);
+    this.runs.set(threadId, run);
+    const deadline = setTimeout(() => run.resolve({ outcome: 'failed', summary: `超过 ${recipe.timeoutSec} 秒` }), recipe.timeoutSec * 1000);
+    const watcher = run.watch ? setInterval(() => { void this.watchUser(run); }, WATCH_MS) : null;
+    const cleanup = () => { clearTimeout(deadline); if (watcher) clearInterval(watcher); this.runs.delete(threadId); };
+    this.d.events?.emit('gui', { phase: 'started', ref, app: recipe.appName, task: recipe.task.slice(0, 200), expect: recipe.expect, watchUser: !!opts.watchUser });
     const tree = await helper.call('tree', { depth: 8, max: 300 });
+    if (tree.error === USER_ACTIVE) this.abort(run, '用户回来了：键鼠动了');
     let turnId: string | null = null;
-    try {
-      const r = await this.d.appServer.turnStart({ threadId, input: [{ type: 'text', text: renderTask(recipe, String(tree.tree ?? '')), text_elements: [] }] });
-      turnId = r.turn.id;
-    } catch (e) { this.runs.delete(threadId); helper.close(); return { ok: false, why: `GUI turn 起不来：${e instanceof Error ? e.message : String(e)}` }; }
+    if (!run.aborted) {
+      try {
+        const r = await this.d.appServer.turnStart({ threadId, input: [{ type: 'text', text: renderTask(recipe, String(tree.tree ?? '')), text_elements: [] }] });
+        turnId = r.turn.id;
+      } catch (e) { cleanup(); helper.close(); return { ok: false, why: `GUI turn 起不来：${e instanceof Error ? e.message : String(e)}` }; }
+    }
     const outcome = await finished;
-    const run = this.runs.get(threadId)!;
-    this.runs.delete(threadId);
+    cleanup();
     if (turnId) { try { await this.d.appServer.turnInterrupt(threadId, turnId); } catch { /* 多半已结束 */ } }
-    // 后置条件由 daemon 查，不信线程说的
+    // 后置条件由 daemon 查，不信线程说的。被打断的也查：也许停手前已经做成了
     const check = await helper.call('check', { contains: recipe.expect, role: recipe.expectRole ?? undefined }, 15_000);
     helper.close();
     const secs = Math.round((Date.now() - t0) / 1000);
     const trail = run.log.slice(-12).join('\n');
-    this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: ref, text: `GUI 任务（${recipe.appName}）${check.found ? '后置条件成立' : '后置条件不成立'}，${run.steps} 步 ${secs} 秒，线程说 ${outcome.outcome}：${outcome.summary.slice(0, 300)}`, meta: { app: recipe.app, steps: run.steps, found: !!check.found } });
-    this.d.log(`[gui] ${recipe.appName}: ${check.found ? 'postcondition met' : 'postcondition NOT met'} after ${run.steps} steps, ${secs}s (thread said ${outcome.outcome})`);
-    if (!check.found) return { ok: false, why: `界面上没出现「${recipe.expect}」（${run.steps} 步 ${secs} 秒；线程说：${outcome.outcome}，${outcome.summary.slice(0, 200)}）。步骤：\n${trail}` };
-    return { ok: true, detail: `${recipe.appName} 里做完了：${outcome.summary.slice(0, 300)}（${run.steps} 步 ${secs} 秒）`, undo: null, postcondition: `界面上出现了「${recipe.expect}」（${String(check.role ?? '')} ${String(check.label ?? '')} = ${String(check.value ?? '')}）` };
+    const said = outcome.outcome === 'aborted' ? `被打断（${outcome.summary}）` : `线程说 ${outcome.outcome}：${outcome.summary.slice(0, 300)}`;
+    this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: ref, text: `GUI 任务（${recipe.appName}）${check.found ? '后置条件成立' : '后置条件不成立'}，${run.steps} 步 ${secs} 秒，${said}`, meta: { app: recipe.app, steps: run.steps, found: !!check.found, aborted: outcome.outcome === 'aborted' } });
+    this.d.log(`[gui] ${recipe.appName}: ${check.found ? 'postcondition met' : 'postcondition NOT met'} after ${run.steps} steps, ${secs}s (${outcome.outcome}: ${outcome.summary.slice(0, 80)})`);
+    this.d.events?.emit('gui', { phase: 'result', ref, app: recipe.appName, steps: run.steps, secs, found: !!check.found, outcome: outcome.outcome, summary: outcome.summary.slice(0, 200) });
+    if (!check.found) {
+      const head = outcome.outcome === 'aborted' ? `${outcome.summary}，停在第 ${run.steps} 步，界面上没出现「${recipe.expect}」` : `界面上没出现「${recipe.expect}」（${run.steps} 步 ${secs} 秒；线程说：${outcome.outcome}，${outcome.summary.slice(0, 200)}）`;
+      return { ok: false, why: `${head}${trail ? `。步骤：\n${trail}` : ''}`, ...(outcome.outcome === 'aborted' ? { interrupted: true } : {}) };
+    }
+    return { ok: true, detail: `${recipe.appName} 里做完了：${outcome.outcome === 'aborted' ? `${outcome.summary}，但停手前已做成` : outcome.summary.slice(0, 300)}（${run.steps} 步 ${secs} 秒）`, undo: null, postcondition: `界面上出现了「${recipe.expect}」（${String(check.role ?? '')} ${String(check.label ?? '')} = ${String(check.value ?? '')}）` };
   }
 
-  // 紧急停止：打断线程、关助手
-  async stopAll(): Promise<void> {
-    for (const [threadId, run] of this.runs) { run.resolve({ outcome: 'failed', summary: '用户紧急停止' }); run.helper.close(); this.runs.delete(threadId); try { await this.d.appServer.turnInterrupt(threadId, ''); } catch { /* 忽略 */ } }
+  // 停手。紧急停止：先关助手（之后什么都碰不到），不再查后置条件；其他原因（用户回来了、机器睡了）：run 收尾时照查一次再关
+  async stopAll(why = '用户紧急停止', hard = why === '用户紧急停止'): Promise<void> {
+    for (const run of [...this.runs.values()]) {
+      if (hard) run.helper.kill();
+      this.abort(run, why);
+    }
   }
 }
 

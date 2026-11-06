@@ -32,7 +32,9 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   const working = store.listHands({ state: ['working', 'queued'] });
   L.push(`手：在跑 ${working.length}${working.length ? `（${working.map((h) => `${h.id} ${h.what.slice(0, 40)}`).join('；')}）` : ''}；未处置 ${store.listHands({ disposed: false }).filter((h) => h.state !== 'working' && h.state !== 'queued').length}`);
   const open = store.listItems({ status: ['published', 'held'] });
-  L.push(`收件箱：${open.filter((i) => i.status === 'published').length} 条未反应，${open.filter((i) => i.status === 'held').length} 条压后`);
+  const queued = open.filter((i) => i.badges.includes('等你离开')).length;
+  const running = open.filter((i) => i.badges.includes('正在执行')).length;
+  L.push(`收件箱：${open.filter((i) => i.status === 'published').length} 条未反应，${open.filter((i) => i.status === 'held').length} 条压后${queued ? `；${queued} 条桌面操作等你离开后执行` : ''}${running ? `；${running} 条桌面操作正在执行` : ''}`);
   L.push(`预算：今日 token ${fmt(ctx.dayTokensUsed)} / ${fmt(v.dailyTokens)}，本月 ${fmt(ctx.monthTokensUsed)} / ${fmt(v.monthlyTokens)}；本小时唤醒 ${ctx.wakesThisHour} / ${v.maxChiefWakesPerHour}；今日候选 ${ctx.candidatesToday} / ${v.maxCandidatesPerDay}，第 3 档 ${ctx.nudgesToday[3]} / ${v.maxNudgesPerDay[3]}，第 4 档 ${ctx.nudgesToday[4]} / ${v.maxNudgesPerDay[4]}`);
   const ceiling = guard.ceiling(now);
   L.push(`守卫：安静时段 ${v.quietHours.length ? v.quietHours.map((q) => `${q.from}-${q.to}`).join(',') : '无'}；心跳 ${v.maxChiefSilenceHours}h；每次唤醒最多 ${v.maxToolCallsPerWake} 次工具；试用期 ${v.minTrialDays} 天；整理 ${v.consolidationAt}；${ceiling ? describeCeiling(ceiling) : '权威上限 无'}`);
@@ -54,7 +56,7 @@ export function describePerception(p: (PerceptionSnapshot & { writtenAt?: string
   if (!p.alive) return `感知：助手没在跑${p.reason ? `（${p.reason}）` : ''}，注意状态只靠键鼠空闲`;
   const front = !p.front ? '未知' : p.front.excluded ? '排除名单里的应用' : `${p.front.app}${p.front.fullscreen ? '（全屏）' : ''}${p.front.host ? `（${p.front.host}）` : ''}`;
   const browsers = Object.entries(p.browsers).map(([b, s]) => `${b.split('.').pop()} ${s === 'granted' ? '已授权' : s === 'not-running' ? '没开' : s === 'off' ? '关' : '未授权'}`).join('，');
-  return `感知：助手在跑；前台 ${front}${p.front?.title && !p.front.host ? `「${p.front.title.slice(0, 40)}」` : ''}；${p.locked ? '锁屏' : '没锁屏'}${p.idleSeconds !== null ? `，空闲 ${p.idleSeconds} 秒` : ''}${p.lastWakeAt ? `；上次睡醒 ${localTime(p.lastWakeAt)}` : ''}${browsers ? `；浏览器：${browsers}` : ''}；辅助功能 ${p.accessibility === null ? '未知' : p.accessibility ? '已授权' : '未授权'}`;
+  return `感知：助手在跑；前台 ${front}${p.front?.title && !p.front.host ? `「${p.front.title.slice(0, 40)}」` : ''}；${p.locked ? '锁屏' : '没锁屏'}${p.idleSeconds !== null ? `，空闲 ${Math.round(p.idleSeconds)} 秒` : ''}${p.lastWakeAt ? `；上次睡醒 ${localTime(p.lastWakeAt)}` : ''}${browsers ? `；浏览器：${browsers}` : ''}；辅助功能 ${p.accessibility === null ? '未知' : p.accessibility ? '已授权' : '未授权'}`;
 }
 
 export function readLark(home: string): LarkSnapshot | null {

@@ -61,4 +61,37 @@ export async function ping(home: string): Promise<{ pid: number } | null> {
   return r.ok ? (r.result as { pid: number }) : null;
 }
 
+export async function status(home: string): Promise<Record<string, unknown> | null> {
+  const r = await call(home, 'status', {}, 5_000);
+  return r.ok ? (r.result as Record<string, unknown>) : null;
+}
+
+export interface PushedEvent { kind: string; ts: string; data: Record<string, unknown> }
+
+// 订阅推送：连接保持打开，daemon 每有事就写一行 {method: "event", params}；返回快照与关闭函数。连不上就 null（没有 spool 可退：推送只在 daemon 在跑时有意义）
+export function subscribe(home: string, kinds: string[], onEvent: (e: PushedEvent) => void, onClose?: (why: string) => void): Promise<{ snapshot: Record<string, unknown> | null; kinds: string[]; close: () => void } | null> {
+  const path = socketPath(home);
+  if (!existsSync(path)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const sock = connect(path);
+    let opened = false;
+    sock.on('error', (e) => { if (!opened) resolve(null); else onClose?.(e.message); });
+    sock.on('close', () => { if (opened) onClose?.('daemon 关了连接'); });
+    sock.on('connect', () => {
+      sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'subscribe', params: { kinds } }) + '\n');
+      createInterface({ input: sock }).on('line', (line) => {
+        let m: { id?: unknown; result?: { snapshot?: Record<string, unknown> | null; kinds?: string[] }; error?: { message?: string }; method?: string; params?: PushedEvent };
+        try { m = JSON.parse(line) as typeof m; } catch { return; }
+        if (m.id === 1) {
+          if (m.error) { sock.destroy(); resolve(null); return; }
+          opened = true;
+          resolve({ snapshot: m.result?.snapshot ?? null, kinds: m.result?.kinds ?? kinds, close: () => sock.destroy() });
+          return;
+        }
+        if (m.method === 'event' && m.params) onEvent(m.params);
+      });
+    });
+  });
+}
+
 export type { SpoolRequest };

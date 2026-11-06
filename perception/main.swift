@@ -66,8 +66,11 @@ func isExcluded(name: String?, bundle: String?) -> Bool {
   return opts.excluded.contains { !$0.isEmpty && (n == $0 || b == $0 || n.contains($0) || b.hasSuffix("." + $0)) }
 }
 
+// 用户自己的键鼠空闲：逐类型取最小。"任意事件"那个计数会被 GUI 执行器投的合成按键清零，逐类型的只认真实键鼠（2026-11-06 实测）
 func idleSeconds() -> Double {
-  CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)
+  let types: [CGEventType] = [.mouseMoved, .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .keyDown, .keyUp, .flagsChanged, .tabletPointer, .tabletProximity]
+  let gestures: [UInt32] = [18, 19, 20, 29, 30, 31]   // 触控板手势：旋转、开始、结束、通用、缩放、轻扫
+  return (types + gestures.compactMap { CGEventType(rawValue: $0) }).map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
 }
 
 func screenLocked() -> Bool {

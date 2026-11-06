@@ -3,9 +3,11 @@ import { existsSync, rmSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { SpoolRequest, SpoolSignal } from './sources/spool.ts';
+import { isEventKind, EVENT_KINDS, type Events, type EventKind } from './events.ts';
 
 // unix socket 接口（architecture-v3 §1.2、阶段 IV 的前置）：daemon 唯一的进程间接口。CLI 与将来的桌面壳都是它的无逻辑客户端。
-// 一行一条 JSON-RPC 2.0（{id, method, params} → {id, result} | {id, error}）。方法：request（和 spool 同一套请求，同步拿回执）、signal（投一条信号）、ping。
+// 一行一条 JSON-RPC 2.0（{id, method, params} → {id, result} | {id, error}）。方法：request（和 spool 同一套请求，同步拿回执）、signal（投一条信号）、ping、
+// status（结构化的状态快照）、subscribe（此后这条连接收 {method: "event", params: {kind, ts, data}} 推送，kinds 不给就全收）、unsubscribe。
 // 文件队列 spool 保留：daemon 不在跑时 CLI 退回去写文件，它一起来就先处理。
 
 export const socketPath = (home: string): string => join(home, 'antevoro.sock');
@@ -17,12 +19,16 @@ export interface SocketDeps {
   onSignal: (s: SpoolSignal) => { ok: boolean; id: string };
   parseRequest: (raw: Record<string, unknown>) => SpoolRequest | null;
   parseSignal: (raw: unknown) => SpoolSignal | null;
+  events?: Events;
+  status?: () => unknown;
 }
 
 export class SocketServer {
   private d: SocketDeps;
   private server: Server | null = null;
   private clients = new Set<Socket>();
+  private subscribers = new Map<Socket, Set<EventKind> | null>();   // null = 全收
+  private unhook: (() => void) | null = null;
   constructor(deps: SocketDeps) { this.d = deps; }
 
   start(): void {
@@ -31,18 +37,30 @@ export class SocketServer {
     this.server = createServer((sock) => this.serve(sock));
     this.server.on('error', (e) => this.d.log(`[socket] ${e.message}`));
     this.server.listen(path, () => { try { chmodSync(path, 0o600); } catch { /* 忽略 */ } this.d.log(`[socket] listening ${path}`); });
+    this.unhook = this.d.events?.on((e) => {
+      for (const [sock, kinds] of this.subscribers) {
+        if (kinds && !kinds.has(e.kind)) continue;
+        if (sock.destroyed) { this.subscribers.delete(sock); continue; }
+        sock.write(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: e }) + '\n');
+      }
+    }) ?? null;
   }
 
   stop(): void {
+    this.unhook?.();
     for (const c of this.clients) c.destroy();
+    this.subscribers.clear();
     this.server?.close();
     try { rmSync(socketPath(this.d.home), { force: true }); } catch { /* 忽略 */ }
   }
 
+  get subscriberCount(): number { return this.subscribers.size; }
+
   private serve(sock: Socket): void {
     this.clients.add(sock);
-    sock.on('close', () => this.clients.delete(sock));
-    sock.on('error', () => this.clients.delete(sock));
+    const gone = () => { this.clients.delete(sock); this.subscribers.delete(sock); };
+    sock.on('close', gone);
+    sock.on('error', gone);
     const rl = createInterface({ input: sock });
     rl.on('line', (line) => { void this.handle(sock, line); });
   }
@@ -54,6 +72,19 @@ export class SocketServer {
     const id = msg.id ?? null;
     try {
       if (msg.method === 'ping') return this.reply(sock, id, { ok: true, pid: process.pid });
+      if (msg.method === 'status') return this.reply(sock, id, this.d.status ? this.d.status() : { ok: false, detail: '这个 daemon 没有状态快照' });
+      if (msg.method === 'subscribe') {
+        const raw = msg.params && typeof msg.params === 'object' ? (msg.params as { kinds?: unknown }).kinds : undefined;
+        let kinds: Set<EventKind> | null = null;
+        if (Array.isArray(raw) && raw.length) {
+          const bad = raw.filter((k) => !isEventKind(k));
+          if (bad.length) return this.reply(sock, id, undefined, { code: -32602, message: `不认识的事件类 ${bad.map(String).join('、')}；有：${EVENT_KINDS.join('、')}` });
+          kinds = new Set(raw as EventKind[]);
+        }
+        this.subscribers.set(sock, kinds);
+        return this.reply(sock, id, { ok: true, kinds: kinds ? [...kinds] : [...EVENT_KINDS], snapshot: this.d.status ? this.d.status() : null });
+      }
+      if (msg.method === 'unsubscribe') { this.subscribers.delete(sock); return this.reply(sock, id, { ok: true }); }
       if (msg.method === 'signal') {
         const s = this.d.parseSignal(msg.params);
         if (!s) return this.reply(sock, id, undefined, { code: -32602, message: '信号格式不对：source、type、summary、salience' });
@@ -67,7 +98,7 @@ export class SocketServer {
         if (!req) return this.reply(sock, id, undefined, { code: -32602, message: `无法处理的请求 ${String(p.kind)}` });
         return this.reply(sock, id, await this.d.onRequest(req));
       }
-      this.reply(sock, id, undefined, { code: -32601, message: `没有叫 ${String(msg.method)} 的方法：ping、signal、request` });
+      this.reply(sock, id, undefined, { code: -32601, message: `没有叫 ${String(msg.method)} 的方法：ping、status、subscribe、unsubscribe、signal、request` });
     } catch (e) {
       this.reply(sock, id, undefined, { code: -32000, message: e instanceof Error ? e.message : String(e) });
     }

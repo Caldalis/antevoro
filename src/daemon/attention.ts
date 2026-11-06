@@ -11,6 +11,8 @@ const AWAY_AFTER_MIN = 10;
 const GAP_WINDOW_MS = 3 * 60_000;
 const GAP_SOURCES = new Set(['shell.opened', 'inbox', 'wake', 'unlock', 'return', 'meeting.ended']);
 
+// 助手不在时的退路，也给"此刻"现读用。它是系统"任意事件"的空闲：GUI 执行器投的合成按键也会把它清零；
+// 助手报的 idle_s 按事件类型逐个取，只认真实键鼠（2026-11-06 实测），所以平时信助手的
 export function hidIdleSeconds(): number | null {
   try {
     const out = execFileSync('ioreg', ['-c', 'IOHIDSystem', '-d', '4'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });

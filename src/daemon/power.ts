@@ -25,3 +25,16 @@ export function isDarkWake(now = Date.now(), ttlMs = 10_000): boolean {
   last = { at: now, dark };
   return dark;
 }
+
+// 有应用在阻止屏幕休眠（放视频、视频会议、演示）：人多半在看屏幕，只是没碰键鼠。闲时接管起跑前问一次
+export function parseDisplayHeld(out: string): boolean {
+  const m = /PreventUserIdleDisplaySleep\s+(\d+)/.exec(out);
+  return !!m && Number(m[1]) > 0;
+}
+
+export function displayHeldAwake(): boolean {
+  if (process.platform !== 'darwin') return false;
+  try {
+    return parseDisplayHeld(execFileSync('/usr/bin/pmset', ['-g', 'assertions'], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] }));
+  } catch { return false; }
+}

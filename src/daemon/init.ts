@@ -79,6 +79,8 @@ allow_unix_sockets = []
 [landing]
 allowed_hosts = []
 allowed_apps = []
+# agent 配方只在你离开时执行（闲时接管）：注意状态变成离开（键鼠 10 分钟没动、屏幕没锁）之后再等这么多分钟才动手，你一回来它就停
+takeover_after_min = 3
 
 [guard]
 max_chief_wakes_per_hour = 4

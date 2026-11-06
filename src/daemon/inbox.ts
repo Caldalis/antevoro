@@ -37,6 +37,7 @@ export interface InboxDeps {
   halted?: () => boolean;                                // 紧急停止中：不自动落地
   allowedApps?: string[];                                // agent 配方允许操作的应用（bundle id）
   accessibility?: () => boolean | null;                  // 感知助手有没有辅助功能权限（agent 配方要）
+  onChange?: (badge: string, counts: Record<string, number>) => void;   // 徽章变了：推给订阅的壳
 }
 
 const FIXED_OPTIONS = ['都不对', '我自己说'];
@@ -290,7 +291,7 @@ export class Inbox implements InboxPort {
     if (a.kind === 'agent') {
       const v = validateAgent(this.d.allowedApps ?? [], this.d.accessibility?.() ?? null, a);
       if (!v.ok) return { ok: false, why: v.why };
-      return { ok: true, prepared: { recipe: v.recipe, rLevel: 'R3', capability: 'desktop_gui', badges: ['R3', '桌面'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, '\nR3：要你单独 confirm，批量 Y 不执行；无撤销。执行时它会把这个应用带到前台按按钮、打字，你最好在旁边看着，antevoro stop 随时能停'].join('\n').trim(), evidence: { intent, diff: `应用：${v.recipe.appName}（${v.recipe.app}）\n任务：${v.recipe.task}\n后置条件：${v.recipe.expect}`, verification: null, cwd: null } } };
+      return { ok: true, prepared: { recipe: v.recipe, rLevel: 'R3', capability: 'desktop_gui', badges: ['R3', '桌面'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, '\nR3：要你单独 confirm，批量 Y 不执行；无撤销。confirm 之后不会立刻跑：等你离开（键鼠 10 分钟没动，屏幕没锁）几分钟后再执行（它会把这个应用带到前台按按钮、打字，你回来它就停手）；现在就要跑：antevoro confirm <n> now，这时你最好在旁边看着，antevoro stop 随时能停'].join('\n').trim(), evidence: { intent, diff: `应用：${v.recipe.appName}（${v.recipe.app}）\n任务：${v.recipe.task}\n后置条件：${v.recipe.expect}`, verification: null, cwd: null } } };
     }
     if (a.kind === 'http') {
       const v = validateHttp(this.d.allowedHosts, a.method, a.url);
@@ -378,6 +379,7 @@ export class Inbox implements InboxPort {
     const parts = [counts.decide ? `${counts.decide} 要你决定` : '', counts.question ? `${counts.question} 问题` : '', counts.finding ? `${counts.finding} 发现` : '', counts.candidate ? `${counts.candidate} 候选目标` : ''].filter(Boolean);
     const line = this.d.halted?.() ? `antevoro 紧急停止中（antevoro resume 解除）${open.length ? `；收件箱：${parts.join('，')}` : ''}` : open.length ? `antevoro 收件箱：${parts.join('，')}（antevoro inbox）` : '';
     try { mkdirSync(this.d.stateDir, { recursive: true }); writeFileSync(join(this.d.stateDir, 'badge.txt'), line + (line ? '\n' : '')); } catch { /* 忽略 */ }
+    this.d.onChange?.(line, counts);
   }
 }
 

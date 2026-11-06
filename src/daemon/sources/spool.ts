@@ -30,7 +30,7 @@ export interface UndoRequest { kind: 'undo'; id: string; itemId: string | null; 
 export interface GoalPatchRequest { kind: 'goal_patch'; id: string; goalId: string; authority: Record<string, string> | null; scope?: { capability: string; scope: Record<string, unknown> } | null; state: string | null; note: string }
 
 // R3 的单独确认：CLI 打印完配方、改动与对手意见、再读到一次 Y 之后才写
-export interface ConfirmRequest { kind: 'confirm'; id: string; itemId: string }
+export interface ConfirmRequest { kind: 'confirm'; id: string; itemId: string; now?: boolean }
 
 // 用户直接改守卫值（权威上限、安静时段这类）：键名按 GuardValues，值是 JSON
 export interface GuardSetRequest { kind: 'guard_set'; id: string; values: Record<string, unknown>; note: string }
@@ -167,7 +167,7 @@ function toGoalPatchRequest(r: Record<string, unknown>): GoalPatchRequest | null
 
 function toConfirmRequest(r: Record<string, unknown>): ConfirmRequest | null {
   if (typeof r.id !== 'string' || !/^[\w-]+$/.test(r.id) || typeof r.itemId !== 'string' || !r.itemId) return null;
-  return { kind: 'confirm', id: r.id, itemId: r.itemId.slice(0, 80) };
+  return { kind: 'confirm', id: r.id, itemId: r.itemId.slice(0, 80), now: r.now === true };
 }
 
 function toSignal(raw: unknown, file: string): Signal | null {

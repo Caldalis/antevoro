@@ -146,7 +146,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
     L.push(`旁路：最近 ${sidecarReacted.length} 条旁路发现里用户标 B 的有 ${b} 条${b * 2 >= sidecarReacted.length ? '，一半以上没用：拉长间隔或停掉旁路，记一条经验' : ''}。`);
   }
   const unread = open.filter((i) => i.status !== 'held').slice(0, 8);
-  for (const i of unread) L.push(`- [${i.type}${i.rLevel ? ` ${i.rLevel}` : ''}${i.adversary ? `，对手${i.adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}${i.badges.includes('落地失败') ? '，用户 Y 过但落地失败' : ''}] ${i.title.slice(0, 70)}（${i.id}${i.handId ? `，手 ${i.handId}` : ''}${i.rLevel === 'R3' ? '，等用户 confirm' : ''}）`);
+  for (const i of unread) L.push(`- [${i.type}${i.rLevel ? ` ${i.rLevel}` : ''}${i.adversary ? `，对手${i.adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}${i.badges.includes('落地失败') ? '，用户 Y 过但落地失败' : ''}${i.badges.includes('被打断') ? '，做到一半被打断（用户回来了），重不重做等他再 confirm' : ''}${i.badges.includes('等你离开') ? '，用户已 confirm、等他离开后执行' : i.badges.includes('正在执行') ? '，正在执行' : ''}] ${i.title.slice(0, 70)}（${i.id}${i.handId ? `，手 ${i.handId}` : ''}${i.rLevel === 'R3' ? '，等用户 confirm' : ''}）`);
   L.push('');
 
   L.push('## 预算与守卫');

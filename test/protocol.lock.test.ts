@@ -5,8 +5,9 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
 
-// 协议锁：v3.3 依赖 codex-cli 0.162.1 的这些字段。codex 升级或字段变了，这里先红。
-const LOCKED_VERSION = '0.162.1';
+// 协议锁：v3.3 依赖 codex-cli 的这些字段。codex 升级或字段变了，这里先红。
+// 0.162.1 → 0.166.0：2026-11-05 16:37 homebrew 升了全局包，app-server 崩溃重拉后两次唤醒正常，18 个字段 11-06 重验全在
+const LOCKED_VERSION = '0.166.0';
 
 function codexAvailable(): string | null {
   try { return execFileSync('codex', ['--version'], { encoding: 'utf8' }).trim(); } catch { return null; }

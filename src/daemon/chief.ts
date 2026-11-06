@@ -153,6 +153,7 @@ export class Chief extends EventEmitter {
       this.active.turnId = r.turn.id;
       this.d.store.setWakeTurn(wakeId, this.threadId!, r.turn.id, this.toolsHash());
       this.d.log(`[chief] wake ${wakeId} turn ${r.turn.id}: ${input.reasons.join('；').slice(0, 120)}`);
+      this.emit('started', { wakeId, reasons: input.reasons, flags });
     } catch (e) {
       this.finish('error', `turn/start 失败：${e instanceof Error ? e.message : e}`);
       throw e;

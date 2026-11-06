@@ -21,6 +21,7 @@ import { redactSecrets } from './scrub.ts';
 import { TokenMeter } from './tokens.ts';
 import { detectVerifyCommand, runVerification, describeVerification } from './verify.ts';
 import { HALT_DENIAL } from './halt.ts';
+import type { Events } from './events.ts';
 
 // 手（architecture-v3 §6）：心智下发的目标，不是步骤。每只手一条 app-server 线程、一个 worktree，异步，完成即信号。
 // 同一目标之前的手的报告写进任务提示，所以它记得试过什么；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
@@ -42,6 +43,7 @@ export interface HandsDeps {
   attention: () => Attention;
   halted?: () => boolean;      // 紧急停止中不派手
   log: (line: string) => void;
+  events?: Events;             // 手的状态变化推给订阅的壳
 }
 
 const HAND_TIMEOUT_MS = 45 * 60_000;
@@ -107,6 +109,7 @@ export class HandManager implements HandsPort {
       repo, dir: dir ?? cwd, verification: null,
     };
     this.d.store.insertHand(hand);
+    this.noteState(hand, 'queued');
     this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智派手 ${id}${goal ? `（${goal.id}）` : ''}${repo ? `，仓库 ${repo}` : dir ? `，目录副本 ${dir}` : cwd ? `，目录 ${cwd}` : ''}：${intent.what}。为什么：${intent.why}`, meta: { isolation: intent.isolation, network: intent.network, repo, dir } });
     // 起线程和装依赖可能要几十秒，不让心智的工具调用等
     this.launching.add(id);
@@ -148,6 +151,7 @@ export class HandManager implements HandsPort {
     const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote);
     const r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
     this.d.store.updateHand(hand.id, { state: 'working', threadId: t.thread.id, turnId: r.turn.id });
+    this.noteState(hand, 'working');
     this.attached.add(hand.id);
     this.d.log(`[hand] ${hand.id} working on thread ${t.thread.id}${wt || cp || sc ? ` in ${cwd}` : ` (read-only, ${cwd})`}`);
   }
@@ -293,7 +297,12 @@ export class HandManager implements HandsPort {
     this.emitSignal({ ...hand, report: why }, 'failed', null);
   }
 
+  private noteState(hand: Hand, state: string): void {
+    this.d.events?.emit('hands', { id: hand.id, state, what: hand.what.slice(0, 120), goalId: hand.goalId, isolation: hand.isolation, repo: hand.repo });
+  }
+
   private emitSignal(hand: Hand, state: 'finished' | 'failed' | 'blocked' | 'stopped', changes: Hand['changes']): void {
+    this.noteState(hand, state);
     const sig: Signal = {
       id: `hand-${hand.id}-${state}`, ts: new Date().toISOString(), source: 'hand', type: `hand.${state === 'stopped' ? 'finished' : state}`, key: hand.id,
       summary: `手 ${hand.id} ${state}${hand.goalId ? `（${hand.goalId}）` : ''}：${hand.what.slice(0, 60)}。${summarizeChanges(changes)}${hand.verification ? `。${describeVerification(hand.verification)}` : ''}`, salience: 2,
@@ -395,6 +404,7 @@ export class HandManager implements HandsPort {
       const why = e instanceof Error ? e.message : String(e);
       if (h.isolation === 'worktree' && h.worktree && existsSync(h.worktree)) {
         this.d.store.updateHand(h.id, { state: 'lost', finishedAt: new Date().toISOString(), report: `线程接不回来（${why}），worktree 保留` });
+        this.noteState(h, 'lost');
         this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'report', refId: h.id, text: `手 ${h.id} 线程丢失：${why}。worktree 保留`, meta: {} });
         this.emitSignal(h, 'failed', null);
       } else this.fail(h.id, `重启后接不回线程：${why}`);

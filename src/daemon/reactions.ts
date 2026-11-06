@@ -10,7 +10,8 @@ import { bumpRecord, downgrade, propagateAuthority } from './record.ts';
 import { parseScope, describeScope } from './scope.ts';
 import { HALT_DENIAL } from './halt.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, GuardSetRequest } from './sources/spool.ts';
-import { CAPABILITIES, DEFAULT_GUARD, type Capability, type Level } from '../shared/types.ts';
+import { CAPABILITIES, DEFAULT_GUARD, type Capability, type Level, type Attention } from '../shared/types.ts';
+import { BADGE_INTERRUPTED, type Takeover } from './takeover.ts';
 
 // 反应的执行（architecture-v3 §8.3）。确定性，不调模型；daemon 是唯一调用者。
 // 每个字母都变成经历；心智在整理时把它们提炼成经验（§3.1）。字母也改战绩与权威（product-design §5.3、§6.3）。
@@ -20,7 +21,7 @@ export interface ReactOutcome { itemId: string; title: string; reaction: string;
 const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
 
-export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void; halted?: () => boolean }
+export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention }
 
 export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Promise<ReactOutcome[]> {
   const { store, bus } = deps;
@@ -65,11 +66,31 @@ export async function applyConfirm(deps: ReactionDeps, req: ConfirmRequest): Pro
   if (item.type !== 'decide' || item.rLevel !== 'R3') return { ...base, ok: false, detail: '只有 R3 的决定走 confirm；其余用 react' };
   if (item.adversary?.verdict !== 'approve') return { ...base, ok: false, detail: '这条没有对手复核通过的记录，不能执行' };
   if (deps.halted?.()) return { ...base, ok: false, detail: HALT_DENIAL };
-  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
-  if (r.ok) noteReactionDelay(store, item.id);
-  store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户单独确认了 R3「${item.title.slice(0, 80)}」。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok } });
+  // 桌面操作（agent）走闲时接管：confirm … now 现在就跑；用户在电脑前、或离开了但屏幕锁着之类，就排队；用户不在又没什么拦着，直接跑、盯着人
+  if (parseRecipe(item.landing)?.kind === 'agent' && deps.takeover) {
+    if (req.now) { const r = await deps.takeover.runNow(item, new Date(), 'now'); return { ...base, ...r }; }
+    const hold = deps.attention?.() !== 'away' ? '你在电脑前' : deps.takeover.holdReason();
+    if (hold) {
+      // 点头是此刻的事：反应延迟现在记；不叫醒心智（还没有结果），执行完由接管层发 user.reacted
+      const detail = deps.takeover.enqueue(item, new Date(), hold);
+      noteReactionDelay(store, item.id);
+      return { ...base, ok: true, detail };
+    }
+    const r = await deps.takeover.runNow(item, new Date(), 'away');
+    return { ...base, ...r };
+  }
+  const r = await landConfirmed(deps, item, now, 'confirm');
   bus.emit({ id: `confirm-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `confirm「${item.title.slice(0, 40)}」${r.ok ? '' : `（${r.detail}）`}`, salience: 2 });
   return { ...base, ...r };
+}
+
+// confirm 过的条目真正执行：confirm 当场、confirm … now、或用户离开后由接管层来
+export async function landConfirmed(deps: ReactionDeps, item: InboxItem, now: string, how: 'confirm' | 'now' | 'takeover'): Promise<{ ok: boolean; detail: string }> {
+  const { store } = deps;
+  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
+  if (r.ok) noteReactionDelay(store, item.id);
+  store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户单独确认了 R3「${item.title.slice(0, 80)}」${how === 'takeover' ? '，用户离开后执行' : how === 'now' ? '并要求现在就跑' : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok, how } });
+  return r;
 }
 
 async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string): Promise<{ ok: boolean; detail: string }> {
@@ -78,7 +99,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
 
   if (item.type === 'decide') {
     const recipe = parseRecipe(item.landing);
-    if (p.reaction === 'L') { store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
+    if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
       if (recipe.kind === 'goal.patch') {
@@ -96,6 +117,11 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         return { ok: true, detail: `守卫 ${recipe.key} 已改为 ${JSON.stringify(recipe.value)}` };
       }
       const r = await executeRecipe(recipe, deps.executors, item.id);
+      if (!r.ok && r.interrupted) {
+        // 被打断不是配方的错：留一个「被打断」，重不重做由用户再 confirm；心智不必换法子重端
+        store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n被打断（${localTime(now)}）：${r.why}\n要重做就再 confirm 一次（会从头做，先看一眼应用里停在哪）；不要了就 N`, badges: [...item.badges.filter((b) => b !== BADGE_INTERRUPTED), BADGE_INTERRUPTED] });
+        return { ok: false, detail: `被打断：${r.why}` };
+      }
       if (!r.ok) {
         // 条目留在收件箱里（用户可以再 Y、E 或 N），但带上徽章：心智下次醒来看得见它失败过，该换个法子 replaces 它或撤掉它
         store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${localTime(now)}）：${r.why}`, badges: [...item.badges.filter((b) => b !== '落地失败'), '落地失败'] });
@@ -114,6 +140,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       if ('repo' in recipe) deps.onLanded?.(recipe.repo);
       return { ok: true, detail: `已落地，${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}` };
     }
+    if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, `用户 ${p.reaction}`);
     if (p.reaction === 'N') {
       if (recipe?.kind === 'git.merge') discardWorktree(recipe.repo, recipe.worktree, recipe.branch);
       if (recipe?.kind === 'fs.apply') deps.discardCopy?.(recipe.from);

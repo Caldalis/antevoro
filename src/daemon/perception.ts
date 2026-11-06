@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import type { Store } from '../store/repo.ts';
 import type { SignalBus } from './bus.ts';
 import type { PerceptionConfig } from '../shared/config.ts';
+import type { Events } from './events.ts';
 
 // 感知的免费层（product-design §4.2、architecture §4.6，阶段 III 第一批）。
 // 一个不申请任何权限的 Swift 小进程（perception/main.swift）报：前台应用、睡眠与唤醒、锁屏与解锁、键鼠空闲、全屏、浏览器当前标签（只在用户早已授权时）。
@@ -39,7 +40,7 @@ export interface ActivitySummary {
   titles: Array<{ app: string; title: string; seconds: number }>;
 }
 
-export interface PerceptionDeps { home: string; config: PerceptionConfig; store: Store; bus: SignalBus; log: (l: string) => void; onWake?: (asleepMs: number) => void }
+export interface PerceptionDeps { home: string; config: PerceptionConfig; store: Store; bus: SignalBus; log: (l: string) => void; onWake?: (asleepMs: number) => void; events?: Events }
 export const stateFile = (home: string): string => join(home, 'state', 'perception.json');
 
 const ACTIVE_IDLE_MAX_S = 120;       // 空闲超过这么久的采样不算在用
@@ -57,6 +58,12 @@ export class Perception {
   private lastPrune = 0;
   private lastSysctlWake: number | null = null;
   private lastStateWrite = 0;
+  private lastPushed = '';
+
+  private push(kind: string): void {
+    const s = this.state;
+    this.d.events?.emit('perception', { event: kind, front: s.front, locked: s.locked, asleep: s.asleep, idleSeconds: s.idleSeconds, accessibility: s.accessibility });
+  }
 
   constructor(deps: PerceptionDeps) { this.d = deps; }
 
@@ -104,6 +111,8 @@ export class Perception {
     const e = JSON.parse(line) as Record<string, unknown>;
     const ts = typeof e.ts === 'string' ? e.ts : now.toISOString();
     this.handle(e, ts);
+    const kind = String(e.kind ?? '');
+    if (kind !== 'sample' && kind !== 'browsers' && kind !== 'grant' && kind !== 'hello') this.push(kind);
     this.writeState(e.kind === 'sample' ? 30_000 : 0);
   }
 
@@ -149,6 +158,8 @@ export class Perception {
         const idle = this.state.idleSeconds ?? 0;
         if (!this.state.locked && !this.state.asleep && idle < ACTIVE_IDLE_MAX_S && !hostExcluded) this.account(ts, this.state.front);
         this.flush(false, ts);
+        const key = `${this.state.front.app}|${this.state.front.host ?? ''}|${this.state.front.title ?? ''}`;
+        if (key !== this.lastPushed) { this.lastPushed = key; this.push('front'); }
         return;
       }
       case 'sleep': {

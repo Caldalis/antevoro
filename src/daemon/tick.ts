@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, watch, type FSWatcher } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, watch, type FSWatcher } from 'node:fs';
 import { localTime, humanMs } from '../shared/time.ts';
 import { join } from 'node:path';
 import { Store } from '../store/repo.ts';
@@ -13,8 +13,11 @@ import { WorktreeManager } from './worktree.ts';
 import { CopyManager } from './copydir.ts';
 import { matchTriggers, coalesce, TriggerPort, type TriggerMatch } from './triggers.ts';
 import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
-import { deriveAttention } from './attention.ts';
-import { applyReactions, applyUndo, applyGoalPatch, applyGuardSet, applyConfirm, landItem, addUserGoal } from './reactions.ts';
+import { deriveAttention, hidIdleSeconds } from './attention.ts';
+import { applyReactions, applyUndo, applyGoalPatch, applyGuardSet, applyConfirm, landItem, landConfirmed, addUserGoal } from './reactions.ts';
+import { Events } from './events.ts';
+import { Takeover } from './takeover.ts';
+import { buildSnapshot } from './snapshot.ts';
 import { codexShellRunner, larkCliRunner, type Executors } from './landing/index.ts';
 import { Adversary } from './adversary.ts';
 import { Replay } from './replay/index.ts';
@@ -22,7 +25,7 @@ import { Outage } from './outage.ts';
 import { Perception } from './perception.ts';
 import { SidecarManager } from './sidecar.ts';
 import { Reachability, gatewayHostFrom } from './reachability.ts';
-import { isDarkWake } from './power.ts';
+import { isDarkWake, displayHeldAwake } from './power.ts';
 import { setHandNetworkPolicy } from '../codex/permissions.ts';
 import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type SpoolRequest, type SpoolSignal } from './sources/spool.ts';
@@ -81,6 +84,10 @@ export class Daemon {
   private adversary!: Adversary;
   private replay!: Replay;
   private gui!: GuiAgent;
+  private takeover!: Takeover;
+  private guiWatchUser = false;                     // 这次 agent 落地是用户离开时跑的：盯人，回来就停
+  private events = new Events();
+  private lastInboxPush = '';
   private executors!: Executors;
   private triggers: TriggerPort;
   private spool: SpoolSource;
@@ -112,7 +119,7 @@ export class Daemon {
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
     this.copies = new CopyManager(join(this.home, 'copies'), () => this.workspace.repos().map((r) => r.path));
     this.sidecars = new SidecarManager(join(this.home, 'sidecars'), () => this.workspace.repos().map((r) => r.path));
-    this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms, '感知') });
+    this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms, '感知'), events: this.events });
     const host = gatewayHostFrom(join(this.home, 'codex', 'config.toml'));
     this.gateway = host ? new Reachability(host) : null;
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
@@ -121,10 +128,11 @@ export class Daemon {
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, log: this.log,
       snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
       halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, accessibility: () => this.perception.snapshot().accessibility,
+      onChange: () => this.pushInbox(),
     });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date());
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r).then((reply) => writeAtomic(join(repliesDir(join(this.home, 'spool')), `${r.id}.json`), JSON.stringify(reply))); });
-    this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s) });
+    this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s), events: this.events, status: () => this.snapshot() });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
     this.lark = new LarkSources({ home: this.home, config: this.cfg.lark, store: this.store, bus: this.bus, log: this.log });
   }
@@ -141,8 +149,11 @@ export class Daemon {
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, log: this.log,
     });
+    this.chief.on('started', (e: { wakeId: string; reasons: string[]; flags: Record<string, boolean | undefined> }) => this.events.emit('wake', { phase: 'started', wakeId: e.wakeId, reasons: e.reasons, flags: e.flags }));
     this.chief.on('finished', (e: { wakeId: string; flags: { consolidation?: boolean }; endedWith: 'sleep' | 'no_sleep' | 'error' }) => {
-      const wait = this.outage.note(e.endedWith, this.store.getWake(e.wakeId)?.outcome ?? '', Date.now());
+      const w = this.store.getWake(e.wakeId);
+      this.events.emit('wake', { phase: 'finished', wakeId: e.wakeId, endedWith: e.endedWith, outcome: w?.outcome?.slice(0, 300) ?? null, toolCalls: w?.toolCallCount ?? null, tokens: w?.tokens ?? null });
+      const wait = this.outage.note(e.endedWith, w?.outcome ?? '', Date.now());
       if (wait) {
         this.log(`[daemon] wake errored ${this.outage.errors}× in a row; non-urgent wakes backed off ${wait / 60_000} min`);
         if (this.outage.shouldAnnounce()) this.announceOutage(new Date());
@@ -167,6 +178,7 @@ export class Daemon {
     this.wireAppServer();
     await this.chief.ensureThread();
     await this.hands.reconcile(true);
+    this.takeover.recover(new Date());
     this.ingestMemoryEdits();   // daemon 停着的时候用户改了 world.md / known.md：先收下，再渲染，不然会被覆盖掉
     this.memory.renderViews();
     this.inbox.renderBadge();
@@ -182,7 +194,33 @@ export class Daemon {
     this.scheduleTick(1000);
   }
 
-  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null }; }
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow() }; }
+
+  // 给 socket 的 status / subscribe：壳一连上就能画
+  private snapshot(): Record<string, unknown> {
+    return buildSnapshot({
+      store: this.store, guard: this.guard, now: new Date(), attention: this.attentionCache, halt: this.halt, chief: { threadId: this.chief?.threadId ?? null, awake: !!this.chief?.awake },
+      perception: this.perception.snapshot(), lark: this.lark.snapshot(), badge: this.readBadge(), takeover: { queued: this.takeover?.queue().map((e) => e.itemId) ?? [], running: this.takeover?.current?.itemId ?? null }, darkWake: this.lastDarkAt > 0,
+    });
+  }
+
+  private readBadge(): string { try { return readFileSync(join(this.home, 'state', 'badge.txt'), 'utf8').trim(); } catch { return ''; } }
+
+  // 收件箱变了才推（renderBadge 每拍都会调）
+  private pushInbox(): void {
+    const items = this.store.listItems({ status: ['published', 'held'] });
+    const key = items.map((i) => `${i.id}:${i.status}:${i.badges.join(',')}`).join('|');
+    if (key === this.lastInboxPush) return;
+    this.lastInboxPush = key;
+    this.events.emit('inbox', { badge: this.readBadge(), items: items.slice(0, 50).map((i) => ({ id: i.id, type: i.type, status: i.status, title: i.title, badges: i.badges, rLevel: i.rLevel, nudge: i.nudge, goalId: i.goalId, whyNow: i.whyNow, publishedAt: i.publishedAt })) });
+  }
+
+  // confirm 的那一刻用户在不在：缓存最多旧一拍，刚回来就敲 confirm 的人会被当成还没回来。缓存说离开时现读一次键鼠空闲，一分钟内动过就算在
+  private attentionNow(): Attention {
+    if (this.attentionCache.state !== 'away') return this.attentionCache.state;
+    const idle = hidIdleSeconds();
+    return idle !== null && idle < 60 ? 'gap' : 'away';
+  }
 
   private async startAppServer(): Promise<void> {
     // 密钥只进 app-server 的环境（provider 按 env_key 取），不进 daemon 自己的 process.env：手、验证、shell 配方从那里 spawn
@@ -196,13 +234,22 @@ export class Daemon {
     else this.adversary = new Adversary({ appServer: this.appServer, config: this.cfg, charterPath: ADVERSARY_CHARTER_SOURCE, log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     (this.inbox as unknown as { d: { adversary: Adversary | null } }).d.adversary = this.adversary;
     if (this.gui) this.gui.swap(this.appServer);
-    else this.gui = new GuiAgent({ appServer: this.appServer, config: this.cfg, store: this.store, charterPath: DESKTOP_CHARTER_SOURCE, helperPath: () => this.perception.helperPath(), repos: () => this.workspace.repos().map((r) => r.path), halted: () => this.halt !== null, log: this.log });
-    this.executors.agent = (recipe, ref) => this.gui.run(recipe, ref);
+    else this.gui = new GuiAgent({ appServer: this.appServer, config: this.cfg, store: this.store, charterPath: DESKTOP_CHARTER_SOURCE, helperPath: () => this.perception.helperPath(), repos: () => this.workspace.repos().map((r) => r.path), halted: () => this.halt !== null, log: this.log, events: this.events, perception: () => { const p = this.perception.snapshot(); return { locked: p.locked, asleep: p.asleep }; } });
+    this.executors.agent = (recipe, ref) => this.gui.run(recipe, ref, { watchUser: this.guiWatchUser });
+    if (!this.takeover) {
+      this.takeover = new Takeover({
+        store: this.store, bus: this.bus, log: this.log, events: this.events, attention: () => this.attentionCache.state, asleep: () => this.perception.snapshot().asleep, halted: () => this.halt !== null, gui: this.gui,
+        inboxChanged: () => this.inbox.renderBadge(), afterMs: this.cfg.landing.takeoverAfterMin * 60_000,
+        // 离开了也先别动：锁着屏的界面不碰；前台全屏、有应用在阻止屏幕休眠，多半是在看视频、开会、做演示，人没碰键鼠也不是不在
+        blocked: () => { const p = this.perception.snapshot(); return !p.alive ? '感知助手没在跑' : p.locked ? '屏幕锁着' : p.front?.fullscreen ? `前台 ${p.front.app} 全屏` : displayHeldAwake() ? '有应用在阻止屏幕休眠' : null; },
+        execute: async (item, watchUser) => { this.guiWatchUser = watchUser; try { return await landConfirmed(this.reactionDeps(), item, new Date().toISOString(), watchUser ? 'takeover' : 'now'); } finally { this.guiWatchUser = false; } },
+      });
+    }
     if (this.replay) this.replay.swap(this.appServer);
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     this.hands = new HandManager({
       store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, sidecars: this.sidecars, workspace: this.workspace, codexHome: join(this.home, 'codex'),
-      charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, halted: () => this.halt !== null, log: this.log,
+      charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, halted: () => this.halt !== null, log: this.log, events: this.events,
     });
   }
 
@@ -318,16 +365,19 @@ export class Daemon {
 
   private async applyHalt(why: string): Promise<{ ok: boolean; detail: string }> {
     await this.gui?.stopAll();
+    const cleared = this.takeover?.clear('用户紧急停止') ?? [];
     const r = await halt({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: this.halt }, why);
     this.halt = r.state;
     this.inbox.renderBadge();
-    return r;
+    this.events.emit('halt', { halted: true, why, at: r.state?.at ?? null, clearedTakeover: cleared });
+    return { ...r, detail: cleared.length ? `${r.detail}；取消了 ${cleared.length} 条排队的桌面操作` : r.detail };
   }
 
   private applyResume(): { ok: boolean; detail: string } {
     const r = resume({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: this.halt });
     this.halt = null;
     this.inbox.renderBadge();
+    this.events.emit('halt', { halted: false });
     return r;
   }
 
@@ -411,11 +461,13 @@ export class Daemon {
       this.perception.poll(now);
       void this.lark.poll(now).catch((e) => this.log(`[lark] poll failed: ${e instanceof Error ? e.message : e}`));
       const signals = this.bus.drain();
-      for (const s of signals) this.ingest(s);
+      for (const s of signals) { this.ingest(s); if (s.type !== 'tick') this.events.emit('signal', { id: s.id, source: s.source, type: s.type, summary: s.summary.slice(0, 300), salience: s.salience }); }
       const before = this.attentionCache.state;
       this.attentionCache = deriveAttention(this.store, now, this.perception.snapshot(), this.lark.inMeeting());
+      if (this.attentionCache.state !== before) this.events.emit('attention', { state: this.attentionCache.state, idleMinutes: this.attentionCache.idleMinutes, before });
       if (this.attentionCache.state === 'away') { if (this.awaySince === null) this.awaySince = now.getTime() - (this.attentionCache.idleMinutes ?? 0) * 60_000; }
       else if (before === 'away' && this.awaySince !== null) { const awayMs = now.getTime() - this.awaySince; this.awaySince = null; if (awayMs >= RETURN_AFTER_MS) await this.onUserReturned(now, awayMs); }
+      this.takeover.tick(now);
       this.liftExpiredCeiling(now);
       if (signals.some((s) => s.type === 'inbox.read')) this.closeSeenStatusItems(now);
       // 用户刚说话、刚反应、刚看收件箱、刚开新 shell：都是空档（§4.6），记进注意力账本

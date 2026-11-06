@@ -24,7 +24,7 @@ export interface AntevoroConfig {
   perception: PerceptionConfig;
   lark: LarkConfig;
   hands: { networkProxy: boolean; allowUnixSockets: string[] };   // 手的网络经沙箱代理（D62）；要给手开 Docker 之类的 unix socket 自己列
-  landing: { allowedHosts: string[]; allowedApps: string[] };      // http 配方允许请求的主机、agent 配方允许操作的应用（bundle id）；空即一律拒
+  landing: { allowedHosts: string[]; allowedApps: string[]; takeoverAfterMin: number };   // http 配方允许请求的主机、agent 配方允许操作的应用（bundle id），空即一律拒；agent 配方在你离开多少分钟后才动手
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
 }
 
@@ -81,7 +81,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       calendarLookaheadHours: num(lark.calendar_lookahead_hours, 1, 36), calendarEveryMin: num(lark.calendar_every_min, 1, 15), meetingsEverySec: num(lark.meetings_every_sec, 30, 120), mentionsEveryMin: num(lark.mentions_every_min, 1, 5),
     },
     hands: { networkProxy: hands.network_proxy !== false, allowUnixSockets: strs(hands.allow_unix_sockets) },
-    landing: { allowedHosts: strs(landing.allowed_hosts), allowedApps: strs(landing.allowed_apps) },
+    landing: { allowedHosts: strs(landing.allowed_hosts), allowedApps: strs(landing.allowed_apps), takeoverAfterMin: Math.min(120, num(landing.takeover_after_min, 0, 3)) },
     guard,
   };
 }

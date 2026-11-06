@@ -6,7 +6,8 @@ import { SCOPE_HINT } from '../daemon/sources/lark.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
 import { writeAtomic } from '../daemon/sources/spool.ts';
-import { request as askDaemon, signal as tellDaemon } from './client.ts';
+import { request as askDaemon, signal as tellDaemon, subscribe } from './client.ts';
+import { EVENT_KINDS } from '../daemon/events.ts';
 import { Store } from '../store/repo.ts';
 import { parseReact } from '../shared/react-syntax.ts';
 import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
@@ -109,7 +110,7 @@ async function react(input: string): Promise<void> {
 }
 
 // R3：先看全貌，再单独 Y 一次
-async function confirm(n: number): Promise<void> {
+async function confirm(n: number, now = false): Promise<void> {
   const id = itemAt(n);
   if (!id) { console.log(`没有第 ${n} 条：先运行 antevoro inbox`); process.exit(1); }
   const store = openStore();
@@ -121,7 +122,7 @@ async function confirm(n: number): Promise<void> {
   console.log(renderConfirm(it));
   if (it.adversary?.verdict !== 'approve') { console.log('对手没有通过，这条不能执行'); process.exit(1); }
   if (!(await readConfirmLetter())) { console.log('放弃，条目留在收件箱'); return; }
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'confirm', itemId: it.id }, 15 * 60_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'confirm', itemId: it.id, now }, 15 * 60_000);
   if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
   console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
 }
@@ -137,6 +138,36 @@ async function undo(arg: string | undefined, note: string): Promise<void> {
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'undo', itemId: item.id, note });
   if (!r) { console.log('daemon 60 秒内没有回执。它在运行吗？'); return; }
   console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
+}
+
+// antevoro watch [类…] [--json]：订阅 daemon 的推送，一行一件事；桌面壳用同一个口
+async function watch(args: string[]): Promise<void> {
+  const json = args.includes('--json');
+  const kinds = args.filter((a) => a !== '--json');
+  const bad = kinds.filter((k) => !(EVENT_KINDS as readonly string[]).includes(k));
+  if (bad.length) { console.log(`不认识的事件类 ${bad.join('、')}；有：${EVENT_KINDS.join('、')}`); process.exit(1); }
+  const line = (e: { kind: string; ts: string; data: Record<string, unknown> }): string => {
+    const d = e.data;
+    const t = localTime(e.ts).slice(11);
+    const s = (k: string) => (d[k] === undefined || d[k] === null ? '' : String(d[k]));
+    switch (e.kind) {
+      case 'inbox': { const items = (d.items as Array<{ type: string; title: string; badges: string[] }>) ?? []; return `${t} 收件箱 ${items.length} 条${s('badge') ? `：${s('badge')}` : ''}${items.length ? `\n${items.slice(0, 8).map((i) => `      [${TYPE_LABEL[i.type] ?? i.type}]${i.badges.length ? ` [${i.badges.join('] [')}]` : ''} ${i.title}`).join('\n')}` : ''}`; }
+      case 'wake': return `${t} 心智 ${s('phase') === 'started' ? `醒了 ${s('wakeId')}：${((d.reasons as string[]) ?? []).join('；').slice(0, 100)}` : `睡了 ${s('wakeId')}（${s('endedWith')}，${s('toolCalls')} 次工具）：${s('outcome').slice(0, 120)}`}`;
+      case 'hands': return `${t} 手 ${s('id')} ${s('state')}：${s('what')}`;
+      case 'attention': return `${t} 注意 ${s('before')} → ${s('state')}${d.idleMinutes !== null ? `（空闲 ${s('idleMinutes')} 分钟）` : ''}`;
+      case 'signal': return `${t} 信号 ${s('source')}/${s('type')}（${s('salience')}）：${s('summary').slice(0, 120)}`;
+      case 'halt': return `${t} ${d.halted ? `紧急停止：${s('why')}` : '解除停止'}`;
+      case 'gui': return `${t} 桌面 ${s('phase')}${s('app') ? ` ${s('app')}` : ''}${s('step') ? ` 第 ${s('step')} 步 ${s('tool')}${d.ok === false ? ' 失败' : ''}` : ''}${s('why') ? `：${s('why')}` : ''}${s('title') ? `：${s('title')}` : ''}${d.found !== undefined ? `：后置条件${d.found ? '成立' : '不成立'}（${s('steps')} 步 ${s('secs')} 秒，${s('outcome')}）` : ''}${d.phase === 'finished' ? `：${d.ok ? '做完了' : '没做成'} ${s('detail').slice(0, 120)}` : ''}`;
+      case 'perception': { const f = d.front as { app?: string; title?: string | null; host?: string | null; excluded?: boolean } | null; return `${t} 感知 ${s('event')}${f ? `：前台 ${f.excluded ? '（排除）' : `${f.app ?? ''}${f.host ? `（${f.host}）` : f.title ? `「${f.title.slice(0, 40)}」` : ''}`}` : ''}${d.locked ? '，锁屏' : ''}${d.asleep ? '，睡了' : ''}`; }
+      default: return `${t} ${e.kind} ${JSON.stringify(d).slice(0, 200)}`;
+    }
+  };
+  const sub = await subscribe(ANTEVORO_HOME, kinds, (e) => console.log(json ? JSON.stringify(e) : line(e)), (why) => { console.log(`连接断了：${why}`); process.exit(0); });
+  if (!sub) { console.log('daemon 没在跑（没有 socket），推送只在它在跑时有'); process.exit(1); }
+  const snap = sub.snapshot as { attention?: { state: string }; halted?: unknown; chief?: { awake: boolean }; hands?: unknown[]; inbox?: { badge: string; items: unknown[] }; takeover?: { queued: string[]; running: string | null } } | null;
+  if (json) console.log(JSON.stringify({ snapshot: sub.snapshot }));
+  else if (snap) console.log(`已订阅 ${sub.kinds.join('、')}。此刻：注意 ${snap.attention?.state ?? '?'}${snap.halted ? '，紧急停止中' : ''}，心智${snap.chief?.awake ? '醒着' : '睡着'}，手 ${snap.hands?.length ?? 0} 只在跑，收件箱 ${snap.inbox?.items.length ?? 0} 条${snap.takeover?.queued.length ? `，${snap.takeover.queued.length} 条桌面操作等你离开` : ''}${snap.takeover?.running ? `，桌面操作 ${snap.takeover.running} 正在执行` : ''}。Ctrl-C 退出`);
+  await new Promise(() => {});
 }
 
 function metrics(sinceArg?: string): void {
@@ -466,9 +497,10 @@ switch (command) {
     await undo(sub, rest.join(' ').trim());
     break;
   case 'confirm':
-    if (!sub || !/^\d+$/.test(sub)) { console.log('用法：antevoro confirm <n>（n 来自 antevoro inbox）'); process.exit(1); }
-    await confirm(Number(sub));
+    if (!sub || !/^\d+$/.test(sub) || (rest[0] !== undefined && rest[0] !== 'now')) { console.log('用法：antevoro confirm <n> [now]（n 来自 antevoro inbox；桌面操作默认等你离开再执行，now 是现在就跑）'); process.exit(1); }
+    await confirm(Number(sub), rest[0] === 'now');
     break;
+  case 'watch': await watch([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'guard': await guardCmd(sub, rest); break;
   case 'perception': await perceptionCmd(sub); break;
   case 'stop': await haltCmd([sub, ...rest].filter((x): x is string => x !== undefined).join(' ').trim()); break;
@@ -505,9 +537,10 @@ switch (command) {
   goal authority <id> <能力> <L0-L4>   手动调权威；goal scope <id> <能力> '<JSON>' 设 L4 的范围（glob）；goal drop <id> 归档
   inbox / inbox show <n>  看收件箱 / 看一条的细节
   react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈
-  confirm <n>             R3 的单独确认：看配方、改动、对手意见，再 Y 一次
+  confirm <n> [now]       R3 的单独确认：看配方、改动、对手意见，再 Y 一次；桌面操作默认等你离开再执行，now 是现在就跑
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
   status                  手、预算、守卫、注意状态、感知、下次会醒
+  watch [类…] [--json]    订阅 daemon 的推送，一行一件事（inbox、wake、hands、attention、signal、halt、gui、perception）；桌面壳接同一个口
   perception [grant-browser|grant-accessibility]  感知助手的状态；grant-browser 给浏览器标签授权，grant-accessibility 给窗口标题与 agent 配方授辅助功能权限（会弹系统框的两个时刻）
   lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
   stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume

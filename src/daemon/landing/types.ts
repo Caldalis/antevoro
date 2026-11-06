@@ -25,7 +25,8 @@ export interface FsRestoreUndo { kind: 'fs.restore'; dir: string; snapshotDir: s
 export interface LarkRecallUndo { kind: 'lark.recall'; messageId: string; to: string; toName: string; sentAt: string }
 export type Undo = GitResetUndo | BranchRestoreUndo | RemoteResetUndo | ShellUndo | FsRestoreUndo | LarkRecallUndo;
 
-export type LandResult = { ok: true; detail: string; undo: Undo | null; postcondition: string } | { ok: false; why: string; undone?: boolean };
+// interrupted：没做完是被打断的（桌面操作跑到一半用户回来了、紧急停止），不是配方的错
+export type LandResult = { ok: true; detail: string; undo: Undo | null; postcondition: string } | { ok: false; why: string; undone?: boolean; interrupted?: boolean };
 export type UndoResult = { ok: true; detail: string } | { ok: false; why: string };
 
 // 每种配方占哪类能力、默认哪一档（product-design §5.1、architecture §7.3 表）

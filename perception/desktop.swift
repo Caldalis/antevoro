@@ -1,5 +1,6 @@
 // --desktop <bundle> 模式：给 agent 配方当手脚（architecture-v3 §1 desktop-helper，阶段 V）。要辅助功能权限。
 // 一次只伺候一个应用：任何请求都只在那个 bundle 的 AX 树里找，别的应用碰不到。stdin 一行一个请求，stdout 一行一个应答，同一个 id。
+// 盯人：{"op":"guard","on":true} 之后有真实键鼠事件就不再碰界面；{"op":"idle"} 问用户动没动。
 // 请求：{"id":1,"op":"tree","depth":6,"max":300} | {"op":"act","ref":"0/2","action":"press|focus|setValue","value":"x"} | {"op":"type","text":"..."}
 //      {"op":"key","key":"return","modifiers":["cmd"]} | {"op":"activate"} | {"op":"check","contains":"36","role":"AXStaticText"} | {"op":"info"}
 import AppKit
@@ -117,16 +118,20 @@ final class Desktop {
 
   // 键盘事件只发给这个应用（CGEvent 按 pid 投递），别的应用收不到
   func post(_ ev: CGEvent) { if let a = app { ev.postToPid(a.processIdentifier) } else { ev.post(tap: .cghidEventTap) } }
-  func typeText(_ text: String) -> Bool {
-    guard app != nil else { return false }
+  // 一个字一个字投；stop 说停就停（用户回来了），打到哪算哪
+  func typeText(_ text: String, stop: () -> Bool = { false }) -> (ok: Bool, typed: Int, stopped: Bool) {
+    guard app != nil else { return (false, 0, false) }
+    var n = 0
     for ch in text.unicodeScalars {
+      if stop() { return (false, n, true) }
       var c = [UniChar(ch.value & 0xffff)]
-      guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return false }
+      guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return (false, n, false) }
       down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c); up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
       post(down); post(up)
+      n += 1
       usleep(12_000)
     }
-    return true
+    return (true, n, false)
   }
   static let keys: [String: CGKeyCode] = ["return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53, "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126, "a": 0, "c": 8, "v": 9, "x": 7, "z": 6, "s": 1, "f": 3, "l": 37, "n": 45, "w": 13, "q": 12, "t": 17, "r": 15, "=": 24, "-": 27]
   func key(_ name: String, modifiers: [String]) -> Bool {
@@ -151,17 +156,37 @@ func reply(_ id: Any, _ fields: [String: Any]) {
   if let data = try? JSONSerialization.data(withJSONObject: o), var s = String(data: data, encoding: .utf8) { s.append("\n"); FileHandle.standardOutput.write(s.data(using: .utf8)!) }
 }
 
+// 盯人（闲时接管，2026-11-06）：guard 打开之后只要有过一次真实的键鼠事件，这个进程就不再碰界面（launch、activate、act、type、key 一律回 user-active），
+// 打到一半的字也停。读（tree、check、info、idle）照常：daemon 收尾时还要查一次后置条件。合成按键不算人：idleSeconds 逐类型只认真实键鼠。
+final class UserGuard {
+  private(set) var on = false
+  private var since: TimeInterval = 0
+  private var tripped = false
+  func arm() { on = true; since = ProcessInfo.processInfo.systemUptime; tripped = false }
+  func disarm() { on = false; tripped = false }
+  var userActive: Bool {
+    guard on else { return false }
+    if !tripped && idleSeconds() < ProcessInfo.processInfo.systemUptime - since - 0.05 { tripped = true }
+    return tripped
+  }
+}
+
 func runDesktop(bundle: String) {
   let d = Desktop(bundle: bundle)
+  let g = UserGuard()
   reply("hello", ["ok": true, "ax": axTrusted(), "bundle": bundle, "running": d.app != nil, "pid": d.app?.processIdentifier ?? 0])
   while let line = readLine(strippingNewline: true) {
     guard let data = line.data(using: .utf8), let req = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
     let id: Any = req["id"] ?? 0
     let op = req["op"] as? String ?? ""
+    if op == "guard" { if (req["on"] as? Bool) ?? true { g.arm() } else { g.disarm() }; reply(id, ["ok": true, "guard": g.on, "idle": idleSeconds()]); continue }
+    if op == "idle" { reply(id, ["ok": true, "idle": idleSeconds(), "user_active": g.userActive, "guard": g.on]); continue }
     if !axTrusted() { reply(id, ["ok": false, "error": "没有辅助功能权限：antevoro perception grant-accessibility"]); continue }
     if (req["bundle"] as? String).map({ $0 != bundle }) ?? false { reply(id, ["ok": false, "error": "这个助手只伺候 \(bundle)"]); continue }
+    let touches = op == "launch" || op == "activate" || op == "act" || op == "type" || op == "key"
+    if touches && g.userActive { reply(id, ["ok": false, "error": "user-active"]); continue }
     if op != "info" && op != "activate" && d.app == nil {
-      if op == "launch" || op == "tree" || op == "check" {
+      if (op == "launch" || op == "tree" || op == "check") && !g.userActive {
         // 命令行工具里 NSWorkspace 的异步打开要跑主循环，这里没有：交给 open(1)，再等它出现在进程表里
         let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/open"); p.arguments = ["-b", bundle]
         try? p.run(); p.waitUntilExit()
@@ -182,9 +207,10 @@ func runDesktop(bundle: String) {
       usleep(250_000)
       reply(id, ["ok": ok, "detail": msg])
     case "type":
-      let ok = d.typeText(req["text"] as? String ?? "")
+      let r = d.typeText(req["text"] as? String ?? "", stop: { g.userActive })
       usleep(200_000)
-      reply(id, ["ok": ok, "detail": ok ? "typed" : "type 失败"])
+      if r.stopped { reply(id, ["ok": false, "error": "user-active", "typed": r.typed]) }
+      else { reply(id, ["ok": r.ok, "detail": r.ok ? "typed" : "type 失败"]) }
     case "key":
       let ok = d.key(req["key"] as? String ?? "", modifiers: req["modifiers"] as? [String] ?? [])
       usleep(250_000)
