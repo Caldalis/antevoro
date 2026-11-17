@@ -14,6 +14,7 @@ import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
 import type { InboxItem } from '../shared/types.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
 import { renderStatus } from './status.ts';
+import { runDoctor } from './doctor.ts';
 import { zshHook } from './hook.ts';
 import { renderConfirm, readConfirmLetter } from './confirm.ts';
 import { Workspace } from '../daemon/workspace.ts';
@@ -176,6 +177,14 @@ function metrics(sinceArg?: string): void {
   const since = sinceArg === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)).toISOString() : sinceArg && /^\d+d$/.test(sinceArg) ? new Date(Date.now() - Number(sinceArg.slice(0, -1)) * 86_400_000).toISOString() : first;
   console.log(renderMetrics(computeMetrics(store, since)));
   store.close();
+}
+
+async function doctor(): Promise<void> {
+  const store = openStore();
+  const cfg = loadConfig(ANTEVORO_HOME);
+  const lines = await runDoctor(store, cfg);
+  store.close();
+  console.log(lines.join('\n'));
 }
 
 function status(): void {
@@ -510,6 +519,7 @@ switch (command) {
   case 'service': serviceCmd(sub); break;
   case 'metrics': metrics(sub); break;
   case 'status': status(); break;
+  case 'doctor': await doctor(); break;
   case 'hook':
     if (sub !== 'zsh') { console.log('用法：eval "$(antevoro hook zsh)"'); process.exit(1); }
     process.stdout.write(zshHook(ANTEVORO_HOME));
@@ -545,6 +555,7 @@ switch (command) {
   lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
   stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）
+  doctor                  体检：密钥、网关、常驻、socket、梯子每一档的接线、钩子挂载、菜单栏读者、工作区，断了的给出接上的命令
   hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
   memory search <词>      查事实与经验；memory show <id> 看版本链；memory review 记忆的账（久没回想、来源失效、疑似矛盾、取代链、体积）
   replay <wakeId> [--charter 路径] [--model 名] [--fresh]
