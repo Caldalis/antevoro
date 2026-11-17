@@ -15,6 +15,7 @@ import type { InboxItem } from '../shared/types.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
 import { renderStatus } from './status.ts';
 import { renderOverview } from './overview.ts';
+import { isLive } from '../daemon/triggers.ts';
 import { runDoctor } from './doctor.ts';
 import { zshHook } from './hook.ts';
 import { renderConfirm, readConfirmLetter } from './confirm.ts';
@@ -306,7 +307,11 @@ function tools(): void {
 
 function triggers(): void {
   const store = openStore();
-  for (const t of store.listTriggers()) console.log(`${t.id} [${t.state}, by ${t.by}] ${JSON.stringify(t.when)} fires=${t.fires} ${t.why.slice(0, 60)}`);
+  const now = Date.now();
+  for (const t of store.listTriggers()) {
+    const spent = t.state !== 'active' ? t.state : isLive(t, now) ? 'active' : t.maxFires !== null && t.fires >= t.maxFires ? '用完' : '过期';
+    console.log(`${t.id} [${spent}, by ${t.by}] ${JSON.stringify(t.when)} fires=${t.fires}${t.maxFires !== null ? `/${t.maxFires}` : ''}${t.failures ? ` 失败${t.failures}` : ''} ${t.why.slice(0, 60)}`);
+  }
   store.close();
 }
 

@@ -7,25 +7,33 @@ import { join } from 'node:path';
 // 触发器即数据（architecture-v3 §4.2）。两个来路：心智经 schedule_wake 写，daemon 校验；安装时的两条系统触发器。
 // 求值是纯函数，没有副作用，可以离线对历史信号重放。
 // state 与 script 两种（2026-11-17 补）：state 对 state/*.json 的一条断言，script 是心智写的谓词脚本（§4.5）。
-// 两者都是边沿触发：条件从"不成立"变"成立"才算一次，一直成立不会每个冷却期都叫醒；状态记在进程内，重启后重新武装。
+// 两者都是边沿触发：条件从"不成立"变"成立"才算一次，一直成立不会每个冷却期都叫醒。
+// 闩（latched）记在触发器那一行上：真的叫醒了才闩上（tick 的 markFired），条件落回不成立才松开。
+// 所以重启不会把一直成立的条件再报一遍，被紧急停止挡下的那次解除后照样响，冷却期内"落下又起来"冷却一过就响。
 
 export interface TriggerMatch { triggerId: string; reason: string; deliver: string; coalesceMs: number; salience: 0 | 1 | 2 | 3 }
 
 export interface TriggerEvalCtx {
   stateDir: string | null;                                            // state/*.json 的位置；null 即 state 触发器一律不成立
-  scripts: Map<string, { fire: boolean; salience: 0 | 1 | 2 | 3; note: string }>;   // 本轮脚本求值结果，由 tick 跑完后递进来
-  edges: Map<string, boolean>;                                        // 每种触发器的上一次求值：边沿触发用
+  scripts: Map<string, { fire: boolean; salience: 0 | 1 | 2 | 3; note: string }>;   // 脚本最近一次求值的结果，由 tick 递进来
+  unlatch: (triggerId: string) => void;                               // 条件落回不成立：松开闩，下次成立才算新的一次
+}
+
+// 还响得了：没被禁用、没过期、次数没用完
+export function isLive(t: Trigger, nowMs: number): boolean {
+  if (t.state !== 'active') return false;
+  if (t.expiresAt && new Date(t.expiresAt).getTime() < nowMs) return false;
+  return t.maxFires === null || t.fires < t.maxFires;
 }
 
 export function matchTriggers(triggers: Trigger[], now: Date, signals: Signal[], ctx?: TriggerEvalCtx): TriggerMatch[] {
   const matches: TriggerMatch[] = [];
   const nowMs = now.getTime();
   for (const t of triggers) {
-    if (t.state !== 'active') continue;
-    if (t.lastFiredAt && nowMs - new Date(t.lastFiredAt).getTime() < t.cooldownMs) continue;
-    if (t.expiresAt && new Date(t.expiresAt).getTime() < nowMs) continue;
-    if (t.maxFires !== null && t.fires >= t.maxFires) continue;
+    if (!isLive(t, nowMs)) continue;
+    // 冷却里也照样求值：state/script 的条件落下去要松闩，只是不叫醒
     const hit = checkWhen(t, now, signals, ctx);
+    if (t.lastFiredAt && nowMs - new Date(t.lastFiredAt).getTime() < t.cooldownMs) continue;
     if (hit) matches.push({ triggerId: t.id, reason: `${t.why}（${hit.detail}）`, deliver: t.deliver, coalesceMs: t.coalesceMs, salience: hit.salience });
   }
   return matches;
@@ -60,34 +68,37 @@ function checkWhen(t: Trigger, now: Date, signals: Signal[], ctx?: TriggerEvalCt
   }
   if ('state' in when) {
     if (!ctx) return null;
-    const { found, value } = resolveState(ctx.stateDir, when.state.query);
-    const holds = found && sameJson(value, when.state.expect);
-    const was = ctx.edges.get(t.id) ?? false;
-    ctx.edges.set(t.id, holds);
-    if (!holds || was) return null;
-    return { detail: `状态 ${when.state.query} = ${JSON.stringify(value).slice(0, 120)}`, salience: 1 };
+    const s = resolveState(ctx.stateDir, when.state.query);
+    if (s === 'unreadable') return null;
+    if (!risingEdge(t, s.found && sameJson(s.value, when.state.expect), ctx)) return null;
+    return { detail: `状态 ${when.state.query} = ${JSON.stringify(s.value).slice(0, 120)}`, salience: 1 };
   }
   if ('script' in when) {
     if (!ctx) return null;
     const r = ctx.scripts.get(t.id);
-    if (!r) return null;
-    const was = ctx.edges.get(t.id) ?? false;
-    ctx.edges.set(t.id, r.fire);
-    if (!r.fire || was) return null;
+    if (!r || !risingEdge(t, r.fire, ctx)) return null;
     return { detail: r.note ? `脚本：${r.note.slice(0, 120)}` : '脚本说了要醒', salience: r.salience };
   }
   return null;
 }
 
-// 状态断言：query 形如 "lark:calendar.ok"（state/lark.json 的 calendar.ok）；找不到文件或路径就是"不成立"
-function resolveState(stateDir: string | null, query: string): { found: boolean; value: unknown } {
+// 成立且这一段还没叫醒过才算命中；落回不成立就松闩。闩上是 tick 在真的叫醒时做的，这里只松不闩
+function risingEdge(t: Trigger, holds: boolean, ctx: TriggerEvalCtx): boolean {
+  if (holds) return !t.latched;
+  if (t.latched) ctx.unlatch(t.id);
+  return false;
+}
+
+// 状态断言：query 形如 "lark:calendar.ok"（state/lark.json 的 calendar.ok）；找不到文件或路径就是"不成立"。
+// 文件在但读不成 JSON（别的进程正写到一半）是"不知道"：这一拍不判，免得把半截文件当成条件落下去、下一拍又报一次
+function resolveState(stateDir: string | null, query: string): { found: boolean; value: unknown } | 'unreadable' {
   if (!stateDir) return { found: false, value: undefined };
   const i = query.indexOf(':');
   if (i <= 0) return { found: false, value: undefined };
   const file = join(stateDir, `${query.slice(0, i).replace(/[^\w.-]/g, '')}.json`);
   if (!existsSync(file)) return { found: false, value: undefined };
   let v: unknown;
-  try { v = JSON.parse(readFileSync(file, 'utf8')); } catch { return { found: false, value: undefined }; }
+  try { v = JSON.parse(readFileSync(file, 'utf8')); } catch { return 'unreadable'; }
   for (const seg of query.slice(i + 1).split('.').filter(Boolean)) {
     if (v === null || typeof v !== 'object') return { found: false, value: undefined };
     v = (v as Record<string, unknown>)[seg];

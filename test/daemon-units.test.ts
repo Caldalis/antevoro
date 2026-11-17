@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Store } from '../src/store/repo.ts';
 import { Guard, nextLocalTime } from '../src/daemon/guard.ts';
-import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce, TriggerPort } from '../src/daemon/triggers.ts';
+import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce, TriggerPort, isLive } from '../src/daemon/triggers.ts';
+import { ScriptTriggers, errorFirst, type ScriptOutcome } from '../src/daemon/trigger-script.ts';
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -73,7 +74,7 @@ test('validateTrigger：why、when 形状、过去的时间、cron 拒绝；周�
   for (let i = 0; i < 3; i++) assert.ok(v({ when: { every: '1d' }, goalId: goal.id }).ok, `第 ${i + 1} 条`);
 });
 
-test('state 与 script 触发器：形状校验、边沿触发、脚本落盘（2026-11-17）', () => {
+test('state 与 script 触发器：形状校验、脚本落盘（2026-11-17）', () => {
   const { dir, store } = fresh();
   const now = new Date('2026-11-17T10:00:00Z');
   const g = { ...DEFAULT_GUARD };
@@ -86,30 +87,120 @@ test('state 与 script 触发器：形状校验、边沿触发、脚本落盘（
   assert.equal(v({ script: { code: "const {execSync} = require('child_process'); execSync('ls')" } }).ok, false, '不许起进程');
   const scriptOk = v({ script: { code: 'console.log(JSON.stringify({fire:true}))', every: '6h' } });
   assert.ok(scriptOk.ok && scriptOk.scriptCode?.includes('fire'));
-  // 边沿：state 从假变真才触发一次
-  const stateDir = join(dir, 'state');
-  mkdirSync(stateDir, { recursive: true });
-  writeFileSync(join(stateDir, 'lark.json'), JSON.stringify({ calendar: { ok: true } }));
-  const st = trg({ state: { query: 'lark:calendar.ok', expect: true } });
-  const ctx = { stateDir, scripts: new Map(), edges: new Map<string, boolean>() };
-  assert.equal(matchTriggers([st], now, [], ctx).length, 1, '第一次成立就触发');
-  assert.equal(matchTriggers([st], now, [], ctx).length, 0, '一直成立不再触发');
-  writeFileSync(join(stateDir, 'lark.json'), JSON.stringify({ calendar: { ok: false } }));
-  assert.equal(matchTriggers([st], now, [], ctx).length, 0);
-  writeFileSync(join(stateDir, 'lark.json'), JSON.stringify({ calendar: { ok: true } }));
-  assert.equal(matchTriggers([st], now, [], ctx).length, 1, '落下去又起来，再触发一次');
-  // 脚本结果由 tick 递进来，同样是边沿
-  const sc = trg({ script: { path: '/tmp/x.ts', every: '6h' } });
-  const sctx = { stateDir: null, scripts: new Map([[sc.id, { fire: true, salience: 2 as const, note: '依赖里有已知漏洞' }]]), edges: new Map<string, boolean>() };
-  const m = matchTriggers([sc], now, [], sctx);
-  assert.equal(m.length, 1); assert.ok(m[0]!.reason.includes('依赖里有已知漏洞')); assert.equal(m[0]!.salience, 2);
-  assert.equal(matchTriggers([sc], now, [], sctx).length, 0);
   // TriggerPort 把代码落到 triggers/<id>.ts
   const home = join(dir, 'home');
   const port = new TriggerPort(store, () => g, () => now, home);
   const r = port.schedule({ when: { script: { code: 'console.log(1)', every: '1h' } }, why: 'w', goalId: null, expiresAt: null, maxFires: null, cooldownMs: null });
   assert.ok(r.ok && 'script' in r.when && existsSync(r.when.script.path));
   assert.ok(r.ok && 'script' in r.when && readFileSync(r.when.script.path, 'utf8') === 'console.log(1)');
+});
+
+// 第四轮模拟（2026-11-17）坐实的三处：闩在求值时就被吃掉（紧急停止挡下的那次再也不响、冷却期内落下又起来被吞）、
+// 闩只在进程内（重启把一直成立的条件再报一遍）、次数用完的触发器脚本还在空跑
+test('state/script 的闩：叫醒了才闩上、落回才松开；被挡下的不丢、重启不重报、冷却期内的起落不丢', () => {
+  const { dir, store } = fresh();
+  const now = new Date('2026-11-17T10:00:00Z');
+  const stateDir = join(dir, 'state');
+  mkdirSync(stateDir, { recursive: true });
+  const write = (ok: unknown) => writeFileSync(join(stateDir, 'ci.json'), typeof ok === 'string' ? ok : JSON.stringify({ green: ok }));
+  const ctx = { stateDir, scripts: new Map(), unlatch: (id: string) => store.updateTrigger(id, { latched: false }) };
+  const evalAt = (at: Date) => matchTriggers(store.listTriggers(), at, [], ctx).map((m) => m.triggerId);
+  const fired = (id: string, at: Date) => { const t = store.listTriggers().find((x) => x.id === id)!; store.updateTrigger(id, { fires: t.fires + 1, lastFiredAt: at.toISOString(), latched: true }); };
+  const latched = (id: string) => store.listTriggers().find((x) => x.id === id)!.latched;
+
+  store.insertTrigger(trg({ state: { query: 'ci:green', expect: true } }, { id: 'st' }));
+  write(false);
+  assert.deepEqual(evalAt(now), [], '不成立不响');
+  write(true);
+  assert.deepEqual(evalAt(now), ['st'], '变成立：命中');
+  assert.deepEqual(evalAt(now), ['st'], '还没真的叫醒（比如紧急停止挡下了）：下一拍照样命中，不丢');
+  fired('st', now);
+  assert.equal(latched('st'), true, '闩落在库里');
+  assert.deepEqual(evalAt(now), [], '一直成立不再响；每次都从库里重读触发器，等于重启也不重报');
+  write('{"green":');
+  assert.deepEqual(evalAt(now), []);
+  assert.equal(latched('st'), true, '文件写到一半读不成 JSON：不判，不松闩');
+  write(false);
+  assert.deepEqual(evalAt(now), []);
+  assert.equal(latched('st'), false, '落回不成立：松闩');
+  write(true);
+  assert.deepEqual(evalAt(now), ['st'], '落下去又起来，再响一次');
+
+  // 冷却 15 分钟：冷却期内落下又起来，冷却一过就响
+  store.insertTrigger(trg({ state: { query: 'ci:green', expect: true } }, { id: 'cool', cooldownMs: 15 * 60_000 }));
+  store.updateTrigger('st', { state: 'disabled' });
+  fired('cool', now);
+  const min = (m: number) => new Date(now.getTime() + m * 60_000);
+  write(false);
+  assert.deepEqual(evalAt(min(1)), []);
+  assert.equal(latched('cool'), false, '冷却里也看得到条件落下去');
+  write(true);
+  assert.deepEqual(evalAt(min(2)), [], '还在冷却：不响，闩也不闩上');
+  assert.deepEqual(evalAt(min(16)), ['cool'], '冷却一过就响，没有被吞');
+
+  // 脚本结果同样走闩
+  store.updateTrigger('cool', { state: 'disabled' });
+  store.insertTrigger(trg({ script: { path: '/tmp/x.ts', every: '6h' } }, { id: 'sc' }));
+  ctx.scripts.set('sc', { fire: true, salience: 2, note: '依赖里有已知漏洞' });
+  const m = matchTriggers(store.listTriggers(), now, [], ctx);
+  assert.equal(m.length, 1); assert.ok(m[0]!.reason.includes('依赖里有已知漏洞')); assert.equal(m[0]!.salience, 2);
+  fired('sc', now);
+  assert.deepEqual(evalAt(now), []);
+  ctx.scripts.set('sc', { fire: false, salience: 1, note: '' });
+  assert.deepEqual(evalAt(now), []);
+  assert.equal(latched('sc'), false);
+
+  // 响不了的：禁用、过期、次数用完
+  assert.equal(isLive(trg({ every: '1h', anchor: null }), now.getTime()), true);
+  assert.equal(isLive(trg({ every: '1h', anchor: null }, { state: 'disabled' }), now.getTime()), false);
+  assert.equal(isLive(trg({ every: '1h', anchor: null }, { maxFires: 1, fires: 1 }), now.getTime()), false);
+  assert.equal(isLive(trg({ every: '1h', anchor: null }, { expiresAt: '2026-11-17T09:00:00Z' }), now.getTime()), false);
+  store.close();
+});
+
+test('脚本触发器的求值：用完的不跑、没到点不重跑、连续失败三次自动禁用并留状态', async () => {
+  const { store } = fresh();
+  const ran: string[] = [];
+  let outcome: ScriptOutcome = { ok: true, result: { fire: false, salience: 1, note: '' } };
+  const logs: string[] = [];
+  const scripts = new ScriptTriggers({ store, codexHome: '/nonexistent', repos: () => [], log: (l) => logs.push(l), run: async (path) => { ran.push(path); return outcome; } });
+  const HOUR = 3_600_000;
+  const kick = async (at: Date) => { await Promise.all(scripts.kick(store.listTriggers(), at)); };
+  store.insertTrigger(trg({ script: { path: '/t/spent.ts', every: '1h' } }, { id: 'spent', maxFires: 1, fires: 1 }));
+  store.insertTrigger(trg({ script: { path: '/t/live.ts', every: '1h' } }, { id: 'live', why: '盯 TODO' }));
+  const t0 = new Date();
+  await kick(t0);
+  assert.deepEqual(ran, ['/t/live.ts'], '次数用完的触发器不再起沙箱');
+  assert.equal(scripts.results().get('live')?.fire, false);
+  await kick(t0);
+  assert.equal(ran.length, 1, '没到 every 不重跑');
+  // 连续三次失败
+  outcome = { ok: false, why: "Error: ENOENT: no such file or directory, open '/x/TODO.md'\n    at readFileSync" };
+  for (let i = 1; i <= 3; i++) await kick(new Date(t0.getTime() + i * 2 * HOUR));
+  assert.equal(ran.length, 4);
+  const t = store.listTriggers().find((x) => x.id === 'live')!;
+  assert.equal(t.state, 'disabled');
+  assert.equal(t.failures, 3);
+  assert.equal(scripts.results().has('live'), false, '失败的那次不留结果');
+  assert.match(logs[0]!, /failed \(1\): Error: ENOENT/);
+  const item = store.listItems({ status: ['published'] }).find((i) => i.source === 'daemon')!;
+  assert.match(item.title, /连续失败三次/);
+  assert.match(item.detail ?? '', /盯 TODO/);
+  assert.match(item.detail ?? '', /ENOENT/);
+  await kick(new Date(t0.getTime() + 10 * HOUR));
+  assert.equal(ran.length, 4, '禁用后不再跑');
+  // 一次成功把失败计数清零
+  store.insertTrigger(trg({ script: { path: '/t/flaky.ts', every: '1h' } }, { id: 'flaky' }));
+  await kick(new Date(t0.getTime() + 12 * HOUR));
+  assert.equal(store.listTriggers().find((x) => x.id === 'flaky')!.failures, 1);
+  outcome = { ok: true, result: { fire: true, salience: 2, note: 'n' } };
+  await kick(new Date(t0.getTime() + 14 * HOUR));
+  assert.equal(store.listTriggers().find((x) => x.id === 'flaky')!.failures, 0);
+  assert.equal(scripts.results().get('flaky')?.fire, true);
+  // 真正的错误行提到最前
+  assert.match(errorFirst("node:fs:620\n    return binding.readFileUtf8(path);\n\nError: ENOENT: no such file\n    at readFileSync"), /^Error: ENOENT: no such file\nnode:fs:620/);
+  assert.equal(errorFirst('脚本没输出'), '脚本没输出');
+  store.close();
 });
 
 test('守卫：真实计数、心跳、安静时段、config 覆盖与表优先', () => {

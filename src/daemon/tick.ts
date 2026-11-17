@@ -11,8 +11,8 @@ import { Chief } from './chief.ts';
 import { HandManager } from './hands.ts';
 import { WorktreeManager } from './worktree.ts';
 import { CopyManager } from './copydir.ts';
-import { matchTriggers, coalesce, TriggerPort, parseDuration, type TriggerMatch, type TriggerEvalCtx } from './triggers.ts';
-import { runTriggerScript } from './trigger-script.ts';
+import { matchTriggers, coalesce, TriggerPort, type TriggerMatch, type TriggerEvalCtx } from './triggers.ts';
+import { ScriptTriggers } from './trigger-script.ts';
 import { matchBuiltinWakes, HEARTBEAT, isBuiltin } from './wakes.ts';
 import { deriveAttention, hidIdleSeconds } from './attention.ts';
 import { applyReactions, applyUndo, applyGoalPatch, applyGuardSet, applyConfirm, landItem, landConfirmed, addUserGoal } from './reactions.ts';
@@ -107,9 +107,7 @@ export class Daemon {
   private halt: HaltState | null = null;            // 紧急停止（antevoro stop）：库里的状态在内存里的缓存
   private awaySince: number | null = null;          // 注意状态进入 away 的时刻：回来时算离开了多久
   private haltNotedAt = 0;
-  private triggerEdges = new Map<string, boolean>();     // state/script 触发器的上一次求值：边沿触发
-  private scriptRuns = new Map<string, { at: number; result: { fire: boolean; salience: 0 | 1 | 2 | 3; note: string } | null }>();
-  private scriptRunning = new Set<string>();
+  private scripts: ScriptTriggers;
   private attentionCache: { state: Attention; idleMinutes: number | null } = { state: 'away', idleMinutes: null };
 
   constructor(opts: DaemonOptions) {
@@ -119,6 +117,7 @@ export class Daemon {
     this.log = opts.log ?? ((l) => console.log(l));
     setHandNetworkPolicy({ proxy: this.cfg.hands.networkProxy, unixSockets: this.cfg.hands.allowUnixSockets });
     this.store = new Store(join(this.home, 'store.sqlite'));
+    this.scripts = new ScriptTriggers({ store: this.store, codexHome: join(this.home, 'codex'), repos: () => this.workspace.repos().map((r) => r.path), log: (l) => this.log(l) });
     this.guard = new Guard(this.store, this.cfg.guard);
     this.memory = new Memory(this.store, join(this.home, 'memory'));
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
@@ -490,9 +489,9 @@ export class Daemon {
       }
 
       const active = this.store.listTriggers({ state: 'active' });
-      // state/script 触发器：边沿触发，状态记在进程内的 triggerEdges；脚本按 every 在后台跑，跑完下一拍参与求值
-      this.kickScriptTriggers(active, now);
-      const evalCtx: TriggerEvalCtx = { stateDir: join(this.home, 'state'), scripts: new Map([...this.scriptRuns].flatMap(([id, r]) => (r.result ? [[id, r.result] as const] : []))), edges: this.triggerEdges };
+      // state/script 触发器：边沿触发，闩记在触发器行上；脚本按 every 在后台跑，跑完下一拍参与求值
+      this.scripts.kick(active, now);
+      const evalCtx: TriggerEvalCtx = { stateDir: join(this.home, 'state'), scripts: this.scripts.results(), unlatch: (id) => this.store.updateTrigger(id, { latched: false }) };
       const due: TriggerMatch[] = [...matchBuiltinWakes(signals), ...matchTriggers(active, now, signals, evalCtx)];
       if (!due.length && !this.deferred.length && !this.chief.awake && this.guard.heartbeatDue(now, this.store.lastWakeTs())) due.push(HEARTBEAT);
 
@@ -644,37 +643,7 @@ export class Daemon {
     for (const id of triggerIds) {
       if (isBuiltin(id)) continue;
       const t = this.store.listTriggers().find((x) => x.id === id);
-      if (t) this.store.updateTrigger(id, { fires: t.fires + 1, lastFiredAt: now.toISOString(), failures: 0 });
-    }
-  }
-
-  // script 触发器：按 every 起后台求值，不阻塞主循环；失败三次自动禁用并留一条状态（§4.5）
-  private kickScriptTriggers(active: ReturnType<Store['listTriggers']>, now: Date): void {
-    const repos = this.workspace.repos().map((r) => r.path);
-    for (const t of active) {
-      if (!('script' in t.when)) continue;
-      const when = t.when;
-      const scriptPath = when.script.path;
-      const every = parseDuration(when.script.every) ?? 15 * 60_000;
-      const prev = this.scriptRuns.get(t.id);
-      if (this.scriptRunning.has(t.id) || (prev && now.getTime() - prev.at < every)) continue;
-      this.scriptRunning.add(t.id);
-      void runTriggerScript(scriptPath, join(this.home, 'codex'), repos).then((r) => {
-        this.scriptRunning.delete(t.id);
-        if (r.ok) {
-          this.scriptRuns.set(t.id, { at: Date.now(), result: r.result });
-          if (t.failures > 0) this.store.updateTrigger(t.id, { failures: 0 });
-          return;
-        }
-        this.scriptRuns.set(t.id, { at: Date.now(), result: null });
-        const failures = t.failures + 1;
-        this.log(`[daemon] trigger script ${t.id} failed (${failures}): ${r.why.slice(0, 200)}`);
-        if (failures >= 3) {
-          this.store.updateTrigger(t.id, { state: 'disabled', failures });
-          this.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: t.id, text: `触发器 ${t.id} 的脚本连续失败三次，已自动禁用：${r.why.slice(0, 300)}`, meta: {} });
-          this.store.insertItem({ id: `item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId: t.goalId, reportId: null, handId: null, status: 'published', title: `触发器 ${t.id} 的脚本连续失败三次，已自动禁用`, detail: `它原本要在「${t.why}」时叫醒你。最后一次的错误：\n${r.why.slice(0, 1500)}\n\n脚本在 ${scriptPath}。要恢复就改好它，再让心智用 schedule_wake 重新约一次。`, source: 'daemon', badges: [], rLevel: null, capability: null, options: null, whyNow: '一个说好要替你看的东西悄悄坏了，得让你知道', nudge: 1, landing: null, undo: null, createdAt: new Date().toISOString(), publishedAt: new Date().toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary: null });
-        } else this.store.updateTrigger(t.id, { failures });
-      });
+      if (t) this.store.updateTrigger(id, { fires: t.fires + 1, lastFiredAt: now.toISOString(), failures: 0, ...('state' in t.when || 'script' in t.when ? { latched: true } : {}) });
     }
   }
 

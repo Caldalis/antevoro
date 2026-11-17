@@ -1,4 +1,5 @@
 import type { Store } from '../store/repo.ts';
+import { isLive } from './triggers.ts';
 import type { Attention, Goal, Hand, InboxItem } from '../shared/types.ts';
 import type { GuardContext } from './guard.ts';
 import type { GuardValues } from '../shared/types.ts';
@@ -157,7 +158,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   L.push('## 预算与守卫');
   L.push(`今日 token ${fmt(d.guardCtx.dayTokensUsed)} / ${fmt(d.guard.dailyTokens)}；本月 ${fmt(d.guardCtx.monthTokensUsed)} / ${fmt(d.guard.monthlyTokens)}；本小时唤醒 ${d.guardCtx.wakesThisHour} / ${d.guard.maxChiefWakesPerHour}；这次唤醒最多 ${d.guard.maxToolCallsPerWake} 次工具调用。`);
   const triggers = store.listTriggers({ state: 'active' });
-  const mine = triggers.filter((t) => t.by === 'chief');
+  const mine = triggers.filter((t) => t.by === 'chief' && isLive(t, d.now.getTime()));
   L.push(`你约过的醒：${mine.length ? mine.map((t) => `${t.id} ${JSON.stringify(t.when)} "${t.why.slice(0, 40)}"`).join('；') : '（无）'}。系统触发器：${triggers.filter((t) => t.by === 'system').map((t) => `${t.id} ${JSON.stringify(t.when)}`).join('；') || '（无）'}。`);
   L.push('');
   L.push('细节用 recall、hand_status 取。读 world.md、known.md 看全貌。做完调 sleep，带上为什么。');

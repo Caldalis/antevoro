@@ -52,6 +52,7 @@ export interface Trigger {
   failures: number;
   createdAt: string;
   lastFiredAt: string | null;
+  latched?: boolean;                // state/script 的闩：这一段"成立"已经叫醒过；条件落回不成立才松开
 }
 
 export interface GoalChange { ts: string; by: 'user' | 'chief' | 'system'; patch: Record<string, unknown>; why: string }

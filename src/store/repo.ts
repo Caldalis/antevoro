@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 11;
+const SCHEMA_VERSION = 12;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -56,6 +56,7 @@ export class Store {
           this.addColumn('hands', 'scale', 'TEXT');
           this.addColumn('hands', 'base_sha', 'TEXT');
         }
+        if (version < 12) this.addColumn('triggers', 'latched', 'INTEGER NOT NULL DEFAULT 0');   // v12：state/script 触发器的闩，重启不丢
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -693,6 +694,7 @@ export class Store {
       failures: r.failures,
       createdAt: r.created_at,
       lastFiredAt: r.last_fired_at,
+      latched: !!r.latched,
     };
   }
 
@@ -771,6 +773,7 @@ export class Store {
 
   private serialize(v: any): any {
     if (v === null || v === undefined) return null;
+    if (typeof v === 'boolean') return v ? 1 : 0;
     if (typeof v === 'object') return JSON.stringify(v);
     return v;
   }

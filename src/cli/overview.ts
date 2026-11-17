@@ -5,7 +5,7 @@ import { Guard } from '../daemon/guard.ts';
 import { readHalt } from '../daemon/halt.ts';
 import { describeCeiling } from '../daemon/record.ts';
 import { computeMetrics } from '../daemon/metrics.ts';
-import { nextDue, parseDuration } from '../daemon/triggers.ts';
+import { isLive, nextDue, parseDuration } from '../daemon/triggers.ts';
 import { Workspace } from '../daemon/workspace.ts';
 import { localTime, humanMs } from '../shared/time.ts';
 
@@ -79,9 +79,9 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
   const next = nextWake(store, now);
   L.push(`## 下次会醒`);
   L.push(next ? `${localTime(new Date(next.at))}：${next.why}` : '（没有约醒：等信号或兜底心跳）');
-  const triggers = store.listTriggers({ state: 'active' });
-  const kinds = groupBy(triggers.filter((t) => t.by === 'chief'), (t) => whenKind(t));
-  if (kinds.size) L.push(`你约的触发器 ${triggers.filter((t) => t.by === 'chief').length} 条：${[...kinds.entries()].map(([k, v2]) => `${k} ${v2.length}`).join('、')}`);
+  const mine = store.listTriggers({ state: 'active' }).filter((t) => t.by === 'chief' && isLive(t, now.getTime()));
+  const kinds = groupBy(mine, (t) => whenKind(t));
+  if (kinds.size) L.push(`心智约的触发器 ${mine.length} 条：${[...kinds.entries()].map(([k, v2]) => `${k} ${v2.length}`).join('、')}`);
   L.push('');
 
   // 账：近 7 天
@@ -102,8 +102,9 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
 function nextWake(store: Store, now: Date): { at: number; why: string } | null {
   const out: Array<{ at: number; why: string }> = [];
   for (const t of store.listTriggers({ state: 'active' })) {
+    if (!isLive(t, now.getTime())) continue;
     const when = t.when;
-    if ('at' in when && !(t.lastFiredAt && new Date(t.lastFiredAt).getTime() >= new Date(when.at).getTime())) out.push({ at: new Date(when.at).getTime(), why: `一次：${t.why.slice(0, 60)}` });
+    if ('at' in when) out.push({ at: new Date(when.at).getTime(), why: `一次：${t.why.slice(0, 60)}` });
     else if ('every' in when) {
       const every = parseDuration(when.every);
       if (every) out.push({ at: nextDue(every, when.anchor, t.lastFiredAt, t.createdAt), why: `周期 ${when.every}：${t.why.slice(0, 60)}` });
