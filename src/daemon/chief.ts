@@ -280,6 +280,13 @@ export class Chief extends EventEmitter {
   // 唤醒跑太久、或太久没有任何进展（模型没响应、网关挂了），都由 tick 打断
   overrunMs(): number | null { return this.active ? Date.now() - this.active.startedAt : null; }
   stalledMs(): number | null { return this.active ? Date.now() - this.active.lastActivityAt : null; }
+  // 卡死上限按唤醒类型：整理要 recall 全量记忆，预填充长且安静；冷启动要读完工作区
+  stallLimitMs(base: number, consolidation: number): number {
+    if (!this.active) return base;
+    if (this.active.flags.consolidation) return consolidation;
+    if (this.active.flags.bootstrap) return Math.round((base + consolidation) / 2);
+    return base;
+  }
 
   static charterExists(path: string): boolean { return existsSync(path); }
 }

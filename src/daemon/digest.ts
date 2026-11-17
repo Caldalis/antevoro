@@ -45,7 +45,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const since = last ? d.now.getTime() - new Date(last.ts).getTime() : null;
   L.push(`# 唤醒 ${d.wakeId}，${localTime(d.now)}${since !== null ? `，距上次 ${humanMs(since)}` : '，这是第一次唤醒'}`);
   L.push(`标志：${['bootstrap', 'consolidation', 'rebuilt', 'heartbeat', 'urgent'].map((k) => `${k}=${!!(d.flags as Record<string, boolean | undefined>)[k]}`).join(' ')} terminalAttached=${d.terminalAttached}`);
-  L.push(`工作区：${d.workspace.describe()}；仓库：${d.workspace.repos().map((r) => r.name).join('、') || '（没有 git 仓库）'}`);
+  L.push(`工作区：${d.workspace.describe()}（仓库清单见下）`);
   L.push('');
   L.push('## 为什么醒');
   for (const r of d.reasons) L.push(`- ${r}`);
@@ -65,10 +65,14 @@ export function renderDigest(store: Store, d: DigestInput): string {
 
   const plain = d.workspace.plainDirs();
   if (d.repos?.length || plain.length) {
-    L.push(`## 工作区（${d.repos?.length ?? 0} 个仓库${plain.length ? `，${plain.length} 个普通目录` : ''}）`);
-    for (const w of d.repos ?? []) {
+    // 24 个仓库全铺开会把摘要的注意力摊薄：有动静的（新提交、未提交改动、用户正在写的）详列，安静的折叠成名字
+    const active = (d.repos ?? []).filter((w) => w.commitsSince.length || w.dirtyFiles > 0);
+    const quiet = (d.repos ?? []).filter((w) => !w.commitsSince.length && w.dirtyFiles === 0);
+    L.push(`## 工作区（${d.repos?.length ?? 0} 个仓库，${active.length} 个有动静${plain.length ? `，${plain.length} 个普通目录` : ''}）`);
+    for (const w of active) {
       L.push(`- ${w.name}（${w.repo}）：分支 ${w.branch}，HEAD ${w.head} "${w.headSubject.slice(0, 60)}"，未提交的文件 ${w.dirtyFiles} 个。${w.commitsSince.length ? `自上次唤醒的提交（含你落地的）：${w.commitsSince.map((c) => `${c.hash} ${c.subject.slice(0, 50)}（${c.when}）`).join('；')}` : '自上次唤醒没有新提交'}`);
     }
+    if (quiet.length) L.push(`- 其余 ${quiet.length} 个没有新提交也没有未提交改动：${quiet.slice(0, 12).map((w) => w.name).join('、')}${quiet.length > 12 ? ' …' : ''}`);
     if (plain.length) L.push(`- 不是仓库的目录（派 copy 的手去改，成果经 fs.apply 搬回）：${plain.slice(0, 8).map((p) => p.replace(/^.*\//, '')).join('、')}${plain.length > 8 ? ' …' : ''}`);
     L.push('');
   }

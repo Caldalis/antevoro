@@ -20,14 +20,27 @@ const SANDBOX_LIMITS: Array<{ re: RegExp; needsNetwork: boolean; why: string }> 
   { re: /blocked-by-allowlist|blocked by network policy|private network addresses are blocked|x-proxy-error|docker.*(Cannot connect|permission denied|Operation not permitted)/i, needsNetwork: false, why: '沙箱的网络代理挡了这个地址：只放行公网域名的 HTTP(S)，Docker、unix socket、私网 IP、非 HTTP 的连接不通' },
 ];
 
-// baseRef 给了就按出发分支上的 package.json 定命令：手改不了"测试命令"来糊弄验证
+// baseRef 给了就以出发分支上的构建文件为准：手改不了"测试命令"来糊弄验证
 export function detectVerifyCommand(dir: string, baseRef: string | null = null): string[] | null {
-  const has = (f: string) => existsSync(join(dir, f));
-  const readPkg = (): string | null => {
-    if (baseRef) { try { return execFileSync('git', ['show', `${baseRef}:package.json`], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { /* 出发分支没有 package.json */ } }
-    return has('package.json') ? readFileSync(join(dir, 'package.json'), 'utf8') : null;
+  const at = (f: string) => existsSync(join(dir, f));
+  const show = (f: string): string | null => {
+    if (baseRef) { try { return execFileSync('git', ['show', `${baseRef}:${f}`], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { /* 出发分支没有 */ } }
+    return at(f) ? readFileSync(join(dir, f), 'utf8') : null;
   };
-  const pkgText = readPkg();
+  // 构建文件在哪一层就以哪一层为准：voice-data-platform 是根 + cli/go.mod；Mika 是根 + core/ 的 Gradle 子模块
+  const first = detectIn(dir, at, show);
+  if (first) return first;
+  for (const sub of SUBDIRS) {
+    const d = join(dir, sub);
+    if (!existsSync(d)) continue;
+    const hit = detectIn(d, (f) => existsSync(join(d, f)), (f) => show(`${sub}/${f}`));
+    if (hit) return ['sh', '-c', `cd ${JSON.stringify(sub)} && ${shellJoin(hit)}`];
+  }
+  return null;
+}
+
+function detectIn(dir: string, has: (f: string) => boolean, read: (f: string) => string | null): string[] | null {
+  const pkgText = read('package.json');
   if (pkgText) {
     try {
       const pkg = JSON.parse(pkgText) as { scripts?: Record<string, string> };
@@ -40,12 +53,27 @@ export function detectVerifyCommand(dir: string, baseRef: string | null = null):
   if (has('Cargo.toml')) return ['cargo', 'test', '--quiet'];
   if (has('go.mod')) return ['go', 'test', './...'];
   if (has('pyproject.toml') || has('setup.py') || has('pytest.ini') || has('tests') || has('test')) {
-    const pyproject = has('pyproject.toml') ? readFileSync(join(dir, 'pyproject.toml'), 'utf8') : '';
+    const pyproject = read('pyproject.toml') ?? '';
     if (has('pytest.ini') || /\[tool\.pytest/.test(pyproject) || /pytest/.test(pyproject)) return ['python3', '-m', 'pytest', '-q'];
     if (hasPyTests(dir)) return ['python3', '-m', 'unittest', 'discover', '-q'];
   }
-  if (has('Makefile') && /^test:/m.test(readFileSync(join(dir, 'Makefile'), 'utf8'))) return ['make', 'test'];
+  if (has('gradlew')) return ['sh', './gradlew', 'test', '--console=plain', '-q'];
+  if (has('build.gradle.kts') || has('build.gradle')) return ['gradle', 'test', '--console=plain', '-q'];
+  if (has('mvnw')) return ['sh', './mvnw', '-q', '-B', 'test'];
+  if (has('pom.xml')) return ['mvn', '-q', '-B', 'test'];
+  if (has('CMakeLists.txt') && existsSync(join(dir, 'build'))) return ['ctest', '--test-dir', 'build', '--output-on-failure'];
+  if (has('Makefile')) {
+    const mk = read('Makefile') ?? '';
+    if (/^test:/m.test(mk)) return ['make', 'test'];
+    if (/^check:/m.test(mk)) return ['make', 'check'];
+  }
   return null;
+}
+
+const SUBDIRS = ['cli', 'server', 'backend', 'core', 'app', 'api', 'web'];
+
+function shellJoin(cmd: string[]): string[] {
+  return [cmd.map((c) => (/^[\w./=:-]+$/.test(c) ? c : JSON.stringify(c))).join(' ')];
 }
 
 function hasPyTests(dir: string): boolean {

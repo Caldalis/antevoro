@@ -51,6 +51,7 @@ const SPOOL_POLL_MS = 2000;
 const TICK_MS = 30_000;
 const CHIEF_OVERRUN_MS = 30 * 60_000;
 const CHIEF_STALL_MS = 8 * 60_000;        // 这么久没有任何工具调用或 token 进账，当作模型没响应
+const CHIEF_STALL_CONSOLIDATION_MS = 20 * 60_000;   // 整理要读全量记忆，预填充本身就可能七八分钟没有事件（11-14/15 六次被按 8 分钟打断）
 const CONSOLIDATION_RETRY_MS = 10 * 60_000;
 const RETURN_AFTER_MS = 10 * 60_000;      // 离开至少这么久再回来才算"回来了"（和 away 的判定一致）
 const SLEEP_GAP_MS = 3 * 60_000;          // 两拍之间隔了这么久，中间就是睡着了（感知助手不报暗醒，sysctl 只记最后一段）
@@ -549,8 +550,10 @@ export class Daemon {
 
       const overrun = this.chief.overrunMs();
       const stalled = this.chief.stalledMs();
-      if (overrun !== null && overrun > CHIEF_OVERRUN_MS) await this.chief.interrupt(`唤醒超过 ${CHIEF_OVERRUN_MS / 60_000} 分钟`);
-      else if (stalled !== null && stalled > CHIEF_STALL_MS) await this.chief.interrupt(`${CHIEF_STALL_MS / 60_000} 分钟没有任何进展，模型可能没响应`);
+      const limit = this.chief.stallLimitMs(CHIEF_STALL_MS, CHIEF_STALL_CONSOLIDATION_MS);
+      const overrunLimit = CHIEF_OVERRUN_MS + (limit - CHIEF_STALL_MS);
+      if (overrun !== null && overrun > overrunLimit) await this.chief.interrupt(`唤醒超过 ${Math.round(overrunLimit / 60_000)} 分钟`);
+      else if (stalled !== null && stalled > limit) await this.chief.interrupt(`${Math.round(limit / 60_000)} 分钟没有任何进展，模型可能没响应`);
       await this.hands.reconcile();
       if (!this.chief.awake && this.memory.viewsDirty()) this.memory.renderViews(now);
       this.inbox.renderBadge();

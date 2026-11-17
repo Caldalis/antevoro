@@ -47,7 +47,15 @@ test('机器验证命令按仓库约定探测：pnpm/npm 的 test 脚本、Cargo
   assert.deepEqual(detectVerifyCommand(mk('rust', { 'Cargo.toml': '[package]' })), ['cargo', 'test', '--quiet']);
   assert.deepEqual(detectVerifyCommand(mk('py', { 'pyproject.toml': '[tool.pytest.ini_options]\n' })), ['python3', '-m', 'pytest', '-q']);
   assert.deepEqual(detectVerifyCommand(mk('make', { Makefile: 'test:\n\tgo test ./...\n' })), ['make', 'test']);
+  assert.deepEqual(detectVerifyCommand(mk('gradle', { 'build.gradle.kts': '', gradlew: '' })), ['sh', './gradlew', 'test', '--console=plain', '-q']);
+  assert.deepEqual(detectVerifyCommand(mk('maven', { 'pom.xml': '<project/>' })), ['mvn', '-q', '-B', 'test']);
+  assert.deepEqual(detectVerifyCommand(mk('cmake', { 'CMakeLists.txt': '' })), null);   // 没有 build 目录就不猜
   assert.equal(detectVerifyCommand(mk('empty', { 'README.md': '' })), null);
+  // 构建文件只在子目录：voice-data-platform 那种根 + cli/go.mod
+  const nested = mk('nested', { 'README.md': '' });
+  mkdirSync(join(nested, 'cli'));
+  writeFileSync(join(nested, 'cli', 'go.mod'), 'module x\n');
+  assert.deepEqual(detectVerifyCommand(nested), ['sh', '-c', 'cd "cli" && go test ./...']);
 });
 
 const goal = (id: string, extra: Partial<Goal>): Goal => ({ id, kind: 'small', by: 'chief', statement: id, hypothesis: 'h', serves: [DEFAULT_GOAL_ID], tags: [], dependsOn: [], roots: [], state: 'trial', priority: 50, budgetTokens: 1, authority: defaultAuthority(), record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 }, history: [], createdAt: '2026-10-20T00:00:00Z', trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: null, ...extra });
