@@ -265,6 +265,9 @@ test('被打断不是落地失败：留「被打断」等用户再 confirm，不
   const deps: ReactionDeps = { store, bus, guard, executors: { ...EXEC, agent: async () => result }, attention: () => 'focused' };
   const takeover = new Takeover({ store, bus, log: () => {}, attention: () => 'focused', asleep: () => false, halted: () => false, gui: { busy: false, stopAll: async () => {} }, execute: (item, watch) => landConfirmed(deps, item, new Date().toISOString(), watch ? 'takeover' : 'now') });
   deps.takeover = takeover;
+  // 权威只管落地：desktop_gui 默认 L0，先升到 L3 才能 confirm 落地（2026-11-16 B 组）
+  const { applyGoalPatch } = await import('../src/daemon/reactions.ts');
+  applyGoalPatch(deps, { kind: 'goal_patch', id: 'gp', goalId: DEFAULT_GOAL_ID, authority: { desktop_gui: 'L3' }, state: null, note: '' });
   const before = JSON.stringify(store.getGoal(DEFAULT_GOAL_ID)!.authority);
   agentItem(store, 'item-i');
   const a = await applyConfirm(deps, { kind: 'confirm', id: 'i1', itemId: 'item-i', now: true });

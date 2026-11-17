@@ -30,7 +30,7 @@ export const recall: ToolDef = {
 export const remember: ToolDef = {
   spec: {
     type: 'function', name: 'remember',
-    description: '写一条事实或经验。必须带来源类型和你给的可信度（0 到 1）。要修正旧的一条就填 supersedes，旧版本会被标记取代但保留。用户亲口说的建议 0.9 而不是 1，因为用户会改主意；网页和推断建议不超过 0.6。',
+    description: '写一条事实或经验。来源类型和可信度（0 到 1）建议都带；缺了按推断处理、可信度封顶 0.7，不会拒。要修正旧的一条就填 supersedes，旧版本会被标记取代但保留。用户亲口说的建议 0.9 而不是 1，因为用户会改主意；网页和推断建议不超过 0.6。',
     inputSchema: obj({
       layer: enumOf(['fact', 'experience'], 'fact 是关于用户和世界的判断；experience 是对这个用户什么有效'),
       text: str('一句到几句话，不超过 2000 字'),
@@ -39,7 +39,7 @@ export const remember: ToolDef = {
       supersedes: str('被这条取代的旧记忆 id'),
       tags: arr(str(''), '标签，第一个标签决定它在 world.md 里的小节'),
       goal_id: str('相关的目标 id'),
-    }, ['layer', 'text', 'source', 'confidence']),
+    }, ['layer', 'text']),
   },
   handle(a, ctx) {
     const r = ctx.memory.remember({

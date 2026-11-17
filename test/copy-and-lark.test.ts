@@ -181,7 +181,10 @@ test('lark.send：收件人要在会话列表里（群名唯一）或按 open_id
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([root]), stateDir: join(root, 'state'), allowedHosts: [], lark: lark.run, log: () => {} });
   const base = { type: 'decide' as const, title: '给团队发进展', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'lark.send' as const, chat: '团队', text: '进展：lastHitAt 已上线' } };
   const denied = await inbox.publish(base);
-  assert.ok(!denied.ok && /messaging 至少 L3/.test(denied.rejected), 'messaging 默认 L1');
+  assert.ok(denied.ok, '准备不问：messaging 默认 L1 也能端出条目');
+  const lowY = await applyReactions({ store, bus, guard, executors: { ...EXEC, lark: lark.run } }, { kind: 'react', id: 'rl', note: '', picks: [{ itemId: (denied as { itemId: string }).itemId, reaction: 'Y' }] });
+  assert.ok(!lowY[0]!.ok && /至少 L3/.test(lowY[0]!.detail), 'Y 落地时才查：messaging 默认 L1，落地失败、条目还开着');
+  store.updateItem((denied as { itemId: string }).itemId, { status: 'dropped' });
   const deps = { store, bus, guard, executors: { ...EXEC, lark: lark.run } };
   applyGoalPatch(deps, { kind: 'goal_patch', id: 'p', goalId: DEFAULT_GOAL_ID, authority: { messaging: 'L3' }, state: null, note: '' });
   const pub = await inbox.publish(base);

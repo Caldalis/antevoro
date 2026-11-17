@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 10;
+const SCHEMA_VERSION = 11;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -51,6 +51,11 @@ export class Store {
         if (version < 8) this.migrateV7();
         if (version < 9) this.migrateV8();
         if (version < 10) this.addColumn('goals', 'scopes', "TEXT NOT NULL DEFAULT '{}'");   // v10：L4 的范围
+        if (version < 11) {                                                                  // v11：验命令、改动规模、派手时的基线
+          this.addColumn('hands', 'verify_cmd', 'TEXT');
+          this.addColumn('hands', 'scale', 'TEXT');
+          this.addColumn('hands', 'base_sha', 'TEXT');
+        }
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -266,6 +271,11 @@ export class Store {
 
   hasSignalKey(key: string): boolean {
     return !!this.db.prepare('SELECT 1 FROM signals WHERE key = ? LIMIT 1').get(key);
+  }
+
+  countSignalsSince(type: string, since: string): number {
+    const r = this.db.prepare('SELECT COUNT(*) n FROM signals WHERE type = ? AND ts >= ?').get(type, since) as { n: number };
+    return r.n;
   }
 
   drainSignals(since: string): Signal[] {
@@ -491,9 +501,9 @@ export class Store {
 
   insertHand(h: Hand): void {
     this.db.prepare(`
-      INSERT INTO hands (id, goal_id, thread_id, state, what, why, isolation, network, worktree, branch, base_branch, budget_tokens, tokens_used, started_at, finished_at, report, risk, changes, turn_id, wake_id, disposed, repo, verification, dir)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(h.id, h.goalId, h.threadId, h.state, h.what, h.why, h.isolation, h.network ? 1 : 0, h.worktree, h.branch, h.baseBranch, h.budgetTokens, h.tokensUsed, h.startedAt, h.finishedAt, h.report, h.risk ? JSON.stringify(h.risk) : null, h.changes ? JSON.stringify(h.changes) : null, h.turnId, h.wakeId, h.disposed ? 1 : 0, h.repo ?? null, h.verification ? JSON.stringify(h.verification) : null, h.dir ?? null);
+      INSERT INTO hands (id, goal_id, thread_id, state, what, why, isolation, network, worktree, branch, base_branch, budget_tokens, tokens_used, started_at, finished_at, report, risk, changes, turn_id, wake_id, disposed, repo, verification, dir, verify_cmd, scale, base_sha)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(h.id, h.goalId, h.threadId, h.state, h.what, h.why, h.isolation, h.network ? 1 : 0, h.worktree, h.branch, h.baseBranch, h.budgetTokens, h.tokensUsed, h.startedAt, h.finishedAt, h.report, h.risk ? JSON.stringify(h.risk) : null, h.changes ? JSON.stringify(h.changes) : null, h.turnId, h.wakeId, h.disposed ? 1 : 0, h.repo ?? null, h.verification ? JSON.stringify(h.verification) : null, h.dir ?? null, h.verifyCmd ?? null, h.scale ? JSON.stringify(h.scale) : null, h.baseSha ?? null);
   }
 
   getHand(id: string): Hand | null {
@@ -738,6 +748,7 @@ export class Store {
       tokensUsed: r.tokens_used, startedAt: r.started_at, finishedAt: r.finished_at, report: r.report,
       risk: r.risk ? JSON.parse(r.risk) : null, changes: r.changes ? JSON.parse(r.changes) : null, turnId: r.turn_id,
       wakeId: r.wake_id, disposed: !!r.disposed, repo: r.repo ?? null, verification: r.verification ? JSON.parse(r.verification) : null, dir: r.dir ?? null,
+      verifyCmd: r.verify_cmd ?? null, scale: r.scale ? JSON.parse(r.scale) : null, baseSha: r.base_sha ?? null,
     };
   }
 

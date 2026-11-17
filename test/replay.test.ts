@@ -56,7 +56,7 @@ test('dry-run：同名工具按顺序取记录；读类工具参数变了现读�
   assert.equal(a4.from, 'synth', '拒绝记录参数不同就不复用，合成一个 ok'); assert.equal((a4.result as any).ok, true); assert.match((a4.result as any).itemId, /^item-/);
   const wideRec = new DryRun([rec(9, 'dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'worktree' }, { ok: true, handId: 'hand-wide', note: 'n' })], store, memory, { id: 'wake-a', ts: AT.toISOString(), durationMs: 0 });
   const wide = wideRec.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'worktree' });
-  assert.equal(wide.result.ok, false, '当时接受过的宽任务，现在的约束照样拦：回放答的是现在的规则'); assert.equal(wide.from, 'synth');
+  assert.equal(wide.result.ok, true, '列三件事不再拦（2026-11-16 B 组：规模由身体完成时算给心智）'); assert.equal(wide.from, 'record');
   const a5 = dry.answer('remember', { layer: 'experience', text: '不一样', source: { type: 'web' }, confidence: 0.5 });
   assert.equal(a5.from, 'record', '写类工具参数不同也用记录：回放只关心它决定做什么'); assert.equal((a5.result as any).id, 'mem-rec');
   const a6 = dry.answer('sleep', { why: 'x', until: '2026-10-28T00:00:00Z' });
@@ -83,7 +83,7 @@ test('dry-run：同名工具按顺序取记录；读类工具参数变了现读�
   store.close();
 });
 
-test('dry-run 的权威按原唤醒那一刻：当时被拒的 decide 回放里也被拒，当时能派的手能派', () => {
+test('dry-run 的权威按原唤醒那一刻：authorityAsOf 重放历史；派手不看等级，落地才查', () => {
   const { store, memory } = setup();
   ensureStoreDefaults(store, new Guard(store), new Date(AT.getTime() - 86_400_000));
   const g = store.getGoal('goal-help')!;
@@ -99,19 +99,21 @@ test('dry-run 的权威按原唤醒那一刻：当时被拒的 decide 回放里�
   assert.equal(authorityAsOf(store, 'goal-help', 'files_code', t(-1.5)), 'L1');
   const dry = new DryRun([], store, memory, { id: 'wake-x', ts: AT.toISOString(), durationMs: 0 });
   const shell = dry.answer('publish', { type: 'decide', title: '打 tag', why_now: 'x', nudge: 1, action: { kind: 'shell', cmd: 'git tag v1', undo_cmd: 'git tag -d v1' } });
-  assert.equal(shell.result.ok, false, 'shell 要 terminal L3，当时只有 L2'); assert.match((shell.result as any).rejected, /terminal 至少 L3/);
+  assert.equal(shell.result.ok, true, '准备不问：terminal 只有 L2 也能端出，落地（Y）时才要 L3');
   const del = dry.answer('publish', { type: 'decide', title: '删分支', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', branch: 'work/x' } });
   assert.equal(del.result.ok, true, 'R1 只要 L2');
-  assert.equal(dry.answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, true, '那一刻 files_code L2 能派 worktree 手');
-  assert.equal(new DryRun([], store, memory, { id: 'wake-y', ts: t(-1.5), durationMs: 0 }).answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, false);
-  // 和真 daemon 一样的两条约束：worktree 手一件事；落地失败的同类动作要 replaces。失败与撤掉都按原唤醒那一刻从经历里认
-  assert.match((dry.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'worktree' }).result as any).rejected, /一只手一件事/);
-  assert.equal(dry.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'read_only' }).result.ok, true, '只读手可以列清单');
+  // 2026-11-16 B 组：派手不再按权威拦；权威只在落地那一刻检查（回放里工具调用阶段没有落地）
+  assert.equal(dry.answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, true);
+  assert.equal(new DryRun([], store, memory, { id: 'wake-y', ts: t(-1.5), durationMs: 0 }).answer('dispatch_hand', { what: 'x', why: 'y', isolation: 'worktree' }).result.ok, true, '权威只管落地，派手不看等级');
+  // 一只手的任务列几件不再拦：规模由身体在手完成时算给心智
+  assert.equal(dry.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'worktree' }).result.ok, true);
+  assert.equal(dry.answer('dispatch_hand', { what: '1) a 2) b 3) c', why: 'y', isolation: 'read_only' }).result.ok, true, '只读手也可以列清单');
+  // 落地失败的同类动作由身体自动 replaces，不再拒绝重端
   store.insertItem({ id: 'item-failed', type: 'decide', goalId: null, reportId: null, handId: null, status: 'dropped', title: '删旧分支', detail: null, source: null, badges: ['R1'], rLevel: 'R1', capability: 'git', options: null, whyNow: null, nudge: 1, landing: JSON.stringify({ kind: 'git.branch.delete', repo: '/repo', branch: 'old', sha: 'abc' }), undo: null, createdAt: t(-0.5), publishedAt: t(-0.5), reaction: null, reactedAt: null, undoneAt: null, adversary: null });
   store.appendEpisode({ ts: t(-0.2), kind: 'reaction', refId: 'item-failed', text: '用户对「删旧分支」（decide）反应 Y。没有执行成功：落地失败', meta: { reaction: 'Y', ok: false, itemId: 'item-failed' } });
   store.appendEpisode({ ts: t(2), kind: 'system', refId: 'item-failed', text: '心智撤掉了「删旧分支」：换法子', meta: {} });
   const retry = dry.answer('publish', { type: 'decide', title: '再删', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', repo: '/repo', branch: 'old' } });
-  assert.match((retry.result as any).rejected, /replaces: "item-failed"/, '当时那条还开着且 Y 过失败：要 replaces');
+  assert.equal(retry.result.ok, true, '同类重端自动 replaces，不再要求心智带 replaces');
   assert.equal(dry.answer('publish', { type: 'decide', title: '再删', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', repo: '/repo', branch: 'old' }, replaces: 'item-failed' }).result.ok, true);
   assert.equal(new DryRun([], store, memory, { id: 'wake-z', ts: t(3), durationMs: 0 }).answer('publish', { type: 'decide', title: '再删', why_now: 'x', nudge: 1, action: { kind: 'git.branch.delete', repo: '/repo', branch: 'old' } }).result.ok, true, '撤掉之后的唤醒不受它影响');
   store.close();

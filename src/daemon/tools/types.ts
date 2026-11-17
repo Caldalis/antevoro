@@ -4,7 +4,7 @@ import type { Memory } from '../memory.ts';
 import type { GuardValues, HandIsolation } from '../../shared/types.ts';
 import type { Workspace } from '../workspace.ts';
 
-// 心智工具的运行环境：每次唤醒一份。身体的各部件通过它暴露给工具处理器。
+// 工具的上下文：每次唤醒一份。home 给自省看通道状态用（banner/spool 在数据目录里）
 export interface ToolContext {
   store: Store;
   memory: Memory;
@@ -13,6 +13,7 @@ export interface ToolContext {
   now: () => Date;
   workspace: Workspace;
   terminalAttached: boolean;
+  home?: string;
   // 下面几项在后面的步骤里接上；没接上时工具会被拒绝并说明
   hands?: HandsPort;
   inbox?: InboxPort;
@@ -23,7 +24,7 @@ export interface ToolContext {
 }
 
 export interface HandsPort {
-  dispatch(intent: { goalId: string | null; repo: string | null; dir: string | null; what: string; why: string; isolation: HandIsolation; network: boolean; budgetTokens: number | null; deadline: string | null; freshThread: boolean; wakeId: string }): Promise<{ ok: true; handId: string } | { ok: false; rejected: string }>;
+  dispatch(intent: { goalId: string | null; repo: string | null; dir: string | null; what: string; why: string; isolation: HandIsolation; network: boolean; budgetTokens: number | null; deadline: string | null; freshThread: boolean; wakeId: string; verifyCmd?: string | null }): Promise<{ ok: true; handId: string } | { ok: false; rejected: string }>;
   steer(handId: string, message: string): Promise<{ ok: true } | { ok: false; rejected: string }>;
   stop(handId: string, why: string): Promise<{ ok: true } | { ok: false; rejected: string }>;
   status(handId?: string): unknown;
@@ -61,7 +62,8 @@ export interface ToolDef {
   handle(args: any, ctx: ToolContext): Promise<ToolResult> | ToolResult;
 }
 
-// 可选参数接受 null：模型常把"没有"写成 null 而不是省略
+// 可选参数接受 null：模型常把"没有"写成 null 而不是省略。
+// additionalProperties: true——模型多带一个字段不该被拒（17 天里 5 次拒绝有 2 次是这个），多余的字段 tool 自己不认识会忽略
 export const obj = (props: Record<string, JsonValue>, required: string[] = []): JsonValue => {
   const properties: Record<string, JsonValue> = {};
   for (const [k, v] of Object.entries(props)) {
@@ -71,7 +73,7 @@ export const obj = (props: Record<string, JsonValue>, required: string[] = []): 
       ? { ...(v as object), type: [p.type, 'null'], ...(e ? { enum: [...e, null] } : {}) } as JsonValue
       : v;
   }
-  return { type: 'object', properties, required, additionalProperties: false };
+  return { type: 'object', properties, required, additionalProperties: true };
 };
 export const str = (description: string, extra: Record<string, JsonValue> = {}): JsonValue => ({ type: 'string', description, ...extra });
 export const num = (description: string, extra: Record<string, JsonValue> = {}): JsonValue => ({ type: 'number', description, ...extra });

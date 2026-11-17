@@ -6,7 +6,7 @@ import type { ToolRequestUserInputParams, ToolRequestUserInputResponse } from '.
 import { permissionConfig } from '../codex/permissions.ts';
 import type { Store } from '../store/repo.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
-import type { Hand, Attention, Signal } from '../shared/types.ts';
+import type { Hand, Attention, Signal, HandScale } from '../shared/types.ts';
 import type { Guard } from './guard.ts';
 import type { SignalBus } from './bus.ts';
 import type { HandsPort } from './tools/types.ts';
@@ -46,9 +46,7 @@ export interface HandsDeps {
   events?: Events;             // 手的状态变化推给订阅的壳
 }
 
-const HAND_TIMEOUT_MS = 45 * 60_000;
-const LAUNCH_TIMEOUT_MS = 10 * 60_000;      // 派出之后起线程、装依赖的上限
-const STALE_WORKTREE_MS = 2 * 3_600_000;   // 手停了这么久、没有条目等用户决定，worktree 就清掉
+const LAUNCH_TIMEOUT_MS = 10 * 60_000;      // 派出之后起线程、装依赖的上限。跑起来之后按"没进展"判超时（守卫 handStallMinutes），不再按总时长
 
 export class HandManager implements HandsPort {
   private d: HandsDeps;
@@ -60,6 +58,7 @@ export class HandManager implements HandsPort {
   private launching = new Set<string>();          // 正在起线程的手：平时对账别把它当成重启残留
   private attached = new Set<string>();           // 这个进程里起过或接回过线程的手
   private resumedAt = new Map<string, number>();  // 接回之后超时从这一刻重新算
+  private lastActivity = new Map<string, number>();   // 手最近一次有进展（token 进账、工具事件）：没进展超时用它
 
   constructor(deps: HandsDeps) { this.d = deps; }
 
@@ -106,7 +105,7 @@ export class HandManager implements HandsPort {
       id, goalId: intent.goalId, threadId: null, state: 'queued', what: intent.what, why: intent.why, isolation: intent.isolation,
       network: intent.network, worktree: null, branch: null, baseBranch: null, budgetTokens: intent.budgetTokens, tokensUsed: 0,
       startedAt: now.toISOString(), finishedAt: null, report: null, risk: null, changes: null, turnId: null, wakeId: intent.wakeId, disposed: false,
-      repo, dir: dir ?? cwd, verification: null,
+      repo, dir: dir ?? cwd, verification: null, verifyCmd: intent.verifyCmd ?? null, scale: null, baseSha: null,
     };
     this.d.store.insertHand(hand);
     this.noteState(hand, 'queued');
@@ -128,7 +127,7 @@ export class HandManager implements HandsPort {
     if (hand.isolation === 'worktree') {
       wt = this.d.worktrees.create(hand.repo!, hand.id);
       this.contexts.set(hand.id, wt);
-      this.d.store.updateHand(hand.id, { worktree: wt.path, branch: wt.workBranch, baseBranch: wt.baseBranch });
+      this.d.store.updateHand(hand.id, { worktree: wt.path, branch: wt.workBranch, baseBranch: wt.baseBranch, baseSha: wt.baseSha });
       depsNote = await this.d.worktrees.prepareDeps(wt, this.d.codexHome);
     } else if (hand.isolation === 'copy') {
       cp = this.d.copies.create(hand.dir!, hand.id);
@@ -153,6 +152,7 @@ export class HandManager implements HandsPort {
     this.d.store.updateHand(hand.id, { state: 'working', threadId: t.thread.id, turnId: r.turn.id });
     this.noteState(hand, 'working');
     this.attached.add(hand.id);
+    this.lastActivity.set(hand.id, Date.now());
     this.d.log(`[hand] ${hand.id} working on thread ${t.thread.id}${wt || cp || sc ? ` in ${cwd}` : ` (read-only, ${cwd})`}`);
   }
 
@@ -189,6 +189,7 @@ export class HandManager implements HandsPort {
     }
     const hand = this.d.store.findHandByThread(threadId);
     if (!hand) return;
+    if (method === 'item/completed' || method === 'item/started' || method === 'thread/tokenUsage/updated') this.lastActivity.set(hand.id, Date.now());
     if (method === 'thread/tokenUsage/updated') {
       const n = this.meter.delta(params);
       if (n > 0) {
@@ -220,7 +221,7 @@ export class HandManager implements HandsPort {
     const report = redactSecrets((hand.threadId && this.lastMessage.get(hand.threadId)) || '');
     const repo = hand.repo ?? (hand.worktree && (hand.isolation === 'worktree' || hand.isolation === 'sidecar') ? repoOfWorktree(hand.worktree) : null);
     const wt = hand.isolation === 'worktree' && hand.worktree && hand.branch && hand.baseBranch && repo
-      ? (this.contexts.get(hand.id) ?? { path: hand.worktree, repo, handId: hand.id, baseBranch: hand.baseBranch, workBranch: hand.branch, createdAt: hand.startedAt ?? now.toISOString() })
+      ? (this.contexts.get(hand.id) ?? { path: hand.worktree, repo, handId: hand.id, baseBranch: hand.baseBranch, workBranch: hand.branch, baseSha: hand.baseSha ?? '', createdAt: hand.startedAt ?? now.toISOString() })
       : null;
     const cp = hand.isolation === 'copy' && hand.worktree && hand.dir ? (this.copyContexts.get(hand.id) ?? { path: hand.worktree, dir: hand.dir, handId: hand.id, createdAt: hand.startedAt ?? now.toISOString() }) : null;
     // 旁路手：快照用完即删，没有改动要分析，也不做机器验证（它的工作就是验证）
@@ -255,6 +256,9 @@ export class HandManager implements HandsPort {
         else if (leftover === 'committed') note = '（手没提交的改动已由 daemon 补成一个提交）';
         changes = this.d.worktrees.analyzeChanges(wt);
         risk = assessRisk(changes) as unknown as Record<string, unknown>;
+        const scale = this.d.worktrees.measure(wt, hand.baseSha ?? null);
+        hand.scale = scale;
+        if (scale.drift) note += `（${scale.drift}）`;
         const touched = changes.modified.length + changes.created.length + changes.deleted.length + changes.commits.length;
         if (touched === 0) {
           this.d.worktrees.cleanup({ path: wt.path, repo: wt.repo, workBranch: wt.workBranch });
@@ -271,18 +275,19 @@ export class HandManager implements HandsPort {
     const reportId = `rep-${now.getTime().toString(36)}`;
     const body = redactSecrets([report || '（手没有留下报告）', note, error ? `错误：${error}` : ''].filter(Boolean).join('\n'));
     this.d.store.insertReport(reportId, hand.goalId, hand.threadId ?? '', hand.turnId, now.toISOString(), body);
-    this.d.store.updateHand(hand.id, { state, finishedAt: now.toISOString(), report: body, changes, risk, verification });
+    this.d.store.updateHand(hand.id, { state, finishedAt: now.toISOString(), report: body, changes, risk, verification, scale: hand.scale ?? null });
     if (hand.goalId) this.d.store.updateGoal(hand.goalId, { lastReportAt: now.toISOString() });
-    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'report', refId: hand.id, text: `手 ${hand.id} ${state}：${hand.what.slice(0, 80)}。${summarizeChanges(changes)}${verification ? `。${describeVerification(verification)}` : ''}。报告：${body.replace(/\s+/g, ' ').slice(0, 600)}`, meta: { goalId: hand.goalId, state, verified: verification?.ok ?? null } });
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'report', refId: hand.id, text: `手 ${hand.id} ${state}：${hand.what.slice(0, 80)}。${summarizeChanges(changes)}${hand.scale ? `（${describeScale(hand.scale)}${hand.scale.drift ? `；${hand.scale.drift}` : ''}）` : ''}${verification ? `。${describeVerification(verification)}` : ''}。报告：${body.replace(/\s+/g, ' ').slice(0, 600)}`, meta: { goalId: hand.goalId, state, verified: verification?.ok ?? null, scale: hand.scale ?? null } });
     this.emitSignal({ ...hand, verification }, state, changes);
-    this.d.log(`[hand] ${hand.id} ${state}: ${summarizeChanges(changes)}${verification ? `; ${describeVerification(verification)}` : ''}`);
+    this.d.log(`[hand] ${hand.id} ${state}: ${summarizeChanges(changes)}${hand.scale ? `; ${describeScale(hand.scale)}` : ''}${verification ? `; ${describeVerification(verification)}` : ''}`);
   }
 
-  // 机器验证：在手的 worktree 和沙箱里跑仓库自己的测试命令。没有可识别的命令就不验证，徽章会说明
+  // 机器验证：在手的 worktree 和沙箱里跑验证命令。心智派手时声明的 verify_cmd 优先（子目录的项目根目录探测不到），
+  // 没声明才按仓库约定探测。两者都在同一套沙箱里跑，手改不了命令本身
   private async verify(hand: Hand, wt: WorktreeContext): Promise<Hand['verification']> {
-    const command = detectVerifyCommand(wt.path, wt.baseBranch);
+    const command = hand.verifyCmd ? ['sh', '-c', hand.verifyCmd] : detectVerifyCommand(wt.path, wt.baseBranch);
     if (!command) return null;
-    this.d.log(`[hand] ${hand.id} verifying: ${command.join(' ')}`);
+    this.d.log(`[hand] ${hand.id} verifying: ${command.join(' ')}${hand.verifyCmd ? '（心智声明的）' : ''}`);
     const v = await runVerification(wt.path, command, this.d.worktrees.handPermissions(wt, hand.network), this.d.codexHome);
     this.d.log(`[hand] ${hand.id} verification ${v.ok ? 'passed' : 'FAILED'} in ${Math.round(v.durationMs / 1000)}s`);
     return v;
@@ -357,10 +362,13 @@ export class HandManager implements HandsPort {
   }
 
   // 对账。startup（daemon 或 app-server 刚起来）：queued 的手没起来过，标失败；working 的手线程还在、turn 已断，接回并让它续跑。
-  // 平时只管超时：派出 10 分钟没起来、跑了 45 分钟没完成。2026-10-30 之前平时对账也把 queued 当重启残留，刚派出还在起线程的手被判失败（第一轮模拟出现过一次）；
-  // 重启后只 resume 不起 turn，被打断的手挂到 45 分钟超时（阶段 II 第一天的冷启动手）。
+  // 平时只管超时：派出 10 分钟没起来；跑起来之后按"没进展"判（守卫 handStallMinutes 分钟没有工具事件和 token 进账），
+  // 外加 handMaxHours 的绝对上限。任务多长由手自己决定，只有真卡住才停。2026-10-30 之前平时对账也把 queued 当重启残留，刚派出还在起线程的手被判失败（第一轮模拟出现过一次）；
+  // 重启后只 resume 不起 turn，被打断的手挂到超时（阶段 II 第一天的冷启动手）。
   async reconcile(startup = false): Promise<void> {
-    this.sweepStaleWorktrees();
+    const g = this.d.guard.values();
+    const stallMs = g.handStallMinutes * 60_000;
+    const maxMs = g.handMaxHours * 3_600_000;
     for (const h of this.d.store.listHands({ state: ['working', 'queued'] })) {
       if (h.state === 'queued') {
         if (startup) this.fail(h.id, 'daemon 重启时还没起来');
@@ -368,22 +376,27 @@ export class HandManager implements HandsPort {
         continue;
       }
       if (!h.threadId) { this.fail(h.id, '没有线程'); continue; }
+      // 这个进程里还没接回的手：先接回，超时从接回那一刻算（重启时跑了 30 分钟的手不该一上来就被判死）
+      if (!this.attached.has(h.id)) { await this.reattach(h); continue; }
       const since = Math.max(h.startedAt ? new Date(h.startedAt).getTime() : 0, this.resumedAt.get(h.id) ?? 0);
-      if (Date.now() - since > HAND_TIMEOUT_MS) {
+      const active = Math.max(since, this.lastActivity.get(h.id) ?? 0);
+      const stalledMs = Date.now() - active;
+      const totalMs = Date.now() - since;
+      if (stalledMs > stallMs || totalMs > maxMs) {
         try { await this.d.appServer.turnInterrupt(h.threadId, h.turnId ?? ''); } catch { /* 忽略 */ }
-        this.fail(h.id, `超过 ${HAND_TIMEOUT_MS / 60_000} 分钟没完成，daemon 停掉了它`);
-        continue;
+        this.fail(h.id, stalledMs > stallMs ? `${g.handStallMinutes} 分钟没有任何进展（工具调用、token 进账都没有），daemon 停掉了它` : `跑了超过 ${g.handMaxHours} 小时，daemon 停掉了它`);
       }
-      if (!this.attached.has(h.id)) await this.reattach(h);
     }
   }
 
-  // 机器睡了一觉：睡着的时间不算手的 45 分钟（和心智的 excuseSleep 一样）
+  // 机器睡了一觉：睡着的时间不算手的超时（和心智的 excuseSleep 一样）
   excuseSleep(asleepMs: number): void {
     if (asleepMs <= 0) return;
     for (const h of this.d.store.listHands({ state: ['working'] })) {
       const since = Math.max(h.startedAt ? new Date(h.startedAt).getTime() : 0, this.resumedAt.get(h.id) ?? 0);
       this.resumedAt.set(h.id, Math.min(Date.now(), since + asleepMs));
+      const a = this.lastActivity.get(h.id);
+      if (a !== undefined) this.lastActivity.set(h.id, a + asleepMs);
     }
   }
 
@@ -399,6 +412,7 @@ export class HandManager implements HandsPort {
       this.d.store.updateHand(h.id, { turnId: r.turn.id });
       this.attached.add(h.id);
       this.resumedAt.set(h.id, Date.now());
+      this.lastActivity.set(h.id, Date.now());
       this.d.log(`[hand] ${h.id} resumed, continuing`);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
@@ -419,7 +433,7 @@ export class HandManager implements HandsPort {
     if (h.isolation === 'copy') return { perms: this.d.copies.handPermissions(h.network), cwd: h.worktree ?? h.dir ?? this.d.workspace.roots[0]! };
     if (h.isolation === 'worktree' && h.worktree && h.branch && h.baseBranch) {
       const repo = h.repo ?? repoOfWorktree(h.worktree) ?? '';
-      const ctx = this.contexts.get(h.id) ?? { path: h.worktree, repo, handId: h.id, baseBranch: h.baseBranch, workBranch: h.branch, createdAt: h.startedAt ?? new Date().toISOString() };
+      const ctx = this.contexts.get(h.id) ?? { path: h.worktree, repo, handId: h.id, baseBranch: h.baseBranch, workBranch: h.branch, baseSha: h.baseSha ?? '', createdAt: h.startedAt ?? new Date().toISOString() };
       return { perms: this.d.worktrees.handPermissions(ctx, h.network), cwd: h.worktree };
     }
     return { perms: this.d.worktrees.handPermissions(null, h.network), cwd: h.repo ?? h.dir ?? this.d.workspace.roots[0]! };
@@ -439,22 +453,16 @@ export class HandManager implements HandsPort {
     this.d.log(`[hand] ${handId} worktree discarded: ${why}`);
   }
 
-  // 停了很久、没有任何条目等用户决定的 worktree：清掉，不让分支堆在用户仓库里。用户 E 接手的 worktree 是用户的，永远不碰
-  private sweepStaleWorktrees(): void {
-    const items = this.d.store.listItems();
-    const openDecides = new Set(items.filter((i) => i.type === 'decide' && i.handId && ['pending', 'published', 'held'].includes(i.status)).map((i) => i.handId!));
-    const takenOver = new Set(items.filter((i) => i.type === 'decide' && i.handId && i.reaction === 'E').map((i) => i.handId!));
-    for (const h of this.d.store.listHands({ state: ['finished', 'failed', 'stopped', 'lost'] })) {
-      if (openDecides.has(h.id) || takenOver.has(h.id)) continue;
-      if (!h.finishedAt || Date.now() - new Date(h.finishedAt).getTime() < STALE_WORKTREE_MS) continue;
-      if (!h.worktree) { if (!h.disposed) this.d.store.updateHand(h.id, { disposed: true }); continue; }
-      this.discard(h.id, `停了超过 ${STALE_WORKTREE_MS / 3_600_000} 小时，没有条目等用户决定`);
-    }
-  }
+  // 停了很久、没有任何条目等用户决定的 worktree：不再由身体按钟点清（清不清是心智的判断，摘要里"未处置"的手就是它欠的账）。
 }
 
 export function summarizeChanges(c: Hand['changes']): string {
   if (!c) return '没有改动信息';
   const n = c.modified.length + c.created.length + c.deleted.length;
   return n || c.commits.length ? `改了 ${n} 个文件，${c.commits.length} 个提交` : '没有改动';
+}
+
+// 改动规模是一句事实，给心智判断粒度（不再数 what 里的编号）：文件数、增删行数、基线有没有漂
+export function describeScale(s: HandScale): string {
+  return `${s.files} 个文件，+${s.insertions} -${s.deletions}`;
 }

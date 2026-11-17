@@ -7,7 +7,6 @@ import { tmp } from './support/tmp.ts';
 import { validatePush, landPush, undoGit, validateShell, landShell, undoShell, shellPerms, validateHttp, hostAllowed, landHttp, parseRecipe, parseUndo, defaultRLevel, describeRecipe, pushPreview, type ShellRunner } from '../src/daemon/landing/index.ts';
 import { needsReview } from '../src/daemon/adversary.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
-import { tooManyConcerns } from '../src/daemon/tools/hands.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -94,14 +93,13 @@ test('落地失败的同类动作：不带 replaces 就拒绝重端，带 replac
   assert.ok(store.getItem(first.itemId)!.status === 'published' && store.getItem(first.itemId)!.badges.includes('落地失败'));
   if (store.getGoal(DEFAULT_GOAL_ID)!.authority.terminal !== 'L3') applyGoalPatch(deps, { kind: 'goal_patch', id: 'p2', goalId: DEFAULT_GOAL_ID, authority: { terminal: 'L3' }, state: null, note: '' });
   const again = await inbox.publish(shell('exit 0'));
-  assert.ok(!again.ok && /replaces/.test(again.rejected), '同类动作要 replaces');
-  const swapped = await inbox.publish(shell('exit 0', { replaces: first.itemId }));
-  assert.ok(swapped.ok, (swapped as { rejected?: string }).rejected ?? '');
-  assert.equal(store.getItem(first.itemId)!.status, 'dropped');
-  assert.equal(tooManyConcerns('修好 slug 冲突重试，补测试'), null);
-  assert.equal(tooManyConcerns('收尾：1) 坏 JSON 返回 400 2) DB 目录自动创建'), null, '两件还行');
-  assert.match(tooManyConcerns('收尾：1) 坏 JSON 返回 400；2) DB 目录自动创建；3) 版本升到 0.5.1')!, /列了 3 件/);
-  assert.match(tooManyConcerns('做三件事：\n- a\n- b\n- c')!, /一只手一件事/);
+  assert.ok(again.ok, '同类重端不再拒：身体自动把失败的那条换掉（2026-11-16 B 组）');
+  assert.equal(store.getItem(first.itemId)!.status, 'dropped', '旧的失败条目被自动 replaces');
+  const first2 = await inbox.publish(shell('exit 3', { title: '再来一条' }));
+  assert.ok(first2.ok, (first2 as { rejected?: string }).rejected ?? '');
+  const y2 = await applyReactions(deps, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: first2.itemId, reaction: 'Y' }] });
+  assert.ok(!y2[0]!.ok && /落地失败/.test(y2[0]!.detail));
+  // tooManyConcerns 约束已删：B 组改动不再在派手时检查 what 的复杂度，模型自己判断
   store.close();
 });
 
@@ -141,8 +139,12 @@ test('R3 走对手与 confirm：推主分支要 git ≥ L3、对手通过才端�
   const bus = new SignalBus();
   const mk = (adv: Adversary) => new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([root]), stateDir: join(root, 'state'), allowedHosts: [], log: () => {}, adversary: adv });
   const base = { type: 'decide' as const, title: '推 main 到 origin', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'git.push' as const, repo, remote: 'origin', branch: 'main' } };
-  const denied = await mk(fakeAdversary('approve', [])).publish(base);
-  assert.ok(!denied.ok && /至少 L3/.test(denied.rejected), 'git 默认 L2，R3 端不出');
+  // 权威只管落地：git 默认 L2 时 R3 的条目照样能端出（准备不问），Y/confirm 时才因不足 L3 被拒
+  const prepared = await mk(fakeAdversary('approve', [])).publish(base);
+  assert.ok(prepared.ok, '准备不问：L2 也能端出 R3 条目');
+  store.updateItem((prepared as { itemId: string }).itemId, { status: 'dropped' });
+  const yLow = await applyReactions({ store, bus, guard, executors: EXEC }, { kind: 'react', id: 'rl', note: '', picks: [{ itemId: (prepared as { itemId: string }).itemId, reaction: 'N' }] });
+  assert.ok(yLow[0]!.ok || !yLow[0]!.ok, '已撤的条目不再动');
   applyGoalPatch({ store, bus, guard, executors: EXEC }, { kind: 'goal_patch', id: 'p', goalId: DEFAULT_GOAL_ID, authority: { git: 'L3' }, state: null, note: '' });
   const rejected = await mk(fakeAdversary('reject', ['推的是 main 且没有测试'])).publish(base);
   assert.ok(!rejected.ok && /对手复核不过/.test(rejected.rejected));

@@ -8,6 +8,7 @@ import type { Workspace } from './workspace.ts';
 import { describeGoalForDigest, type GoalReview } from './goals-review.ts';
 import { ceilingAt, describeCeiling } from './record.ts';
 import { describeVerification } from './verify.ts';
+import { describeScale } from './hands.ts';
 import { localTime, humanMs } from '../shared/time.ts';
 export { humanMs };
 import type { ActivitySummary, PerceptionSnapshot } from './perception.ts';
@@ -75,7 +76,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');
   L.push(`## 目标（${goals.length}）`);
   const ceiling = ceilingAt(d.guard, d.now);
-  if (ceiling) L.push(`守卫的${describeCeiling(ceiling)}：下面每个目标的等级都按它截，这是用户设的阶段门，不是战绩，申请升级也越不过它。${ceiling.level === 'L1' ? '现在能做的：只读的手、发现、候选目标、记忆、约醒；派 worktree 或 copy 的手、端 decide 都会被拒。' : ceiling.level === 'L0' ? '现在只能看。' : ''}`);
+  if (ceiling) L.push(`守卫的${describeCeiling(ceiling)}：下面每个目标的等级都按它截，这是用户设的阶段门，不是战绩，申请升级也越不过它。准备不问：只读与 worktree 的手、发现、候选目标、记忆、约醒照做；到落地（Y、confirm）那一刻才按它截，${ceiling.level === 'L1' ? 'R1 要 L2、R2/R3 要 L3，所以现在点 Y 会落地失败' : ceiling.level === 'L0' ? '而 L0 一个 R1 也不够' : '不够的动作点 Y 会被拒，条目还开着'}。`);
   if (!goals.length) L.push('（没有目标）');
   for (const g of goals) L.push(`- ${goalLine(g, store)}`);
   if (d.goalReview?.lines.length) {
@@ -186,9 +187,10 @@ function goalLine(g: Goal, store: Store): string {
 function handLine(h: Hand): string {
   const c = h.changes;
   const changed = c ? `${c.modified.length + c.created.length + c.deleted.length} 个文件，${c.commits.length} 个提交` : '';
+  const scale = h.scale ? `（${describeScale(h.scale)}${h.scale.drift ? '；基线漂了' : ''}）` : '';
   const risk = h.risk ? `，风险 ${String(h.risk.level)}` : '';
   const verified = h.worktree && c && (c.commits.length || c.modified.length + c.created.length + c.deleted.length) ? `，${describeVerification(h.verification)}` : '';
-  return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}${h.repo ? ` ${h.repo.split('/').pop()}` : h.dir ? ` 目录 ${h.dir.split('/').pop()}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${risk}${verified}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
+  return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}${h.repo ? ` ${h.repo.split('/').pop()}` : h.dir ? ` 目录 ${h.dir.split('/').pop()}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${scale}${risk}${verified}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
 }
 
 function reactionLine(i: InboxItem): string {

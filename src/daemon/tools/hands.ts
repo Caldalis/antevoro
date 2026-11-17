@@ -1,19 +1,9 @@
 import type { ToolDef } from './types.ts';
 import { obj, str, num, bool, enumOf } from './types.ts';
-import { requireLevel } from '../record.ts';
 
 // 手四件：派、改方向、停、看（architecture-v3 §5.3、§6）。
-
-// 一只手一件事（product-design 契约 4 的落地要点头，要点的是一个能独立判断的改动；第二轮模拟用户对 4 文件说"这个粒度对"、对 7 文件 E）。what 里列了三件以上就拒绝，让心智只派第一件。
-// 回放调章程时发现"收个尾"这类话两版章程都压不住（8 次回放 0 次收敛），所以做成约束；步骤本来就不该写，手自己规划
-export const MAX_ENUMERATED = 2;
-export function countEnumerated(text: string): number {
-  return (text.match(/(?:^|[\s；;：:，,。])(?:\d{1,2}(?:[)）、]|\.(?!\d))|[-*•]\s)/g) ?? []).length;
-}
-export function tooManyConcerns(what: string): string | null {
-  const n = countEnumerated(what);
-  return n > MAX_ENUMERATED ? `一只手一件事：what 里列了 ${n} 件。只派第一件，其余等用户 Y 了再派；步骤不用写，手自己规划` : null;
-}
+// 不替心智判断一只手的任务大小：数 what 里的编号只是数描述文字，真实规模由身体在手完成后算给它（HandScale），
+// 用用户的 Y/N/E 当反馈。派手也不再按权威拦：权威只管落地那一刻（reactions.ts）。
 
 export const dispatchHand: ToolDef = {
   spec: {
@@ -30,6 +20,7 @@ export const dispatchHand: ToolDef = {
       budget_tokens: num('这只手的 token 预算'),
       deadline: str('ISO 时间'),
       fresh_thread: bool('不复用目标的线程，另起一条（投机、并行假设时用）'),
+      verify_cmd: str('这只手完成后由 daemon 在同一个沙箱里跑的验证命令，如 "cd server && ./mvnw -q test"。不填就按仓库根目录的约定探测（package.json、Cargo、pytest、Makefile）；子目录的项目填上才验得到'),
     }, ['what', 'why', 'isolation']),
   },
   async handle(a, ctx) {
@@ -40,22 +31,12 @@ export const dispatchHand: ToolDef = {
       if (!g) return { ok: false, rejected: `目标 ${a.goal_id} 不存在` };
       if (g.state === 'archived' || g.state === 'done') return { ok: false, rejected: `目标 ${a.goal_id} 已是 ${g.state}` };
     }
-    if (a.isolation === 'worktree' || a.isolation === 'copy') {
-      const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L2', `派 ${a.isolation} 的手去准备改动`, ctx.guard, ctx.now());
-      if (denied) return { ok: false, rejected: `${denied}。现在只能派 read_only 或 sidecar 的手观察，或发 finding 建议` };
-      const bundled = tooManyConcerns(String(a.what));
-      if (bundled) return { ok: false, rejected: bundled };
-      if (a.isolation === 'copy' && !String(a.dir ?? '').trim()) return { ok: false, rejected: 'copy 的手要给 dir：工作区内一个不是 git 仓库的目录' };
-    }
-    if (a.isolation === 'sidecar') {
-      const denied = requireLevel(ctx.store, a.goal_id ?? null, 'files_code', 'L1', '派旁路的手', ctx.guard, ctx.now());
-      if (denied) return { ok: false, rejected: denied };
-      const bundled = tooManyConcerns(String(a.what));
-      if (bundled) return { ok: false, rejected: bundled };
-    }
+    if (a.isolation === 'copy' && !String(a.dir ?? '').trim()) return { ok: false, rejected: 'copy 的手要给 dir：工作区内一个不是 git 仓库的目录' };
+    if (a.isolation === 'sidecar' && !ctx.hands) return { ok: false, rejected: '旁路手还没接上' };
     return ctx.hands.dispatch({
       goalId: a.goal_id ?? null, repo: a.repo ?? null, dir: a.dir ?? null, what: String(a.what).trim(), why: String(a.why).trim(), isolation: a.isolation,
       network: a.network ?? true, budgetTokens: a.budget_tokens ?? null, deadline: a.deadline ?? null, freshThread: !!a.fresh_thread, wakeId: ctx.wakeId,
+      verifyCmd: a.verify_cmd ? String(a.verify_cmd).trim() : null,
     });
   },
 };

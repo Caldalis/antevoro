@@ -41,20 +41,20 @@ test('权威：L1 不能端 decide、不能派 worktree 手；全 L0 连 finding
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   store.insertHand(hand('h1'));
   const r = await inbox.publish({ type: 'decide', title: 'x', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: 'h1', source: null, memoryIds: [] });
-  assert.ok(!r.ok && /至少 L2/.test(r.rejected));
-  // 工具层：worktree 手被拒，read_only 可以
-  const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, hands: { dispatch: async () => ({ ok: true, handId: 'h' }), steer: async () => ({ ok: true }), stop: async () => ({ ok: true }), status: () => ({}), workingCount: () => 0, discard: () => {} } };
+  assert.ok(r.ok, 'L1 时 publish 成功，权威检查在落地时（B 组改动）');
+  // 工具层：B 组改动后派手不再看权威，worktree 手也能派（权威只在落地那一刻检查）
+  const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: guard.values(), wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, hands: { dispatch: async () => ({ ok: true, handId: 'h' }), steer: async () => ({ ok: true }), stop: async () => ({ ok: true }), status: () => ({}), workingCount: () => 0, discard: () => {} } };
   const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
   const d1 = JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' })).contentItems[0]!.text);
-  assert.equal(d1.ok, false); assert.match(d1.rejected, /read_only/);
+  assert.equal(d1.ok, true, 'L1 时也能派 worktree 手：权威只在落地时检查');
   const d2 = JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'read_only' })).contentItems[0]!.text);
   assert.equal(d2.ok, true);
-  // 全 L0
+  // 全 L0：派手仍能派（准备不问），但发现照发（权威只管落地）
   const g = store.getGoal(DEFAULT_GOAL_ID)!;
   store.updateGoal(g.id, { authority: Object.fromEntries(Object.keys(g.authority).map((k) => [k, 'L0'])) as typeof g.authority });
   assert.equal(observeOnly(store, null), true);
   const f = await inbox.publish({ type: 'finding', title: 'f', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: 'chief', memoryIds: [] });
-  assert.ok(!f.ok && /只能观察/.test(f.rejected));
+  assert.ok(f.ok, '全 L0 时发现也能发：观察不拦建议');
   store.close();
 });
 

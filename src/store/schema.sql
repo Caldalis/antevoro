@@ -234,6 +234,9 @@ CREATE TABLE IF NOT EXISTS hands (
   repo TEXT,
   verification TEXT,
   dir TEXT,
+  verify_cmd TEXT,
+  scale TEXT,
+  base_sha TEXT,
   FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state);

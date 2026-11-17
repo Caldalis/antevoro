@@ -23,8 +23,8 @@ export const introspect: ToolDef = {
       out.memory = { lines: r.lines, stale: r.stale.slice(0, 40), dangling: r.dangling.slice(0, 40), conflicts: r.conflicts.slice(0, 20), chains: r.chains.slice(0, 20), volume: r.volume };
     }
     if (what !== 'memory') {
-      const r = selfAccount(ctx.store, now, ctx.guard, a.days ?? 7);
-      out.self = { lines: r.lines, window_days: r.windowDays, wakes: r.now.wakes, wakes_without_decision: r.now.wakesWithoutDecision, idle_wakes: r.idleWakes, wakes_per_useful_decision: r.now.wakesPerUsefulDecision, previous_wakes_per_useful_decision: r.previous.wakesPerUsefulDecision, ignored: r.ignored.slice(0, 20), tiers: r.now.tiers, inbox_hours: r.inboxHours, reaction_hours: r.reactionHours, dropped_by_guard: r.droppedByGuard, reactions: r.now.reactions, a_ratio: r.now.aRatio, candidate_confirm_rate: r.now.candidateConfirmRate };
+      const r = selfAccount(ctx.store, now, ctx.guard, a.days ?? 7, ctx.home ?? null);
+      out.self = { lines: r.lines, window_days: r.windowDays, wakes: r.now.wakes, wakes_without_decision: r.now.wakesWithoutDecision, idle_wakes: r.idleWakes, wakes_per_useful_decision: r.now.wakesPerUsefulDecision, previous_wakes_per_useful_decision: r.previous.wakesPerUsefulDecision, ignored: r.ignored.slice(0, 20), tiers: r.now.tiers, channels: r.channels, inbox_hours: r.inboxHours, reaction_hours: r.reactionHours, dropped_by_guard: r.droppedByGuard, reactions: r.now.reactions, a_ratio: r.now.aRatio, candidate_confirm_rate: r.now.candidateConfirmRate };
     }
     return out as { ok: true };
   },

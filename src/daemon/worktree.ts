@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { permissionConfig, permissionFlags, scrubEnv, type HandPermissions } from '../codex/permissions.ts';
 import type { JsonValue } from '../codex/types.ts';
 import type { Changes } from './risk.ts';
+import type { HandScale } from '../shared/types.ts';
 import { ANTEVORO_HOME } from '../shared/config.ts';
 
 const execFileP = promisify(execFile);
@@ -91,7 +92,7 @@ const JUNK_PATH = /(^|\/)(node_modules|\.pnpm-store)(\/|$)/;
 export const gitPath = (cwd: string, flag: string): string =>
   execFileSync('git', ['rev-parse', '--path-format=absolute', flag], { cwd, encoding: 'utf8' }).trim();
 
-export interface WorktreeContext { path: string; repo: string; handId: string; baseBranch: string; workBranch: string; createdAt: string }
+export interface WorktreeContext { path: string; repo: string; handId: string; baseBranch: string; workBranch: string; baseSha: string; createdAt: string }
 
 // worktree 属于哪个仓库：common dir 的上一级
 export function repoOfWorktree(worktree: string): string | null {
@@ -122,8 +123,29 @@ export class WorktreeManager {
     const short = handId.replace(/^hand-/, '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12) || 'adhoc';
     const path = join(this.worktreeRoot, `wt-${short}`);
     const workBranch = `work/${short}`;
+    const baseSha = execFileSync('git', ['rev-parse', baseBranch], { cwd: repo, encoding: 'utf8' }).trim();
     execFileSync('git', ['worktree', 'add', '-b', workBranch, path, baseBranch], { cwd: repo, stdio: 'pipe' });
-    return { path, repo, handId, baseBranch, workBranch, createdAt: new Date().toISOString() };
+    return { path, repo, handId, baseBranch, workBranch, baseSha, createdAt: new Date().toISOString() };
+  }
+
+  // 手完成后的改动规模与基线漂移（一句事实，不拦）：从出发点到工作分支的增删行数；
+  // 出发 sha 不在工作分支的历史里就是漂了（CMS 那只手把分支重新对齐到了 origin/master：多出 35 个提交、104 个文件，任何东西没拦、也没标）
+  measure(ctx: WorktreeContext, baseSha: string | null): HandScale {
+    const run = (...args: string[]) => { try { return execFileSync('git', args, { cwd: ctx.path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
+    const stat = run('diff', '--shortstat', ctx.baseBranch);
+    const insertions = Number(/(\d+) insertion/.exec(stat)?.[1] ?? 0);
+    const deletions = Number(/(\d+) deletion/.exec(stat)?.[1] ?? 0);
+    const files = Number(/(\d+) file/.exec(stat)?.[1] ?? 0);
+    let drift: string | null = null;
+    if (baseSha) {
+      let ancestor = false;
+      try { execFileSync('git', ['merge-base', '--is-ancestor', baseSha, ctx.workBranch], { cwd: ctx.path, stdio: 'ignore' }); ancestor = true; } catch { ancestor = false; }
+      if (!ancestor) {
+        const extra = run('rev-list', '--count', `${baseSha}..${ctx.workBranch}`);
+        drift = `基线漂了：派手时 ${baseSha.slice(0, 7)} 不在工作分支的历史里，工作分支比出发点多 ${extra} 个提交，这次的 diff 不是从派手那一点长出来的`;
+      }
+    }
+    return { files, insertions, deletions, baseSha, drift };
   }
 
   // 手的权限档。worktree 可写；.git 只放开对象库、它自己的 worktree 元数据、work/ 命名空间下的分支；凭据禁读；敏感环境变量剔除。

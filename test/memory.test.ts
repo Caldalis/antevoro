@@ -23,12 +23,19 @@ function setup() {
 const call = (ctx: ToolContext, tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as any }, ctx);
 const parse = async (p: Promise<{ contentItems: Array<{ text: string }> }>) => JSON.parse((await p).contentItems[0]!.text);
 
-test('remember：来源必填、可信度范围、取代不覆盖；recall 中文全文能命中', async () => {
+test('remember：缺来源按推断、可信度封顶 0.7；越界可信度不拒但离群字段忽略；取代不覆盖；recall 中文全文能命中', async () => {
   const { memory, store } = setup();
-  const bad = memory.remember({ layer: 'fact', text: 'x', source: { type: 'rumor' as any }, confidence: 0.5 }, 'chief');
-  assert.equal(bad.ok, false);
-  const bad2 = memory.remember({ layer: 'fact', text: 'x', source: { type: 'web' }, confidence: 1.5 }, 'chief');
-  assert.equal(bad2.ok, false);
+  // 2026-11-16：来源与可信度不再拒（B 组：模型常忘，拒了只是白费一轮）
+  const unsourced = memory.remember({ layer: 'fact', text: 'x', confidence: 0.9 }, 'chief');
+  assert.ok(unsourced.ok, '缺来源按推断处理');
+  const m0 = store.getMemory((unsourced as { id: string }).id)!;
+  assert.equal(m0.sourceType, 'inferred');
+  assert.equal(m0.confidence, 0.7, '缺来源时可信度封顶 0.7');
+  const badType = memory.remember({ layer: 'fact', text: 'x', source: { type: 'rumor' as any }, confidence: 0.5 }, 'chief');
+  assert.ok(badType.ok, '不认识的来源类型当推断，不拒');
+  const over = memory.remember({ layer: 'fact', text: 'x2', source: { type: 'web' }, confidence: 1.5 }, 'chief');
+  assert.ok(over.ok, '越界的可信度不拒');
+  assert.equal(store.getMemory((over as { id: string }).id)!.confidence, 0.6, '越界按默认 0.6');
   const a = memory.remember({ layer: 'fact', text: '用户在做 antevoro，一个常驻 Mac 的主动 agent', source: { type: 'observed', ref: 'hand-1' }, confidence: 0.8, tags: ['项目'] }, 'chief');
   assert.ok(a.ok);
   const b = memory.remember({ layer: 'fact', text: '用户在做 antevoro，代码在 ~/work/mad/antevoro，主分支 main', source: { type: 'user_said' }, confidence: 0.9, supersedes: a.ok ? a.id : '' }, 'chief');
@@ -91,7 +98,8 @@ test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、�
   const { ctx, store } = setup();
   assert.equal(CHIEF_TOOL_SPECS.length, 19);
   let r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', source: { type: 'web' } }));
-  assert.equal(r.ok, false); assert.match(r.rejected, /confidence/);
+  assert.equal(r.ok, true, '缺 confidence 不拒：按 0.6 记');
+  assert.equal(store.getMemory((r as { id: string }).id)!.confidence, 0.6);
   r = await parse(call(ctx, 'nonexistent', {}));
   assert.equal(r.ok, false);
   r = await parse(call(ctx, 'recall', { query: 'x', since: null, limit: null }));
@@ -108,7 +116,7 @@ test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、�
   assert.equal(r.ok, false); assert.match(r.rejected, /sleep/);
   const calls = store.listToolCalls('wake-t');
   assert.equal(calls.length, 8);
-  assert.deepEqual(calls.map((c) => c.outcome), ['rejected', 'rejected', 'accepted', 'rejected', 'accepted', 'accepted', 'accepted', 'rejected']);
+  assert.deepEqual(calls.map((c) => c.outcome), ['accepted', 'rejected', 'accepted', 'rejected', 'accepted', 'accepted', 'accepted', 'rejected']);
   const { ctx: c2 } = setup();
   c2.toolCallCount = 10;
   r = await parse(call(c2, 'recall', { query: 'x' }));

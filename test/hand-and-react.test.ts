@@ -139,7 +139,7 @@ test('land：main 前进过、worktree 不干净、用户的工作树有改动�
 test('commitLeftovers：普通改动补提交，依赖目录拒绝且不提交', () => {
   const { root, repo, wt, branch } = repoWithWork();
   const wm = new WorktreeManager(root, () => [repo]);
-  const ctx = { path: wt, repo, handId: 'h', createdAt: '', baseBranch: 'main', workBranch: branch };
+  const ctx = { path: wt, repo, handId: 'h', createdAt: '', baseBranch: 'main', workBranch: branch, baseSha: '' };
   assert.equal(wm.commitLeftovers(ctx), 'clean');
   writeFileSync(join(wt, 'g.txt'), 'x');
   assert.equal(wm.commitLeftovers(ctx), 'committed');

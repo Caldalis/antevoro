@@ -94,7 +94,7 @@ const PROMOTE_AFTER = 5;
 export const updateGoal: ToolDef = {
   spec: {
     type: 'function', name: 'update_goal',
-    description: '改一个目标。small 目标直接改；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。试用期内的 small 不能改 serves 和 hypothesis（守卫 minTrialDays）。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升到 L2（准备）或 L3（你点头后执行 R2、R3）用户 Y 就行；升到 L4（不问就做）要连续 5 次被 Y 且无 E/N/撤销，还要给 scope：机器能核对的范围（files_code 要 paths 的 glob，git 要 branches 的 glob），自动落地只在范围内，范围外照常端给用户。权限不够做用户点名的事时，用这个申请，不要用 ask_user 问、也不要让用户自己敲命令。',
+    description: '改一个目标。small 目标直接改（试用期内也行：试用期只是记在目标上的一个日期，是一个用来判断的事实，不限制你改向）；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升到 L2（准备）或 L3（你点头后执行 R2、R3）用户 Y 就行；升到 L4（不问就做）要连续 5 次被 Y 且无 E/N/撤销，还要给 scope：机器能核对的范围（files_code 要 paths 的 glob，git 要 branches 的 glob），自动落地只在范围内，范围外照常端给用户。权限不够做用户点名的事时，用这个申请，不要用 ask_user 问、也不要让用户自己敲命令。',
     inputSchema: obj({
       id: str('目标 id'),
       patch: obj({
@@ -129,9 +129,6 @@ export const updateGoal: ToolDef = {
       });
       if (!r.ok) return r;
       return { ok: true, pending_user: true, item_id: r.itemId, note: '总目标的这类改动要用户 Y' };
-    }
-    if (g.kind === 'small' && g.state === 'trial' && g.trialUntil && g.trialUntil > now.toISOString() && (patch.serves !== undefined || patch.hypothesis !== undefined)) {
-      return { ok: false, rejected: `${g.id} 还在试用期（到 ${g.trialUntil.slice(0, 10)}），不能改向；守卫 minTrialDays=${ctx.guard.minTrialDays}` };
     }
     ctx.store.updateGoal(g.id, { ...patch, history: [...g.history, { ts: now.toISOString(), by: 'chief', patch, why: String(a.why) }] } as Partial<Goal>);
     ctx.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: g.id, text: `心智改了目标 ${g.id}：${JSON.stringify(patch)}。为什么：${a.why}`, meta: {} });

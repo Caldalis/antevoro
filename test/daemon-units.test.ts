@@ -53,21 +53,24 @@ test('触发器：at 只触发一次；every 按锚点对齐；signal 按类型�
   assert.equal(parseDuration('7d'), 7 * 86_400_000); assert.equal(parseDuration('x'), null);
 });
 
-test('validateTrigger：why、过期或上限或目标、every 下限、每目标上限、cron 拒绝', () => {
+test('validateTrigger：why、when 形状、过去的时间、cron 拒绝；周期不再要求到期或目标（2026-11-16 B 组：成本由每小时上限与 token 预算盖住）', () => {
   const { store } = fresh();
   const now = new Date('2026-10-27T10:00:00Z');
-  const g = { ...DEFAULT_GUARD, maxTriggersPerGoal: 1 };
+  const g = { ...DEFAULT_GUARD };
   const v = (input: Record<string, unknown>) => validateTrigger({ when: input.when, why: (input.why as string) ?? 'w', goalId: (input.goalId as string) ?? null, expiresAt: (input.expiresAt as string) ?? null, maxFires: (input.maxFires as number) ?? null, cooldownMs: null }, g, store, now);
   assert.equal(v({ when: { at: '2026-10-28T00:00:00Z' }, why: '' }).ok, false);
   assert.equal(v({ when: { cron: '0 9 * * 1', tz: 'Asia/Shanghai' } }).ok, false);
-  assert.equal(v({ when: { every: '7d' } }).ok, false, '周期的要有到期或目标');
-  assert.equal(v({ when: { every: '5m' }, expiresAt: '2026-11-01T00:00:00Z' }).ok, false, 'every 太短');
+  assert.equal(v({ when: { every: '7d' } }).ok, true, '周期的不要到期或目标也能写');
+  assert.equal(v({ when: { every: '5m' } }).ok, true, 'every 不再有下限');
+  assert.equal(v({ when: { at: '2026-10-01T00:00:00Z' } }).ok, false, '过去的时间仍然拒');
   const ok = v({ when: { at: '2026-10-28T00:00:00Z' } });
   assert.ok(ok.ok && ok.trigger.maxFires === 1 && ok.trigger.cooldownMs === 0);
   const sigOk = v({ when: { signal: { type: 'ci.failed', min_salience: 2 } }, expiresAt: '2026-11-01T00:00:00Z' });
   assert.ok(sigOk.ok && 'signal' in sigOk.trigger.when && sigOk.trigger.when.signal.minSalience === 2);
-  if (sigOk.ok) store.insertTrigger(sigOk.trigger);
-  assert.match((v({ when: { every: '1d' }, expiresAt: '2026-11-01T00:00:00Z' }) as { rejected: string }).rejected, /上限/);
+  // 每目标触发器数上限已撤：连写三条挂在同一个目标上都能成功
+  ensureStoreDefaults(store, new Guard(store), now);
+  const goal = store.getGoal(DEFAULT_GOAL_ID)!;
+  for (let i = 0; i < 3; i++) assert.ok(v({ when: { every: '1d' }, goalId: goal.id }).ok, `第 ${i + 1} 条`);
 });
 
 test('守卫：真实计数、心跳、安静时段、config 覆盖与表优先', () => {

@@ -6,7 +6,7 @@ import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
 import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
-import { bumpRecord, downgrade, propagateAuthority } from './record.ts';
+import { bumpRecord, downgrade, propagateAuthority, requireLevel } from './record.ts';
 import { parseScope, describeScope } from './scope.ts';
 import { HALT_DENIAL } from './halt.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, GuardSetRequest } from './sources/spool.ts';
@@ -102,6 +102,13 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
     if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
+      // 权威只管落地这一刻（product-design §5.2 的取舍，2026-11-16）：R1 要该能力 ≥ L2，R2/R3 要 ≥ L3。
+      // 准备、发现、候选都不看等级，所以这里拒了，条目仍开着，用户可调权限后再 Y
+      if (item.capability && item.rLevel && recipe.kind !== 'goal.patch' && recipe.kind !== 'guard.set') {
+        const need = item.rLevel === 'R1' ? 'L2' : 'L3';
+        const denied = requireLevel(store, item.goalId, item.capability, need, `落地 ${item.rLevel} 的「${item.title.slice(0, 30)}」`, deps.guard.values(), new Date(now));
+        if (denied) return { ok: false, detail: `${denied}。条目还开着，调完再 Y` };
+      }
       if (recipe.kind === 'goal.patch') {
         const g = store.getGoal(recipe.goalId);
         if (!g) return { ok: false, detail: `目标 ${recipe.goalId} 不存在了` };

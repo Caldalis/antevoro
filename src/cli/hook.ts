@@ -3,6 +3,7 @@
 
 export function zshHook(home: string): string {
   return `# antevoro 梯子第 2 档：空档一行。加到 ~/.zshrc：eval "$(antevoro hook zsh)"
+zmodload -F zsh/datetime p:EPOCHSECONDS 2>/dev/null
 _antevoro_last_prompt=0
 _antevoro_precmd() {
   local now=$EPOCHSECONDS

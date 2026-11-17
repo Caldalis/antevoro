@@ -68,18 +68,23 @@ test('用户设守卫：键与类型核对，上限只认 L0-L4 或空；改了�
   store.close();
 });
 
-test('上限之下：派 worktree 手被拒、decide 被拒、finding 照发、心智申请不了上限；摘要与状态写明', async () => {
+test('上限之下：派手与端决定照做（准备不问），落地时按上限截；finding 照发、心智申请不了上限；摘要与状态写明', async () => {
   const { dir, store, guard } = fresh();
   applyGuardSet({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'guard_set', id: 'g', values: { authorityCeiling: 'L1' }, note: '' });
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: guard.values(), wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox, hands: { dispatch: async () => ({ ok: true, handId: 'h' }), steer: async () => ({ ok: true }), stop: async () => ({ ok: true }), status: () => ({}), workingCount: () => 0, discard: () => {} } };
   const call = async (tool: string, args: unknown) => JSON.parse((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx)).contentItems[0]!.text);
   const d = await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' });
-  assert.equal(d.ok, false); assert.match(d.rejected, /阶段门/);
+  assert.equal(d.ok, true, '准备不问：上限 L1 也能派 worktree 手');
   assert.equal((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'read_only' })).ok, true);
   store.insertHand(hand('h1'));
   const p = await inbox.publish({ type: 'decide', title: 'x', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: 'h1', source: null, memoryIds: [] });
-  assert.ok(!p.ok && /阶段门/.test(p.rejected));
+  assert.ok(p.ok, '上限 L1 也能端 decide，落地时才按上限截');
+  // 落地那一刻才检查：R1 要 L2，上限 L1 压着 → Y 被拒，条目还开着
+  const { applyReactions } = await import('../src/daemon/reactions.ts');
+  const y = await applyReactions({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'react', id: 'ry', note: '', picks: [{ itemId: (p as { itemId: string }).itemId, reaction: 'Y' }] });
+  assert.ok(!y[0]!.ok && /阶段门/.test(y[0]!.detail), '上限之下 R1 落地被阶段门挡住');
+  assert.equal(store.getItem((p as { itemId: string }).itemId)!.status, 'published', '条目还开着');
   const f = await inbox.publish({ type: 'finding', title: 'f', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: 'chief', memoryIds: [] });
   assert.ok(f.ok, 'L1 的上限不挡发现');
   const g = await call('request_guard_change', { key: 'authorityCeiling', value: '""', why: 'x' });

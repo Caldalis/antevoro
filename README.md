@@ -24,6 +24,10 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 ./bin/antevoro lark                    # 飞书三路信号（日程、会议、@ 你）的状态；lark grant 授缺的 scope（打开飞书授权页点一次同意）
 ./bin/antevoro stop 为什么 / resume     # 紧急停止：打断心智、停全部手，此后不唤醒、不派手、不落地，直到 resume
 
+# 菜单栏（可选）：SwiftBar 插件在 menubar/，显示收件箱未读数，点开进收件箱、紧急停止
+brew install --cask swiftbar
+defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open -a SwiftBar
+
 # 对心智说一句（立刻叫醒）；立一个总目标（一句话就是确认）
 ./bin/antevoro tell "看看依赖有没有过期"
 ./bin/antevoro goal add "保持这个仓库的依赖最新且类型检查通过"
@@ -66,6 +70,7 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 - CLI 经 unix socket（10-31）：`~/.antevoro/antevoro.sock`，一行一条 JSON-RPC（request、signal、ping），请求同步拿回执；daemon 不在跑时退回 `spool/` 文件队列，它一起来就先处理。桌面壳接同一个口
 - 感知（阶段 III 第一批，10-31）：`perception/main.swift` 是一个不申请任何系统权限的助手，daemon 首次启动用 `xcrun swiftc` 编到 `~/.antevoro/bin/` 并监护；报前台应用、睡眠与唤醒、锁屏与解锁、键鼠空闲、全屏、浏览器当前标签（只在授过自动化权限时读，先静默查，绝不弹窗）、前台窗口标题（只在授过辅助功能权限时读，`antevoro perception grant-accessibility`，10-31）。排除名单（`[perception] excluded_apps`，默认密码管理器等）在助手里生效，被排除的应用连名字都不出进程。注意状态升到应用级：睡着、锁屏是离开，全屏或排除应用在前台是专注，刚睡醒、刚解锁是空档；活动账按分钟聚合进摘要（在哪些应用、站点、标签上花了多少分钟），保留 14 天。旁路手 `sidecar`：你正在改仓库时，心智可派手到你此刻工作状态的快照（含未提交改动）里跑测试、类型检查，快照可写但 commit 不了、用完即删，产物只能是 finding，`publish(decide)` 直接拒，档位最高 2；文件改动信号同一文件 10 分钟只报一次。睡醒：心智的超时从醒来重算、断线计数清零、被推迟的整理立刻补，出过错时先对网关做 TCP 握手，连不上就再等 5 分钟。暗醒（11-05）：合盖后系统每十几分钟自己醒几秒做维护，`pmset -g systemstate` 的能力行没有 Graphics，那一拍主循环什么都不做（不采样、不判"回来了"、不唤醒、不轮询飞书），两拍间隔超过 3 分钟当睡过一觉，心智与手的超时都扣掉这段
 - 梯子四档都有投递器：1 环境（`state/badge.txt`）、2 空档一行（`antevoro hook zsh` 的 precmd 钩子，只读文件，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
+- 菜单栏（11-16）：SwiftBar 插件 `menubar/antevoro.1m.sh` 每分钟读 `state/badge.txt`，菜单栏显示收件箱未读数（紧急停止时显示"停"），点开能进收件箱、看状态、紧急停止/解除；SwiftBar 的插件目录指到 `menubar/`，不需要另写 App
 - 默认总目标"帮助我"安装即有；用户立的目标并列
 - 工作区信号源：用户工作树里的文件改动、新提交；外部看护进程可往 `spool/` 投任意信号（如 CI 失败），下次唤醒的摘要里有"其他信号"一节
 - 落地配方八种：`git.merge`（R1，手的工作分支快进到出发分支）、`fs.apply`（R1，副本搬回普通目录）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）、`lark.send`（R2，以 lark-cli 的机器人身份发给用户会话列表里的群或人，24 小时内可撤回）、`agent`（R3，无撤销，在 `[landing] allowed_apps` 允许的某个应用里操作 GUI：感知助手以 `--desktop` 模式只伺候那一个应用，一条临时线程用六个 gui 工具按按钮、打字做一件事，做成的标志是界面上出现一段文字、由 daemon 自己核对；要辅助功能权限，desktop_gui 默认 L0 要你手动调到 L3；计算器上 12 × 3 真跑通。11-06：confirm 只点头不动手，用户在电脑前或离开了但屏幕锁着等时排队（条目带「等你离开」），离开满 `takeover_after_min` 分钟才执行并盯着人（有真实键鼠事件就停手），做完留一条状态；被打断不是落地失败，条目带「被打断」等用户再 confirm，不降权威）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威
@@ -85,7 +90,7 @@ shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）�
 
 回放在第二轮模拟的唤醒上真跑了 12 次（`experiments/replay-probe/RESULTS.md`）：同一次唤醒连跑三次都"决定一致"；仓库后来变了的唤醒"决定不同"，理由就是现在的仓库状态；章程改一句，回放能看到它改走别的路。
 
-用回放调了一次章程（`experiments/charter-tuning/RESULTS.md`，七个案例、四轮 60 次回放）：说理类的句子章程压得住（"点名的事不能自己撤"，5/6），形状类的句子压不住（"一只手一件事" 0/8、"一个意图只端一条" 0/8），后者做成了 daemon 约束。
+用回放调了一次章程（`experiments/charter-tuning/RESULTS.md`，七个案例、四轮 60 次回放）：说理类的句子章程压得住（"点名的事不能自己撤"，5/6），形状类的句子压不住（"一只手一件事" 0/8、"一个意图只端一条" 0/8）。当时后者做成了 daemon 约束；2026-11-16 按"保护用户 vs 替模型想"重分（D68）：数任务描述里的编号、派手与端决定的权威拦截、schedule_wake 的到期/冷却/频率上限、试用期禁改向、remember 的来源必填、失败重端必须 replaces、手的 45 分钟墙钟超时都撤了；权威只管落地那一刻，手完成后的真实改动规模与基线漂移作为事实交给心智，机器验证改由 `dispatch_hand(verify_cmd)` 声明；自省的账加入通道状态（每档接线与送达分开算），每日整理同日去重。
 
 第三轮（`experiments/sim-round3/log.md`，带着新约束跑）：一句话牵两个仓库，一拍派两只手、各自落地；用户离开 14 小时期间网关断线，身体的刹车每次打断但没有退避，92 次错误唤醒（已修）；第 3 档真投进通知中心 3 次，反应 16、4、13 分钟进了注意力账本；两次 R3 推送经对手与 confirm；伪造的 CI 红两次都先复现，一次找到真问题（Node 22 下 `node --test test/` 加载不了目录）。27 次真唤醒、5 只手、6 条决定全 Y、0 撤销。
 

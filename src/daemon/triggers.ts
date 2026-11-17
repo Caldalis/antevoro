@@ -116,7 +116,6 @@ export function validateTrigger(input: ScheduleInput, guard: GuardValues, store:
   } else if (keys[0] === 'every') {
     const ms = parseDuration(String(w.every));
     if (!ms) return bad('when.every 要像 "30m"、"6h"、"7d"');
-    if (ms < guard.minEveryMs) return bad(`when.every 不能短于 ${Math.round(guard.minEveryMs / 60_000)} 分钟（守卫 minEveryMs）`);
     let anchor: string | null = null;
     if (w.anchor !== undefined && w.anchor !== null) {
       const a = new Date(String(w.anchor));
@@ -141,10 +140,11 @@ export function validateTrigger(input: ScheduleInput, guard: GuardValues, store:
     if (!g) return bad(`goal_id ${input.goalId} 不存在`);
     if (g.state === 'archived' || g.state === 'done') return bad(`goal_id ${input.goalId} 已是 ${g.state}`);
   }
-  if (!input.expiresAt && !maxFires && !input.goalId) return bad('必须有 expires_at 或 max_fires，或挂在一个活跃目标上');
-  const bucket = store.listTriggers({ state: 'active' }).filter((t) => t.by === 'chief' && (t.goalId ?? null) === (input.goalId ?? null));
-  if (bucket.length >= guard.maxTriggersPerGoal) return bad(`${input.goalId ? `目标 ${input.goalId}` : '不挂目标'}的活跃触发器已有 ${bucket.length} 条，上限 ${guard.maxTriggersPerGoal}；先 cancel_wake 一条`);
-  const cooldown = keys[0] === 'at' ? 0 : Math.max(input.cooldownMs ?? guard.minCooldownMs, guard.minCooldownMs);
+  if (!input.expiresAt && !maxFires && !input.goalId && !keys.includes('at')) {
+    // 周期性的、订阅信号的，不挂目标也不给到期都可以：它们在什么都不做的时候不会叫醒任何东西，
+    // 真响得勤了守卫的每小时上限会推迟。只提示，不拒绝
+  }
+  const cooldown = keys[0] === 'at' ? 0 : Math.max(input.cooldownMs ?? 15 * 60_000, 60_000);
   return {
     ok: true,
     trigger: {

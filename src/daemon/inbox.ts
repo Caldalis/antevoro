@@ -7,7 +7,7 @@ import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../
 import { assessRisk } from './risk.ts';
 import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, validateAgent, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
-import { bumpRecord, requireLevel, observeOnly, levelFor, downgrade, consecutiveAccepts } from './record.ts';
+import { bumpRecord, requireLevel, levelFor, downgrade, consecutiveAccepts } from './record.ts';
 import type { Workspace } from './workspace.ts';
 import type { NudgeDeliverer } from './nudge.ts';
 import { repoOfWorktree } from './worktree.ts';
@@ -56,9 +56,10 @@ export class Inbox implements InboxPort {
     if (!input.title.trim()) return bad('title 不能为空');
     if (!input.whyNow.trim()) return bad('why_now 必填：这是你的时机判断，用户要看到');
     if (input.goalId && !this.d.store.getGoal(input.goalId)) return bad(`目标 ${input.goalId} 不存在`);
-    const replaced = input.replaces ? this.d.store.getItem(input.replaces) : null;
-    if (input.replaces && !replaced) return bad(`replaces 指向的 ${input.replaces} 不存在`);
-    if (replaced && !['pending', 'published', 'held'].includes(replaced.status)) return bad(`${replaced.id} 已经 ${replaced.reaction ?? replaced.status}，不能被取代`);
+    const replaced0 = input.replaces ? this.d.store.getItem(input.replaces) : null;
+    if (input.replaces && !replaced0) return bad(`replaces 指向的 ${input.replaces} 不存在`);
+    if (replaced0 && !['pending', 'published', 'held'].includes(replaced0.status)) return bad(`${replaced0.id} 已经 ${replaced0.reaction ?? replaced0.status}，不能被取代`);
+    let replaced = replaced0;
     const badges: string[] = [];
     let landing: string | null = null;
     let rLevel: RLevel | null = null;
@@ -94,8 +95,11 @@ export class Inbox implements InboxPort {
       const open = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).filter((i) => i.type === 'decide' && i.id !== replaced?.id);
       const dup = open.find((i) => i.landing === landing);
       if (dup) return bad(`同样的动作已经有一条在等用户决定（${dup.id}「${dup.title.slice(0, 40)}」）：同一个意图只端一条，要换说法先 drop_item 旧的`);
-      const failedTwin = failedTwinOf(open, prepared.recipe);
-      if (failedTwin) return bad(`收件箱里有一条用户 Y 过但落地失败的同类动作（${failedTwin.id}「${failedTwin.title.slice(0, 40)}」）：换个法子重端要带 replaces: "${failedTwin.id}"，不打算再做就先 drop_item 它。一个意图只留一条`);
+      // 落地失败后换个法子重端：心智常忘记带 replaces（回放 8 次 0 收敛），由身体替它把旧的那条换掉，不再拒绝
+      if (!replaced) {
+        const failedTwin = failedTwinOf(open, prepared.recipe);
+        if (failedTwin) replaced = failedTwin;
+      }
       rLevel = prepared.rLevel;
       capability = prepared.capability;
       badges.push(...prepared.badges);
@@ -114,13 +118,7 @@ export class Inbox implements InboxPort {
       const ctx = this.d.guard.context(now, this.d.attention());
       if (ctx.candidatesToday >= g.maxCandidatesPerDay) return bad(`今天的候选目标已达上限 ${g.maxCandidatesPerDay}`);
     }
-    // 权威（product-design §5.2）：R1 要 L2（准备），R2、R3 要 L3（带批准执行）；全 L0 的目标连建议都不发
-    if (input.type === 'decide' && capability && rLevel) {
-      const need: Level = rLevel === 'R1' ? 'L2' : 'L3';
-      const denied = requireLevel(this.d.store, goalId, capability, need, `端出 ${rLevel} 的动作`, this.d.guard.values(), now);
-      if (denied) return bad(denied);
-    }
-    if ((input.type === 'finding' || input.type === 'candidate') && observeOnly(this.d.store, goalId, this.d.guard.values(), now)) return bad(`目标 ${goalId ?? 'goal-help'} 的权威全是 L0：只能观察，不能建议。用户可以手动调回（antevoro goal authority ${goalId ?? 'goal-help'} files_code L1）`);
+    // 权威只管落地那一刻（你要点头的那一下）：准备、发现、候选都不拦。L0 的目标也照样能看、能建议、能准备
 
     // 对手复核（§7.2）：R3 必过，R2 抽检，R1 只在该目标快要升级时
     let adversary: InboxItem['adversary'] = null;

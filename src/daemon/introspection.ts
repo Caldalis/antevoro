@@ -2,9 +2,14 @@ import type { Store } from '../store/repo.ts';
 import type { GuardValues, InboxItem, WakeRecord } from '../shared/types.ts';
 import { computeMetrics, madeDecision, type Metrics } from './metrics.ts';
 import { IGNORED_AFTER_MS } from './inbox.ts';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
 // 自省的账（product-design §3.5）：身体把心智自己的指标算成事实放进整理摘要，心智据此调触发器与选档。
-// 和 `antevoro metrics` 同一份计算；多出来的是"比上周"、无决定的唤醒按原因分、被无视的条目、用户看收件箱的时段。
+// 和 `antevoro metrics` 同一份计算；多出来的是"比上周"、无决定的唤醒按原因分、被无视的条目、用户看收件箱的时段，
+// 以及通道状态（2026-11-17）：每一档到底有没有接线、发出去了没有。没有它，心智会把"第 1 档没有读者"读成"用户不喜欢第 1 档"。
+
+export interface ChannelLine { tier: number | null; name: string; ok: boolean | null; note: string }
 
 export interface Introspection {
   windowDays: number;
@@ -16,11 +21,13 @@ export interface Introspection {
   inboxHours: Array<{ hour: number; reads: number }>;         // 用户几点看收件箱（本地小时）
   reactionHours: Array<{ hour: number; reactions: number }>;
   droppedByGuard: number;                                      // 守卫挡下的唤醒数（安静时段、预算）
+  channels: ChannelLine[];                                     // 梯子每一档的接线与送达事实
   lines: string[];
 }
 
 
-export function introspect(store: Store, now: Date, guard: GuardValues, windowDays = 7): Introspection {
+
+export function introspect(store: Store, now: Date, guard: GuardValues, windowDays = 7, home: string | null = null): Introspection {
   const nowMs = now.getTime();
   const since = new Date(nowMs - windowDays * 86_400_000).toISOString();
   const prevSince = new Date(nowMs - 2 * windowDays * 86_400_000).toISOString();
@@ -50,9 +57,49 @@ export function introspect(store: Store, now: Date, guard: GuardValues, windowDa
   const inboxHours = histogram(attention.filter((a) => a.inboxReadAt).map((a) => new Date(a.inboxReadAt!)), 'reads');
   const reactionHours = histogram(store.listItems({ status: ['reacted'] }).filter((i) => i.reactedAt && i.reactedAt >= prevSince && i.reaction !== 'seen').map((i) => new Date(i.reactedAt!)), 'reactions');
   const droppedByGuard = store.listEpisodes({ since, kinds: ['system'], limit: 100_000 }).filter((e) => e.text.startsWith('守卫挡下一次唤醒')).length;
+  const channels = channelStatus(store, home, now, windowDays);
 
-  const lines = renderLines({ windowDays, since, now: cur, previous: prev, idleWakes, ignored, inboxHours, reactionHours, droppedByGuard, lines: [] }, guard);
-  return { windowDays, since, now: cur, previous: prev, idleWakes, ignored, inboxHours, reactionHours, droppedByGuard, lines };
+  const lines = renderLines({ windowDays, since, now: cur, previous: prev, idleWakes, ignored, inboxHours, reactionHours, droppedByGuard, channels, lines: [] }, guard);
+  return { windowDays, since, now: cur, previous: prev, idleWakes, ignored, inboxHours, reactionHours, droppedByGuard, channels, lines };
+}
+
+// 通道状态：每一档的"接线"与"送达"分开算。接线是机器事实（文件在不在、授权有没有、谁在读），
+// 送达是账本事实（投了几次、几次换来了反应）。心智据此判断"这档对这个人没用"还是"这档根本没送到人眼前"
+export function channelStatus(store: Store, home: string | null, now: Date, windowDays: number): ChannelLine[] {
+  const L: ChannelLine[] = [];
+  const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
+  const attention = store.listAttention(200_000).filter((a) => a.ts >= since && a.nudgeTier !== null);
+  const delivered = (t: number) => attention.filter((a) => a.nudgeTier === t).length;
+  const reacted = (t: number) => attention.filter((a) => a.nudgeTier === t && a.reactedAfterMs !== null).length;
+  const json = (p: string): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { return null; } };
+
+  // 第 1 档：badge.txt 是身体写的；有没有人读它（菜单栏程序）是另一件事
+  if (home) {
+    const badge = join(home, 'state', 'badge.txt');
+    if (existsSync(badge)) {
+      const ageMin = Math.round((now.getTime() - statSync(badge).mtimeMs) / 60_000);
+      L.push({ tier: 1, name: '环境标记（badge.txt）', ok: null, note: `在写，${ageMin} 分钟前更新。有没有菜单栏程序在读它，身体看不出来；没有读者时它只是一行文件` });
+    } else L.push({ tier: 1, name: '环境标记（badge.txt）', ok: false, note: '还没写过：收件箱一直空着，或者渲染没跑过' });
+    // 第 2 档：zsh 钩子在不在、用户这几周开过几次 shell
+    const hook = join(home, 'hook.zsh');
+    const shells = store.countSignalsSince('shell.opened', since);
+    L.push({ tier: 2, name: '空档一行（zsh 钩子）', ok: existsSync(hook), note: existsSync(hook) ? `钩子文件在 ${hook}；${windowDays} 天内开过 ${shells} 次新 shell（0 次意味着用户不开终端，或 ~/.zshrc 没 source 它）` : '钩子文件不在：`antevoro hook zsh > ~/.antevoro/hook.zsh` 并在 ~/.zshrc 里 source' });
+  }
+  const cfg = home ? json(join(home, 'state', 'lark.json')) : null;
+  L.push({ tier: 3, name: '投进已有的流', ok: null, note: `发出 ${delivered(3)} 次、换来反应 ${reacted(3)} 次` });
+  L.push({ tier: 4, name: '提醒（横幅加声音）', ok: null, note: `发出 ${delivered(4)} 次、换来反应 ${reacted(4)} 次` });
+  // 飞书三路信号（日程、会议、@）：缺 scope 的那一路不跑
+  if (cfg) {
+    const lane = (k: string, label: string) => {
+      const v = cfg[k] as { enabled?: boolean; ok?: boolean; error?: string | null; missingScopes?: string[] } | undefined;
+      if (!v || v.enabled === false) { L.push({ tier: null, name: `飞书 ${label}`, ok: false, note: '停用' }); return; }
+      if (v.ok) { L.push({ tier: null, name: `飞书 ${label}`, ok: true, note: '在跑' }); return; }
+      const scopes = v.missingScopes?.length ? `缺 scope：${v.missingScopes.join('、')}` : v.error ?? '出错';
+      L.push({ tier: null, name: `飞书 ${label}`, ok: false, note: `${scopes}（\`antevoro lark grant\` 授权后自动接上）` });
+    };
+    lane('calendar', '日程'); lane('meetings', '会议'); lane('mentions', '@ 你');
+  }
+  return L;
 }
 
 // 一次唤醒是谁叫的：从记下的原因文字归类，给"无决定的唤醒"分账
@@ -97,6 +144,12 @@ function renderLines(x: Introspection, guard: GuardValues): string[] {
   }
   const tiers = m.tiers.filter((t) => t.delivered);
   if (tiers.length) L.push(`梯子：${tiers.map((t) => `第 ${t.tier} 档投 ${t.delivered} 次、反应 ${t.reacted}${t.medianDelayMin !== null ? `、中位 ${t.medianDelayMin} 分钟` : ''}`).join('；')}${m.focusedLoudDeliveries ? `；专注时第 2 档以上投了 ${m.focusedLoudDeliveries} 次（应为 0）` : ''}`);
+  // 通道接线与送达分开说：没接通不是"这档对这个人没用"（2026-11-17，D 组）
+  if (x.channels.length) {
+    L.push(`通道：${x.channels.map((c) => `${c.name}${c.ok === true ? '✓' : c.ok === false ? '✗' : ''}——${c.note}`).join('；')}`);
+    const unwired = x.channels.filter((c) => c.ok === false).map((c) => c.name);
+    if (unwired.length) L.push(`上面打 ✗ 的是没接通或没授权，别把它算成用户对那一档的反应；能接通的说一次就够，别反复催`);
+  }
   const reads = x.inboxHours.reduce((s, h) => s + h.reads, 0);
   if (reads >= 3) {
     const top = [...x.inboxHours].sort((a, b) => b.reads - a.reads).slice(0, 3).sort((a, b) => a.hour - b.hour);

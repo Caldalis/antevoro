@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Store } from '../store/repo.ts';
 import { AppServer } from '../codex/appserver.ts';
 import { SignalBus } from './bus.ts';
-import { Guard } from './guard.ts';
+import { Guard, startOfLocalDay } from './guard.ts';
 import { Memory } from './memory.ts';
 import { Inbox } from './inbox.ts';
 import { Chief } from './chief.ts';
@@ -442,6 +442,12 @@ export class Daemon {
     this.tickTimer = setTimeout(() => void this.tick(), ms);
   }
 
+  // 今天的每日整理成功过没有（本地日界）：去重用，免得推迟队列和重启各补一次
+  private consolidatedToday(now: Date): boolean {
+    const dayStart = startOfLocalDay(now).getTime();
+    return this.store.listWakes(200).some((w) => w.flags?.consolidation && w.endedWith === 'sleep' && new Date(w.ts).getTime() >= dayStart);
+  }
+
   // ---- 主循环（§4.3）----
 
   private async tick(): Promise<void> {
@@ -518,6 +524,11 @@ export class Daemon {
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
           urgent: batch.urgent,
         };
+        // 整理去重：今天已经成功整理过一次，被推迟队列或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）
+        if (flags.consolidation && this.consolidatedToday(now)) {
+          this.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `今天的每日整理已经成功过，这次触发跳过：${batch.reasons.join('；').slice(0, 200)}`, meta: {} });
+          continue;
+        }
         // 整理和冷启动是整轮的事，不能并入醒着的 turn：等这次唤醒结束再起
         if (this.chief.awake && (flags.consolidation || flags.bootstrap)) {
           this.pushDeferred(batch);
@@ -529,7 +540,7 @@ export class Daemon {
           const lastTs = this.store.lastWakeTs();
           // 整理时才算记忆的账与自省的账：平时心智要看就调 introspect
           const memoryReview = flags.consolidation ? reviewMemory(this.store, now, this.workspace.roots) : null;
-          const introspection = flags.consolidation ? introspect(this.store, now, this.guard.values()) : null;
+          const introspection = flags.consolidation ? introspect(this.store, now, this.guard.values(), 7, this.home) : null;
           await this.chief.wake({ reasons: batch.reasons, flags, attention: this.attentionCache, guardCtx, terminalAttached: false, repos: this.sources.snapshot(lastTs), goalReview: review, activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), lark: this.lark.snapshot(), memoryReview, introspection });
         } catch (e) {
           this.log(`[daemon] wake failed: ${e instanceof Error ? e.message : e}`);

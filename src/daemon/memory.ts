@@ -39,8 +39,8 @@ export interface RecallHit {
 export interface RememberInput {
   layer: MemoryLayer;
   text: string;
-  source: { type: SourceType; ref?: string | null };
-  confidence: number;
+  source?: { type: SourceType; ref?: string | null };
+  confidence?: number;
   supersedes?: string | null;
   tags?: string[];
   goalId?: string | null;
@@ -122,8 +122,10 @@ export class Memory {
     const text = (input.text ?? '').trim();
     if (!text) return reject('text 不能为空');
     if ([...text].length > MAX_TEXT) return reject(`text 超过 ${MAX_TEXT} 字`);
-    if (!input.source || !SOURCE_TYPES.includes(input.source.type)) return reject(`source.type 必须是 ${SOURCE_TYPES.join(' | ')} 之一`);
-    if (typeof input.confidence !== 'number' || !(input.confidence >= 0 && input.confidence <= 1)) return reject('confidence 必须在 0 到 1 之间');
+    // 缺来源缺可信度不拒（模型常忘，拒了只是白费一轮）：按推断处理，可信度封顶 0.7
+    const source = input.source && SOURCE_TYPES.includes(input.source.type) ? input.source : { type: 'inferred' as const, ref: null };
+    const rawConf = typeof input.confidence === 'number' && input.confidence >= 0 && input.confidence <= 1 ? input.confidence : 0.6;
+    const confidence = (input.source ? rawConf : Math.min(rawConf, 0.7));
     let superseded: string | null = null;
     if (input.supersedes) {
       const old = this.store.getMemory(input.supersedes);
@@ -134,8 +136,8 @@ export class Memory {
     if (input.goalId && !this.store.getGoal(input.goalId)) return reject(`goal_id ${input.goalId} 不存在`);
     const id = `mem-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     this.store.insertMemory({
-      id, layer: input.layer, text, sourceType: input.source.type, sourceRef: input.source.ref ?? null,
-      confidence: Math.round(input.confidence * 100) / 100, by, goalId: input.goalId ?? null,
+      id, layer: input.layer, text, sourceType: source.type, sourceRef: source.ref ?? null,
+      confidence: Math.round(confidence * 100) / 100, by, goalId: input.goalId ?? null,
       tags: (input.tags ?? []).map((t) => String(t).trim()).filter(Boolean).slice(0, 8),
       status: 'active', supersedes: superseded, supersededBy: null, createdAt: now.toISOString(),
       archivedAt: null, archivedWhy: null, recallCount: 0, lastRecalledAt: null,

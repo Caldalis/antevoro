@@ -140,12 +140,11 @@ export interface GuardValues {
   maxUrgentWakesPerDay: number;
   maxNudgesPerDay: { 3: number; 4: number };
   maxNudgeTierByAttention: { focused: Nudge; gap: Nudge; away: Nudge };   // 第 4 档是兜底提醒，不受这条限制，只受每日一条
-  minCooldownMs: number;
-  minEveryMs: number;
-  maxTriggersPerGoal: number;
   maxChiefSilenceHours: number;     // 超过这么久没醒，身体叫一次（§4.7 兜底心跳）
   maxToolCallsPerWake: number;      // 一次唤醒的工具调用上限
-  minTrialDays: number;             // 试用中的小目标多少天内不许改向；0 关掉
+  minTrialDays: number;             // 新小目标的试用期长度（只记在目标上，不再限制改向）
+  handStallMinutes: number;         // 手这么久没有任何进展才打断（工具调用、token 进账都算进展）
+  handMaxHours: number;             // 手跑这么久的绝对上限，防止真挂了还在跑
   consolidationAt: string;          // 每日整理的时刻，"HH:MM" 本地
   adversaryR2Rate: number;          // R2 动作被对手抽检的比例，0 到 1；R3 必过，R1 不过
   authorityCeiling: '' | Level;     // 阶段门：所有目标、全部能力的有效等级不超过它（阶段 II 只读起步用 L1）；空串即没有上限
@@ -164,12 +163,11 @@ export const DEFAULT_GUARD: GuardValues = {
   maxUrgentWakesPerDay: 6,
   maxNudgesPerDay: { 3: 3, 4: 1 },
   maxNudgeTierByAttention: { focused: 1, gap: 3, away: 3 },
-  minCooldownMs: 15 * 60_000,
-  minEveryMs: 60 * 60_000,
-  maxTriggersPerGoal: 5,
   maxChiefSilenceHours: 6,
   maxToolCallsPerWake: 80,
   minTrialDays: 3,
+  handStallMinutes: 20,
+  handMaxHours: 6,
   consolidationAt: '03:30',
   adversaryR2Rate: 0.5,
   authorityCeiling: '',
@@ -256,8 +254,14 @@ export interface Hand {
   disposed: boolean;                // 心智已处置（发条目、丢弃或续派）
   repo: string | null;              // worktree 从哪个仓库建的（多仓库工作区）
   dir?: string | null;              // copy：副本从哪个目录复制的（不是 git 仓库的目录）；read_only 且不在仓库里：它的工作目录（重启后接回要用）
+  verifyCmd?: string | null;        // 心智派手时声明的验证命令；有就按它验证，心跳兜底探测
+  scale?: HandScale | null;         // 手完成后身体算的改动规模与基线漂移（D 类事实）
+  baseSha?: string | null;          // 派手时出发点指向的 sha；手完成后核对它还在不在工作分支的历史里
   verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }
+
+// 一只手的改动规模（D 类：身体算好的事实，给心智判断粒度，不替它拦）
+export interface HandScale { files: number; insertions: number; deletions: number; baseSha: string | null; drift: string | null }
 
 // 手的隔离方式：worktree 是 git 仓库的独立副本；copy 是普通目录的副本（§6.1，2026-10-30）；read_only 只看不改
 export type HandIsolation = 'worktree' | 'read_only' | 'copy' | 'sidecar';   // sidecar：用户当前工作状态的只读快照（含未提交改动），只能跑测试、查文档，产物只能是发现（§2.3 旁路）

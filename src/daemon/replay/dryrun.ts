@@ -7,7 +7,6 @@ import { summarizeChanges } from '../hands.ts';
 import { describeVerification } from '../verify.ts';
 import { levelRank, DEFAULT_GOAL, ceilingAt, capLevel, levelDenial, type Ceiling } from '../record.ts';
 import { defaultAuthority } from '../tools/goals.ts';
-import { tooManyConcerns } from '../tools/hands.ts';
 import { failedTwinOf } from '../inbox.ts';
 import { parseRecipe, type Recipe } from '../landing/index.ts';
 import { reviewMemory } from '../memory-review.ts';
@@ -63,36 +62,15 @@ export class DryRun {
     return a;
   }
 
-  // 现在的 daemon 的约束，和 tools/hands.ts、inbox.ts 同一份判断：worktree 手一件事；落地失败的同类动作要 replaces 或先 drop
-  private constraints(tool: string, a: Record<string, unknown>): ToolResult | null {
-    if (tool === 'dispatch_hand') { const bundled = a.isolation === 'worktree' || a.isolation === 'copy' ? tooManyConcerns(String(a.what ?? '')) : null; return bundled ? { ok: false, rejected: bundled } : null; }
-    if (tool !== 'publish' || a.type !== 'decide') return null;
-    const action = a.action as Record<string, unknown> | null | undefined;
-    if (!action?.kind) return null;
-    const open = this.openDecidesAsOf().filter((i) => i.id !== a.replaces);
-    const twin = failedTwinOf(open, sketchRecipe(action));
-    return twin ? { ok: false, rejected: `收件箱里有一条用户 Y 过但落地失败的同类动作（${twin.id}「${twin.title.slice(0, 40)}」）：换个法子重端要带 replaces: "${twin.id}"，不打算再做就先 drop_item 它。一个意图只留一条` } : null;
+  // 现在的 daemon 的约束只剩形状类的：落地失败的同类动作现在由 inbox 自动 replaces，不再拒绝；派手不数 what 里的编号，也不看权威。
+  // 权威只管落地那一刻，回放里工具调用阶段没有可拦的，所以这里为空
+  private constraints(_tool: string, _a: Record<string, unknown>): ToolResult | null {
+    return null;
   }
 
-  // 权威（product-design §5.2）按原唤醒那一刻：worktree 手要 files_code L2；decide 的 R1 要 L2、R2/R3 要 L3
-  private authority(tool: string, a: Record<string, unknown>): ToolResult | null {
-    let need: { capability: Capability; level: Level; doing: string } | null = null;
-    if (tool === 'dispatch_hand' && (a.isolation === 'worktree' || a.isolation === 'copy')) need = { capability: 'files_code', level: 'L2', doing: `派 ${a.isolation} 的手去准备改动` };
-    if (tool === 'publish' && a.type === 'decide') {
-      const action = a.action as { kind?: string; undo_cmd?: string | null } | null | undefined;
-      if (action?.kind) {
-        const capability: Capability = action.kind === 'shell' ? 'terminal' : action.kind === 'http' ? 'browser' : action.kind === 'lark.send' ? 'messaging' : action.kind === 'agent' ? 'desktop_gui' : 'git';
-        const r1 = action.kind === 'git.branch.delete';
-        need = { capability, level: r1 ? 'L2' : 'L3', doing: `端出 ${r1 ? 'R1' : action.kind === 'shell' && action.undo_cmd ? 'R2' : 'R2 或 R3'} 的动作` };
-      } else if (a.hand_id) need = { capability: 'files_code', level: 'L2', doing: '端出 R1 的动作' };
-    }
-    if (!need) return null;
-    const goalId = (typeof a.goal_id === 'string' && a.goal_id) || (typeof a.hand_id === 'string' ? this.store.getHand(a.hand_id)?.goalId ?? null : null) || DEFAULT_GOAL;
-    const own = authorityAsOf(this.store, goalId, need.capability, this.at.toISOString());
-    const ceiling = ceilingAsOf(this.store, this.at);
-    const denied = levelDenial({ goalId, own, ceiling, level: capLevel(own, ceiling) }, need.capability, need.level, need.doing);
-    if (!denied) return null;
-    return { ok: false, rejected: `${denied}${tool === 'dispatch_hand' ? '。现在只能派 read_only 的手观察，或发 finding 建议' : ''}` };
+  // 权威只管落地那一刻：派手、端 decide 不再按等级拦，回放里也就没有这一档。保留空实现给以后落地层的检查用
+  private authority(_tool: string, _a: Record<string, unknown>): ToolResult | null {
+    return null;
   }
 
   // 原唤醒那一刻还开着的 decide：之后才被反应或撤掉的当作还开着；用户 Y 过但落地失败的从经历里认出来（旧库没有徽章）

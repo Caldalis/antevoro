@@ -122,8 +122,9 @@ test('用户 E 接手的 worktree 不被清扫，也不能被 discard_hand 清�
   const { CopyManager } = await import('../src/daemon/copydir.ts');
   const { Workspace } = await import('../src/daemon/workspace.ts');
   const hm = new HandManager({ store, appServer: {} as never, config: { models: { hand: { model: 'm', provider: 'p' } } } as never, copies: new CopyManager(join(repo, '..', 'cps'), () => []), worktrees: new WorktreeManager(join(repo, '..', 'wts'), () => [repo]), workspace: new Workspace([repo]), codexHome: '/tmp', charterPath: '/dev/null', bus, guard: new Guard(store), attention: () => 'away', log: () => {} });
-  (hm as unknown as { sweepStaleWorktrees: () => void }).sweepStaleWorktrees();
-  assert.equal(existsSync(wt), true, '清扫跳过用户接手的 worktree');
+  // 身体不再按钟点清扫 worktree（2026-11-16 B 组：清不清是心智的判断）；对账跑一遍，用户 E 接手的 worktree 仍然在
+  await hm.reconcile();
+  assert.equal(existsSync(wt), true, '对账不动用户接手的 worktree');
   const { discardHand } = await import('../src/daemon/tools/hands.ts');
   const r = await discardHand.handle({ hand_id: 'h-e', why: 'x' }, { store, hands: hm } as never);
   assert.equal(r.ok, false);
