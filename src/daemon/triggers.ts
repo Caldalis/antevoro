@@ -1,13 +1,23 @@
 import type { Trigger, Signal, When, GuardValues, SignalFilter } from '../shared/types.ts';
 import type { Store } from '../store/repo.ts';
 import type { WakesPort } from './tools/types.ts';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 // 触发器即数据（architecture-v3 §4.2）。两个来路：心智经 schedule_wake 写，daemon 校验；安装时的两条系统触发器。
 // 求值是纯函数，没有副作用，可以离线对历史信号重放。
+// state 与 script 两种（2026-11-17 补）：state 对 state/*.json 的一条断言，script 是心智写的谓词脚本（§4.5）。
+// 两者都是边沿触发：条件从"不成立"变"成立"才算一次，一直成立不会每个冷却期都叫醒；状态记在进程内，重启后重新武装。
 
 export interface TriggerMatch { triggerId: string; reason: string; deliver: string; coalesceMs: number; salience: 0 | 1 | 2 | 3 }
 
-export function matchTriggers(triggers: Trigger[], now: Date, signals: Signal[]): TriggerMatch[] {
+export interface TriggerEvalCtx {
+  stateDir: string | null;                                            // state/*.json 的位置；null 即 state 触发器一律不成立
+  scripts: Map<string, { fire: boolean; salience: 0 | 1 | 2 | 3; note: string }>;   // 本轮脚本求值结果，由 tick 跑完后递进来
+  edges: Map<string, boolean>;                                        // 每种触发器的上一次求值：边沿触发用
+}
+
+export function matchTriggers(triggers: Trigger[], now: Date, signals: Signal[], ctx?: TriggerEvalCtx): TriggerMatch[] {
   const matches: TriggerMatch[] = [];
   const nowMs = now.getTime();
   for (const t of triggers) {
@@ -15,13 +25,13 @@ export function matchTriggers(triggers: Trigger[], now: Date, signals: Signal[])
     if (t.lastFiredAt && nowMs - new Date(t.lastFiredAt).getTime() < t.cooldownMs) continue;
     if (t.expiresAt && new Date(t.expiresAt).getTime() < nowMs) continue;
     if (t.maxFires !== null && t.fires >= t.maxFires) continue;
-    const hit = checkWhen(t, now, signals);
+    const hit = checkWhen(t, now, signals, ctx);
     if (hit) matches.push({ triggerId: t.id, reason: `${t.why}（${hit.detail}）`, deliver: t.deliver, coalesceMs: t.coalesceMs, salience: hit.salience });
   }
   return matches;
 }
 
-function checkWhen(t: Trigger, now: Date, signals: Signal[]): { detail: string; salience: 0 | 1 | 2 | 3 } | null {
+function checkWhen(t: Trigger, now: Date, signals: Signal[], ctx?: TriggerEvalCtx): { detail: string; salience: 0 | 1 | 2 | 3 } | null {
   const when = t.when;
   const nowMs = now.getTime();
   if ('at' in when) {
@@ -48,7 +58,46 @@ function checkWhen(t: Trigger, now: Date, signals: Signal[]): { detail: string; 
     }
     return null;
   }
-  return null;   // cron / state / script：v3.3 未实现，validateTrigger 不放进来
+  if ('state' in when) {
+    if (!ctx) return null;
+    const { found, value } = resolveState(ctx.stateDir, when.state.query);
+    const holds = found && sameJson(value, when.state.expect);
+    const was = ctx.edges.get(t.id) ?? false;
+    ctx.edges.set(t.id, holds);
+    if (!holds || was) return null;
+    return { detail: `状态 ${when.state.query} = ${JSON.stringify(value).slice(0, 120)}`, salience: 1 };
+  }
+  if ('script' in when) {
+    if (!ctx) return null;
+    const r = ctx.scripts.get(t.id);
+    if (!r) return null;
+    const was = ctx.edges.get(t.id) ?? false;
+    ctx.edges.set(t.id, r.fire);
+    if (!r.fire || was) return null;
+    return { detail: r.note ? `脚本：${r.note.slice(0, 120)}` : '脚本说了要醒', salience: r.salience };
+  }
+  return null;
+}
+
+// 状态断言：query 形如 "lark:calendar.ok"（state/lark.json 的 calendar.ok）；找不到文件或路径就是"不成立"
+function resolveState(stateDir: string | null, query: string): { found: boolean; value: unknown } {
+  if (!stateDir) return { found: false, value: undefined };
+  const i = query.indexOf(':');
+  if (i <= 0) return { found: false, value: undefined };
+  const file = join(stateDir, `${query.slice(0, i).replace(/[^\w.-]/g, '')}.json`);
+  if (!existsSync(file)) return { found: false, value: undefined };
+  let v: unknown;
+  try { v = JSON.parse(readFileSync(file, 'utf8')); } catch { return { found: false, value: undefined }; }
+  for (const seg of query.slice(i + 1).split('.').filter(Boolean)) {
+    if (v === null || typeof v !== 'object') return { found: false, value: undefined };
+    v = (v as Record<string, unknown>)[seg];
+    if (v === undefined) return { found: false, value: undefined };
+  }
+  return { found: true, value: v };
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  try { return JSON.stringify(a) === JSON.stringify(b); } catch { return false; }
 }
 
 // 周期触发的下一次到期：有锚点按锚点对齐，没有按创建时间；已触发过则从上次起算
@@ -98,16 +147,17 @@ export function coalesce(matches: TriggerMatch[]): Array<{ deliver: string; trig
 
 export interface ScheduleInput { when: unknown; why: string; goalId: string | null; expiresAt: string | null; maxFires: number | null; cooldownMs: number | null }
 
-export function validateTrigger(input: ScheduleInput, guard: GuardValues, store: Store, now: Date): { ok: true; trigger: Trigger } | { ok: false; rejected: string } {
+export function validateTrigger(input: ScheduleInput, guard: GuardValues, store: Store, now: Date): { ok: true; trigger: Trigger; scriptCode: string | null } | { ok: false; rejected: string } {
   const bad = (rejected: string) => ({ ok: false as const, rejected });
   if (!input.why?.trim()) return bad('why 必填');
   const w = input.when as Record<string, unknown> | null;
   if (!w || typeof w !== 'object') return bad('when 必须是对象');
   const keys = ['at', 'every', 'signal', 'cron', 'state', 'script'].filter((k) => k in w);
-  if (keys.length !== 1) return bad('when 必须且只能有 at、every、signal 之一');
-  if (keys[0] === 'cron' || keys[0] === 'state' || keys[0] === 'script') return bad(`when.${keys[0]} 在 v3.3 还不支持；周期用 every 加 anchor 表达`);
+  if (keys.length !== 1) return bad('when 必须且只能有 at、every、signal、state、script 之一');
+  if (keys[0] === 'cron') return bad('when.cron 还不支持；周期用 every 加 anchor 表达');
   let when: When;
   let maxFires = input.maxFires;
+  let scriptCode: string | null = null;
   if (keys[0] === 'at') {
     const t = new Date(String(w.at));
     if (Number.isNaN(t.getTime())) return bad('when.at 不是合法 ISO 时间');
@@ -123,6 +173,24 @@ export function validateTrigger(input: ScheduleInput, guard: GuardValues, store:
       anchor = a.toISOString();
     }
     when = { every: String(w.every), anchor };
+  } else if (keys[0] === 'state') {
+    const s = w.state as Record<string, unknown> | null;
+    if (!s || typeof s !== 'object') return bad('when.state 要像 {"query": "lark:calendar.ok", "expect": true}');
+    const q = String(s.query ?? '');
+    if (!/^[\w.-]+:.+$/.test(q)) return bad('when.state.query 要形如 "lark:calendar.ok"（state/<名>.json 里的一条路径，点在键上用 .）');
+    if (!('expect' in s)) return bad('when.state.expect 必填：要等的值（true、数字、字符串）');
+    when = { state: { query: q, expect: s.expect } };
+  } else if (keys[0] === 'script') {
+    const s = w.script as Record<string, unknown> | null;
+    if (!s || typeof s !== 'object') return bad('when.script 要像 {"code": "…", "every": "6h"}');
+    const code = typeof s.code === 'string' ? s.code.trim() : '';
+    if (!code) return bad('when.script.code 必填：一段 TS/JS 谓词，stdout 输出一行 JSON {"fire": boolean, "salience": 1, "note": "…"}');
+    if (code.length > 20_000) return bad('脚本太长（上限 20000 字符）');
+    if (/\b(child_process|execSync|spawnSync|exec\()/.test(code)) return bad('脚本不许起进程（child_process/exec）；它只能读 state、读工作区文件、算，然后输出一行 JSON');
+    const ms = parseDuration(String(s.every ?? '15m'));
+    if (!ms || ms < 60_000) return bad('when.script.every 要像 "15m"、"6h"（不低于 1 分钟）');
+    when = { script: { path: '', every: String(s.every ?? '15m') } };
+    scriptCode = code;
   } else {
     const s = w.signal as Record<string, unknown> | null;
     if (!s || typeof s !== 'object' || !s.type) return bad('when.signal 必须带 type');
@@ -146,12 +214,13 @@ export function validateTrigger(input: ScheduleInput, guard: GuardValues, store:
   }
   const cooldown = keys[0] === 'at' ? 0 : Math.max(input.cooldownMs ?? 15 * 60_000, 60_000);
   return {
-    ok: true,
+    ok: true as const,
     trigger: {
       id: `trg-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`, by: 'chief', goalId: input.goalId ?? null, why: input.why.trim(),
       when, deliver: 'chief', coalesceMs: 60_000, cooldownMs: cooldown, maxFires: maxFires ?? null, expiresAt: input.expiresAt ?? null,
       tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     },
+    scriptCode,
   };
 }
 
@@ -159,14 +228,24 @@ export class TriggerPort implements WakesPort {
   private store: Store;
   private guard: () => GuardValues;
   private now: () => Date;
-  constructor(store: Store, guard: () => GuardValues, now: () => Date) { this.store = store; this.guard = guard; this.now = now; }
+  private home: string | null;
+  constructor(store: Store, guard: () => GuardValues, now: () => Date, home: string | null = null) { this.store = store; this.guard = guard; this.now = now; this.home = home; }
 
   schedule(input: ScheduleInput) {
     const r = validateTrigger(input, this.guard(), this.store, this.now());
     if (!r.ok) return r;
-    this.store.insertTrigger(r.trigger);
-    this.store.appendEpisode({ ts: this.now().toISOString(), kind: 'system', refId: r.trigger.id, text: `心智约了下次醒 ${r.trigger.id}：${JSON.stringify(r.trigger.when)}。为什么：${r.trigger.why}`, meta: {} });
-    return { ok: true as const, triggerId: r.trigger.id, when: r.trigger.when, cooldownMs: r.trigger.cooldownMs };
+    const trigger = r.trigger;
+    // script 触发器：先把代码落到 triggers/<id>.ts，再把路径写进 when；写失败就整个拒掉，不留半条
+    if (r.scriptCode && 'script' in trigger.when) {
+      if (!this.home) return { ok: false as const, rejected: 'script 触发器需要数据目录（home）' };
+      const dir = join(this.home, 'triggers');
+      const path = join(dir, `${trigger.id}.ts`);
+      try { mkdirSync(dir, { recursive: true }); writeFileSync(path, r.scriptCode); } catch (e) { return { ok: false as const, rejected: `脚本没写下来：${e instanceof Error ? e.message : e}` }; }
+      trigger.when = { script: { path, every: trigger.when.script.every } };
+    }
+    this.store.insertTrigger(trigger);
+    this.store.appendEpisode({ ts: this.now().toISOString(), kind: 'system', refId: trigger.id, text: `心智约了下次醒 ${trigger.id}：${JSON.stringify(trigger.when)}。为什么：${trigger.why}`, meta: {} });
+    return { ok: true as const, triggerId: trigger.id, when: trigger.when, cooldownMs: trigger.cooldownMs };
   }
 
   cancel(triggerId: string, why: string) {

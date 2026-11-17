@@ -6,9 +6,9 @@ import { obj, str, num } from './types.ts';
 export const scheduleWake: ToolDef = {
   spec: {
     type: 'function', name: 'schedule_wake',
-    description: '约下次醒。when 四选一：{"at": ISO 时间} 一次；{"every": "7d"|"6h"|"30m", "anchor"?: ISO} 周期；{"signal": {"type": "ci.failed", "source"?: "ci", "min_salience"?: 2}} 某种信号出现时；{"cron": "0 9 * * 1", "tz": "Asia/Shanghai"} 暂不支持。必须有 why；必须有 expires_at 或 max_fires 或挂在活跃目标上。',
+    description: '约下次醒。when 五选一：{"at": ISO 时间} 一次；{"every": "7d"|"6h"|"30m", "anchor"?: ISO} 周期；{"signal": {"type": "ci.failed", "source"?: "ci", "min_salience"?: 2}} 某种信号出现时；{"state": {"query": "lark:calendar.ok", "expect": true}} state/<名>.json 里一条路径等于某值时（边沿触发，一直成立只醒一次）；{"script": {"code": "…", "every": "6h"}} 你自己写的谓词，在只读无网沙箱里跑，stdout 输出一行 JSON {"fire": boolean, "salience": 1, "note": "…"}，条件从不成立变成立才醒。脚本只能读不能动，不许起进程，失败三次自动禁用并在收件箱留一条状态。必须有 why。',
     inputSchema: obj({
-      when: { type: 'object', description: 'at / every / signal 之一', additionalProperties: true },
+      when: { type: 'object', description: 'at / every / signal / state / script 之一', additionalProperties: true },
       why: str('为什么要在那时候醒'),
       goal_id: str('挂在哪个目标上；目标归档则触发器随之禁用'),
       expires_at: str('ISO 时间，过期自动禁用'),

@@ -105,16 +105,16 @@ test('接不回线程：worktree 的手标 lost 并保留 worktree，只读的�
   store.close();
 });
 
-test('超时从接回那一刻重新算：跑了 30 分钟被重启、接回后 20 分钟不算超时', async () => {
+test('超时从接回那一刻重新算：跑了 30 分钟被重启、接回后 19 分钟不算超时', async () => {
   const { store, hm, fake } = setup();
   store.insertHand(hand('h-long', { startedAt: minutesAgo(30) }));
   await hm.reconcile(true);
   assert.equal(store.getHand('h-long')?.state, 'working');
   const realNow = Date.now;
-  Date.now = () => realNow() + 20 * 60_000;
+  Date.now = () => realNow() + 19 * 60_000;
   try {
     await hm.reconcile();
-    assert.equal(store.getHand('h-long')?.state, 'working', '按派出时刻算已 50 分钟，按接回算 20 分钟');
+    assert.equal(store.getHand('h-long')?.state, 'working', '按派出时刻算已 49 分钟，按接回算 19 分钟');
     Date.now = () => realNow() + 46 * 60_000;
     await hm.reconcile();
     assert.equal(store.getHand('h-long')?.state, 'failed');

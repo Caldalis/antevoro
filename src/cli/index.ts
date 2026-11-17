@@ -14,6 +14,7 @@ import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
 import type { InboxItem } from '../shared/types.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
 import { renderStatus } from './status.ts';
+import { renderOverview } from './overview.ts';
 import { runDoctor } from './doctor.ts';
 import { zshHook } from './hook.ts';
 import { renderConfirm, readConfirmLetter } from './confirm.ts';
@@ -193,6 +194,13 @@ function status(): void {
   console.log(renderStatus(store, cfg));
   const ws = new Workspace(workspaceRoots(cfg.workspaces.roots));
   console.log(`工作区：${ws.describe()}；仓库 ${ws.repos().map((r) => r.name).join('、') || '（没有）'}`);
+  store.close();
+}
+
+function overview(): void {
+  const store = openStore();
+  const cfg = loadConfig(ANTEVORO_HOME);
+  console.log(renderOverview(store, cfg));
   store.close();
 }
 
@@ -519,6 +527,7 @@ switch (command) {
   case 'service': serviceCmd(sub); break;
   case 'metrics': metrics(sub); break;
   case 'status': status(); break;
+  case 'overview': overview(); break;
   case 'doctor': await doctor(); break;
   case 'hook':
     if (sub !== 'zsh') { console.log('用法：eval "$(antevoro hook zsh)"'); process.exit(1); }
@@ -555,6 +564,7 @@ switch (command) {
   lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
   stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）
+  overview                总览一页：目标与战绩、手、收件箱、下次会醒、近 7 天的账、工作区
   doctor                  体检：密钥、网关、常驻、socket、梯子每一档的接线、钩子挂载、菜单栏读者、工作区，断了的给出接上的命令
   hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
   memory search <词>      查事实与经验；memory show <id> 看版本链；memory review 记忆的账（久没回想、来源失效、疑似矛盾、取代链、体积）

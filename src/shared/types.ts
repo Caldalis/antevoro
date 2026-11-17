@@ -32,7 +32,7 @@ export type When =
   | { every: string; anchor: string | null }
   | { cron: string; tz: string }
   | { signal: { source: string | null; type: string; filter: SignalFilter[] | null; minSalience: number | null } }
-  | { state: { query: string; expect: string } }
+  | { state: { query: string; expect: unknown } }
   | { script: { path: string; every: string } };
 
 export interface Trigger {

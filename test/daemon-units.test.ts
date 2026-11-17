@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Store } from '../src/store/repo.ts';
 import { Guard, nextLocalTime } from '../src/daemon/guard.ts';
-import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce } from '../src/daemon/triggers.ts';
+import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce, TriggerPort } from '../src/daemon/triggers.ts';
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -13,7 +13,7 @@ import { validateBranchDelete, executeRecipe, parseRecipe } from '../src/daemon/
 import { applyReactions } from '../src/daemon/reactions.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { tmp } from './support/tmp.ts';
 import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
@@ -71,6 +71,45 @@ test('validateTrigger：why、when 形状、过去的时间、cron 拒绝；周�
   ensureStoreDefaults(store, new Guard(store), now);
   const goal = store.getGoal(DEFAULT_GOAL_ID)!;
   for (let i = 0; i < 3; i++) assert.ok(v({ when: { every: '1d' }, goalId: goal.id }).ok, `第 ${i + 1} 条`);
+});
+
+test('state 与 script 触发器：形状校验、边沿触发、脚本落盘（2026-11-17）', () => {
+  const { dir, store } = fresh();
+  const now = new Date('2026-11-17T10:00:00Z');
+  const g = { ...DEFAULT_GUARD };
+  const v = (when: unknown) => validateTrigger({ when, why: 'w', goalId: null, expiresAt: null, maxFires: null, cooldownMs: 0 }, g, store, now);
+  // 形状
+  assert.equal(v({ state: { query: 'lark', expect: true } }).ok, false, 'query 要带冒号');
+  assert.equal(v({ state: { query: 'lark:calendar.ok' } }).ok, false, 'expect 必填');
+  assert.equal(v({ state: { query: 'lark:calendar.ok', expect: true } }).ok, true);
+  assert.equal(v({ script: { code: 'x' } }).ok, true, 'every 有默认值，code 非空就能写');
+  assert.equal(v({ script: { code: "const {execSync} = require('child_process'); execSync('ls')" } }).ok, false, '不许起进程');
+  const scriptOk = v({ script: { code: 'console.log(JSON.stringify({fire:true}))', every: '6h' } });
+  assert.ok(scriptOk.ok && scriptOk.scriptCode?.includes('fire'));
+  // 边沿：state 从假变真才触发一次
+  const stateDir = join(dir, 'state');
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, 'lark.json'), JSON.stringify({ calendar: { ok: true } }));
+  const st = trg({ state: { query: 'lark:calendar.ok', expect: true } });
+  const ctx = { stateDir, scripts: new Map(), edges: new Map<string, boolean>() };
+  assert.equal(matchTriggers([st], now, [], ctx).length, 1, '第一次成立就触发');
+  assert.equal(matchTriggers([st], now, [], ctx).length, 0, '一直成立不再触发');
+  writeFileSync(join(stateDir, 'lark.json'), JSON.stringify({ calendar: { ok: false } }));
+  assert.equal(matchTriggers([st], now, [], ctx).length, 0);
+  writeFileSync(join(stateDir, 'lark.json'), JSON.stringify({ calendar: { ok: true } }));
+  assert.equal(matchTriggers([st], now, [], ctx).length, 1, '落下去又起来，再触发一次');
+  // 脚本结果由 tick 递进来，同样是边沿
+  const sc = trg({ script: { path: '/tmp/x.ts', every: '6h' } });
+  const sctx = { stateDir: null, scripts: new Map([[sc.id, { fire: true, salience: 2 as const, note: '依赖里有已知漏洞' }]]), edges: new Map<string, boolean>() };
+  const m = matchTriggers([sc], now, [], sctx);
+  assert.equal(m.length, 1); assert.ok(m[0]!.reason.includes('依赖里有已知漏洞')); assert.equal(m[0]!.salience, 2);
+  assert.equal(matchTriggers([sc], now, [], sctx).length, 0);
+  // TriggerPort 把代码落到 triggers/<id>.ts
+  const home = join(dir, 'home');
+  const port = new TriggerPort(store, () => g, () => now, home);
+  const r = port.schedule({ when: { script: { code: 'console.log(1)', every: '1h' } }, why: 'w', goalId: null, expiresAt: null, maxFires: null, cooldownMs: null });
+  assert.ok(r.ok && 'script' in r.when && existsSync(r.when.script.path));
+  assert.ok(r.ok && 'script' in r.when && readFileSync(r.when.script.path, 'utf8') === 'console.log(1)');
 });
 
 test('守卫：真实计数、心跳、安静时段、config 覆盖与表优先', () => {
