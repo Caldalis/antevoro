@@ -32,7 +32,7 @@ test('迁移 v1 → 现行：补列、reports 放宽、items 外键仍指向 rep
   const path = v1Db();
   const store = new Store(path);
   const raw = store.raw();
-  assert.equal(raw.pragma('user_version', { simple: true }), 12);
+  assert.equal(raw.pragma('user_version', { simple: true }), 13);
   const itemsSql = (raw.prepare(`SELECT sql FROM sqlite_master WHERE name='items'`).get() as { sql: string }).sql;
   assert.ok((raw.prepare(`PRAGMA table_info(items)`).all() as Array<{ name: string }>).some((c) => c.name === 'undone_at'), 'v4 补了 undone_at');
   assert.ok((raw.prepare(`PRAGMA table_info(hands)`).all() as Array<{ name: string }>).some((c) => c.name === 'verification'), 'v4 补了 hands.verification');
@@ -81,5 +81,29 @@ test('修复被 v2 迁移改坏的库：items 指向 reports_v1 时重建', () =
   assert.equal(store.getItem('item-1')?.reportId, 'rep-1', '数据搬过来了');
   store.insertItem({ id: 'item-2', type: 'status', goalId: null, reportId: null, handId: null, status: 'published', title: 'ok', detail: null, source: null, badges: [], rLevel: null, capability: null, options: null, whyNow: null, nudge: 0, landing: null, undo: null, createdAt: '', publishedAt: null, reaction: null, reactedAt: null });
   assert.equal(store.listItems().length, 2);
+  store.close();
+});
+
+test('迁移 v12 → v13：旧条目的档位算已投、还开着的按之后第一次看收件箱算看到、压后的捞出时限', () => {
+  const path = join(tmp('mig13'), 's.sqlite');
+  const seed = new Store(path);
+  const raw = seed.raw();
+  for (const c of ['delivered', 'seen_at', 'see_by', 'nudged_at', 'held_until']) raw.exec(`ALTER TABLE items DROP COLUMN ${c}`);
+  const ins = raw.prepare(`INSERT INTO items (id, type, status, title, detail, badges, nudge, reaction, reacted_at, created_at, published_at) VALUES (?, 'finding', ?, 't', ?, '[]', ?, ?, ?, ?, ?)`);
+  ins.run('i-open', 'published', null, 2, null, null, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z');
+  ins.run('i-unseen', 'published', null, 1, null, null, '2026-11-03T00:00:00.000Z', '2026-11-03T00:00:00.000Z');
+  ins.run('i-reacted', 'reacted', null, 1, 'C', '2026-11-01T05:00:00.000Z', '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z');
+  ins.run('i-held', 'held', '细节\n\n（压到 2026-11-06T10:00:00.000Z：等门解除）', 0, null, null, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z');
+  raw.prepare(`INSERT INTO signals (id, ts, source, type, payload, salience) VALUES ('s1', '2026-11-02T09:00:00.000Z', 'user', 'inbox.read', '{}', 0)`).run();
+  raw.pragma('user_version = 12');
+  seed.close();
+
+  const store = new Store(path);
+  assert.equal(store.raw().pragma('user_version', { simple: true }), 13);
+  const open = store.getItem('i-open')!;
+  assert.equal(open.delivered, 2); assert.equal(open.seenAt, '2026-11-02T09:00:00.000Z'); assert.equal(open.nudgedAt, '2026-11-01T00:00:00.000Z');
+  assert.equal(store.getItem('i-unseen')!.seenAt, null, '发布之后没人看过收件箱');
+  assert.equal(store.getItem('i-reacted')!.seenAt, '2026-11-01T05:00:00.000Z', '反应过的至少在反应那一刻看到了');
+  assert.equal(store.getItem('i-held')!.heldUntil, '2026-11-06T10:00:00.000Z');
   store.close();
 });

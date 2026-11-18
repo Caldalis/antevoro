@@ -1,0 +1,225 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
+import { Store } from '../src/store/repo.ts';
+import { Guard } from '../src/daemon/guard.ts';
+import { Inbox } from '../src/daemon/inbox.ts';
+import { Workspace } from '../src/daemon/workspace.ts';
+import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
+import { renderMenubar } from '../src/daemon/menubar.ts';
+import { introspect } from '../src/daemon/introspection.ts';
+import type { InboxItem } from '../src/shared/types.ts';
+
+// 投递队列（D70）。真实运行 20 天：16 次发布 9 次落在专注、第 3 档 0 次、一条安全修复等了 255 小时没人看到。
+// 根子是投递绑死在发布那一刻、截断了就算了。这里钉住：差的那截等空档补、看过就不再投、没看到不算被无视。
+
+function setup(start: 'focused' | 'gap' | 'away' = 'focused') {
+  const dir = tmp('delivery');
+  const store = new Store(join(dir, 's.sqlite'));
+  const guard = new Guard(store);
+  ensureStoreDefaults(store, guard, new Date());
+  const loud: Array<{ id: string; tier: number; others: number }> = [];
+  const state = { attention: start as 'focused' | 'gap' | 'away', halted: false };
+  const nudger = { deliver: (i: InboxItem, tier: number, others = 0) => { loud.push({ id: i.id, tier, others }); } };
+  const inbox = new Inbox({ store, guard, attention: () => state.attention, workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {}, nudger: nudger as never, halted: () => state.halted, cli: '/opt/antevoro/bin/antevoro' });
+  const file = (name: string) => readFileSync(join(dir, 'state', name), 'utf8');
+  const base = { detail: null, whyNow: '为什么现在', goalId: DEFAULT_GOAL_ID, handId: null, source: 'chief', memoryIds: [] };
+  const pub = async (title: string, nudge: number, extra: Record<string, unknown> = {}) => { const r = await inbox.publish({ ...base, type: 'finding', title, nudge, ...extra }); assert.ok(r.ok, JSON.stringify(r)); return r.itemId; };
+  const later = (min: number) => new Date(Date.now() + min * 60_000);
+  return { dir, store, inbox, loud, state, file, pub, later };
+}
+
+test('投递：专注时先投到第 1 档，差的那截在下一个空档补投；一个空档只响一次；看过就不再投', async () => {
+  const { store, inbox, loud, state, pub, later } = setup('focused');
+  const a = await pub('安全修复备好了', 3);
+  const b = await pub('文档有六处对不上', 3);
+  assert.deepEqual([store.getItem(a)!.delivered, store.getItem(b)!.delivered], [1, 1]);
+  assert.equal(loud.length, 0, '专注时不响');
+
+  inbox.delivery.settle(later(30));
+  assert.equal(loud.length, 0, '还在专注：不补');
+
+  state.attention = 'gap';   // 回来、解锁、开终端
+  inbox.delivery.settle(later(31));
+  assert.deepEqual(loud, [{ id: a, tier: 3, others: 1 }], '先发的那条响一次，带上"还有 1 条没看过"');
+  assert.equal(store.getItem(a)!.delivered, 3);
+  inbox.delivery.settle(later(32));
+  assert.equal(loud.length, 1, '同一个空档不响第二次');
+  assert.equal(store.getItem(b)!.delivered, 2, '另一条先到不响的第 2 档');
+
+  inbox.delivery.settle(later(40));
+  assert.deepEqual(loud[1], { id: b, tier: 3, others: 1 }, '下一个空档轮到它');
+
+  const c = await pub('第三条', 3);
+  assert.equal(store.getItem(c)!.delivered, 2, '刚响过：这条先到第 2 档');
+  inbox.delivery.markSeen(later(41));
+  inbox.delivery.settle(later(50));
+  assert.equal(loud.length, 2, '用户看过收件箱了，不再为它响');
+  store.close();
+});
+
+test('投递：四档各有各的出口——0 不亮菜单栏，1 进菜单栏的数，2 进终端那一行，看过那一行就清', async () => {
+  const { inbox, state, file, pub, later } = setup('focused');
+  await pub('只进收件箱的', 0);
+  assert.equal(file('badge.txt'), '', '第 0 档不进菜单栏的数');
+  assert.equal(file('line.txt'), '');
+  assert.match(file('menubar.txt'), /^✓ \| sfimage=tray sfcolor=gray\n---\n· \[发现\] 只进收件箱的/, '但点开菜单能看到它，带一个点表示没亮过');
+
+  await pub('菜单栏那档的', 1);
+  assert.equal(file('badge.txt'), 'antevoro 收件箱：1 发现（antevoro inbox）\n');
+  assert.equal(file('line.txt'), '', '第 1 档不进终端那一行');
+  assert.match(file('menubar.txt'), /^1 \| sfimage=tray\.full\.fill/);
+
+  await pub('空档一行的', 2);
+  assert.equal(file('line.txt'), '', '专注时第 2 档先到 1');
+  state.attention = 'gap';
+  inbox.renderBadge();
+  assert.equal(file('line.txt'), 'antevoro：1 发现等你看（菜单栏图标，或 antevoro inbox）\n');
+  assert.equal(file('badge.txt'), 'antevoro 收件箱：2 发现（antevoro inbox）\n');
+
+  inbox.delivery.markSeen(later(1));
+  inbox.renderBadge();
+  assert.equal(file('line.txt'), '', '看过了，那一行不再打');
+  assert.equal(file('badge.txt'), 'antevoro 收件箱：2 发现（antevoro inbox）\n', '菜单栏的数还在：没反应的还等着');
+  assert.match(file('alive'), /^\d{4}-\d\d-\d\dT/);
+});
+
+test('投递：see_by 到点还没看到，下一个空档按第 3 档投一次；看到过就不投；不是时间的被拒', async () => {
+  const { store, inbox, loud, state, pub, later } = setup('focused');
+  const due = later(60).toISOString();
+  const a = await pub('同事要的表今天截止', 1, { seeBy: due });
+  const seen = await pub('另一条也有时限', 1, { seeBy: due });
+  store.updateItem(seen, { seenAt: later(5).toISOString() });
+  state.attention = 'gap';
+  inbox.delivery.settle(later(30));
+  assert.equal(loud.length, 0, '还没到时限');
+  inbox.delivery.settle(later(61));
+  assert.deepEqual(loud.map((l) => [l.id, l.tier]), [[a, 3]], '到时限、没看到的那条响；看到过的不响');
+  assert.equal(store.getItem(a)!.nudge, 1, '心智给的档没被改写');
+  const bad = await inbox.publish({ detail: null, whyNow: 'w', goalId: null, handId: null, source: 'chief', memoryIds: [], type: 'finding', title: 'x', nudge: 1, seeBy: '明天下午' });
+  assert.ok(!bad.ok && /see_by/.test(bad.rejected));
+  store.close();
+});
+
+test('投递：每天第 3 档用完的不丢，第二天空档接着投', async () => {
+  const { store, inbox, loud, pub, later } = setup('gap');
+  for (let i = 0; i < 3; i++) { await pub(`第 ${i} 条`, 3); inbox.delivery.settle(later(10 * (i + 1))); }
+  assert.equal(loud.length, 3, '今天三次用完');
+  const d = await pub('第四条', 3);
+  inbox.delivery.settle(later(60));
+  assert.equal(store.getItem(d)!.delivered, 2);
+  assert.equal(store.getItem(d)!.nudge, 3, '想要的档还记着');
+  inbox.delivery.settle(later(24 * 60 + 60));
+  assert.equal(store.getItem(d)!.delivered, 3, '第二天补上');
+  store.close();
+});
+
+test('压后：到点身体放回收件箱重新投；用户说以后再说的由心智用 nudge_item 端回来', async () => {
+  const { store, inbox, file, pub, later } = setup('focused');
+  const a = await pub('等门解除再说', 1);
+  const r = inbox.hold(a, later(60).toISOString(), '现在端也做不了');
+  assert.ok(r.ok);
+  inbox.renderBadge();
+  assert.equal(file('badge.txt'), '');
+  assert.match(file('menubar.txt'), /压后的 1 条\n--\[发现\] 等门解除再说（到 /);
+  inbox.delivery.settle(later(30));
+  assert.equal(store.getItem(a)!.status, 'held');
+  inbox.delivery.settle(later(61));
+  const back = store.getItem(a)!;
+  assert.equal(back.status, 'published'); assert.equal(back.heldUntil, null); assert.equal(back.delivered, 1);
+  inbox.renderBadge();
+  assert.equal(file('badge.txt'), 'antevoro 收件箱：1 发现（antevoro inbox）\n');
+
+  store.updateItem(a, { status: 'held', reaction: 'L', reactedAt: later(62).toISOString(), heldUntil: null });   // 用户 L
+  inbox.delivery.settle(later(24 * 60));
+  assert.equal(store.getItem(a)!.status, 'held', '没有时限的不会自己回来');
+  const n = inbox.nudge(a, 2, undefined, '他刚合完相关的分支，现在是时候');
+  assert.ok(n.ok && n.wanted === 2 && n.delivered === 1 && /下一个空档/.test(String(n.note)));
+  const again = store.getItem(a)!;
+  assert.equal(again.status, 'published'); assert.equal(again.reaction, null); assert.equal(again.whyNow, '他刚合完相关的分支，现在是时候');
+  store.close();
+});
+
+test('nudge_item：没看到的往上调；看过之后重新定档算一次新的问；关掉的不能再投；旁路的最高第 2 档', async () => {
+  const { store, inbox, loud, state, pub, later } = setup('focused');
+  const a = await pub('没人看到的发现', 0);
+  inbox.delivery.markSeen(later(1));
+  state.attention = 'gap';
+  const up = inbox.nudge(a, 3, later(120).toISOString(), '今天截止');
+  assert.ok(up.ok && up.delivered === 3, '看过也照投：这是心智新的一次问');
+  assert.deepEqual(loud.map((l) => l.tier), [3]);
+  assert.equal(store.getItem(a)!.seeBy, later(120).toISOString().slice(0, 16) + store.getItem(a)!.seeBy!.slice(16));
+  assert.ok(!inbox.nudge(a, 1, 'not-a-date', 'x').ok);
+  store.updateItem(a, { status: 'reacted', reaction: 'C' });
+  assert.match((inbox.nudge(a, 3, undefined, 'x') as { rejected: string }).rejected, /已经 C/);
+  const s = await pub('旁路看到的', 1);
+  store.updateItem(s, { badges: ['旁路'] });
+  const capped = inbox.nudge(s, 4, undefined, 'x');
+  assert.ok(capped.ok && capped.wanted === 2);
+  store.close();
+});
+
+test('看到：收件箱看全部、菜单栏只算列出来的；状态类看过即关；直接插进库的状态条目下一次渲染就进菜单栏', async () => {
+  const { store, inbox, file, pub, later } = setup('focused');
+  for (let i = 0; i < 13; i++) await pub(`发现 ${String(i).padStart(2, '0')}`, 1);
+  const ts = new Date().toISOString();
+  store.insertItem({ id: 'item-status', type: 'status', goalId: null, reportId: null, handId: null, status: 'published', title: '心智连不上模型', detail: null, source: 'daemon', badges: [], rLevel: null, capability: null, options: null, whyNow: 'w', nudge: 1, landing: null, undo: null, createdAt: ts, publishedAt: ts, reaction: null, reactedAt: null });
+  inbox.renderBadge();
+  assert.equal(store.getItem('item-status')!.delivered, 1, '身体自己放的状态条目也走投递');
+  assert.match(file('badge.txt'), /13 发现，1 状态/);
+  assert.match(file('menubar.txt'), /还有 2 条没列出来/);
+  assert.equal(inbox.delivery.markSeen(later(1), 'menu'), 12);
+  const open = store.listItems({ status: ['published'] });
+  assert.equal(open.filter((i) => i.seenAt).length, 12);
+  assert.equal(store.getItem('item-status')!.status, 'published', '状态条目排在最后，没列出来就不算看过');
+  inbox.delivery.markSeen(later(2), 'all');
+  assert.equal(store.getItem('item-status')!.reaction, 'seen');
+  assert.equal(store.listItems({ status: ['published'] }).every((i) => i.seenAt), true);
+  store.close();
+});
+
+test('菜单栏：每类条目带能点的反应；R3 走终端 confirm；标题里的竖线、换行、开头的横线不破坏格式', () => {
+  const now = new Date().toISOString();
+  const item = (p: Partial<InboxItem>): InboxItem => ({ id: 'item-x', type: 'finding', goalId: null, reportId: null, handId: null, status: 'published', title: 't', detail: null, source: null, badges: [], rLevel: null, capability: null, options: null, whyNow: null, nudge: 1, delivered: 1, landing: null, undo: null, createdAt: now, publishedAt: now, reaction: null, reactedAt: null, ...p });
+  const merge = JSON.stringify({ kind: 'git.merge', repo: '/r', worktree: '/w', branch: 'work/a', into: 'main' });
+  const out = renderMenubar({
+    cli: '/Users/a b/bin/antevoro', more: 0, held: [], ambient: 4, halted: false,
+    items: [
+      item({ id: 'item-d', type: 'decide', title: '--合并 | 限流\n改动', whyNow: '你刚提交了相关的文件', badges: ['R1', '机器✓'], rLevel: 'R1', landing: merge }),
+      item({ id: 'item-r3', type: 'decide', title: '推 main', rLevel: 'R3', landing: JSON.stringify({ kind: 'git.push', repo: '/r', remote: 'origin', branch: 'main', localSha: 'a', remoteSha: 'b', shared: true }) }),
+      item({ id: 'item-f', type: 'finding', title: '文档对不上' }),
+      item({ id: 'item-q', type: 'question', title: '你在做哪个？', options: ['甲', '乙', '都不对', '我自己说'] }),
+      item({ id: 'item-c', type: 'candidate', title: '保持文档一致' }),
+    ],
+  });
+  const lines = out.split('\n');
+  assert.equal(lines[0], '4 | sfimage=tray.full.fill');
+  assert.ok(lines.includes('[要你决定] 合并 ｜ 限流 改动'), out);
+  assert.ok(lines.includes('--为什么现在：你刚提交了相关的文件 | color=gray'));
+  assert.ok(lines.includes('--R1 · 机器✓ | color=gray'));
+  assert.ok(lines.includes('--同意 | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-d" param4="Y" param5="--notify" terminal=false refresh=true'));
+  assert.ok(lines.includes('--看改动 | bash="/Users/a b/bin/antevoro" param1="diff" param2="item-d" terminal=true refresh=true'));
+  assert.ok(lines.some((l) => l.startsWith('--确认执行') && l.includes('param1="confirm" param2="item-r3" terminal=true')));
+  assert.ok(!lines.some((l) => l.includes('"item-r3" param4="Y"')), 'R3 不能在菜单里一点就落地');
+  assert.ok(lines.includes('--已经知道 | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-f" param4="A" param5="--notify" terminal=false refresh=true'));
+  assert.ok(lines.some((l) => l.startsWith('--乙 |') && l.includes('param4="=2"')));
+  assert.ok(lines.some((l) => l.startsWith('--我自己说') && l.includes('param1="answer" param2="item-q" terminal=true')));
+  assert.ok(lines.some((l) => l.startsWith('--要这个方向 |') && l.includes('"item-c" param4="Y"')));
+  for (const l of lines) assert.ok(l === '' || l === '---' || l === '-----' || !/^-{3,}/.test(l), `不该有被当成分隔线的行：${l}`);
+  const halted = renderMenubar({ cli: 'antevoro', more: 0, held: [], ambient: 0, halted: true, items: [] });
+  assert.match(halted, /^停 \| sfimage=pause\.circle\.fill sfcolor=red/);
+  assert.match(halted, /解除停止 \| bash="antevoro" param1=resume/);
+});
+
+test('自省的账：点开菜单栏的次数进通道状态', async () => {
+  const { dir, store, inbox, pub } = setup('focused');
+  await pub('x', 1);
+  inbox.renderBadge();
+  store.insertSignal({ id: 's-menu', ts: new Date().toISOString(), source: 'user', type: 'inbox.read', key: 'menubar', summary: '用户点开了菜单栏', salience: 0 });
+  store.insertSignal({ id: 's-cli', ts: new Date().toISOString(), source: 'user', type: 'inbox.read', summary: '用户看了收件箱', salience: 0 });
+  const r = introspect(store, new Date(Date.now() + 1000), new Guard(store).values(), 7, dir);
+  assert.match(r.channels.find((c) => c.tier === 1)!.note, /用户点开菜单栏 1 次/);
+  store.close();
+});

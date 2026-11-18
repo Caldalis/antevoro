@@ -106,28 +106,35 @@ test('效率指标从库里数：唤醒、有用决定、点头/完成、梯子�
   store.close();
 });
 
-test('收件箱：gap 时第 3 档能投；第 4 档不受注意状态限制但每天一条；撤掉发出一天没反应的条目记为被无视', async () => {
+test('收件箱：gap 时第 3 档能投；第 4 档不受注意状态限制但每天一条；看到后一天没反应才算被无视', async () => {
   const dir = tmp('nudge');
   const store = new Store(join(dir, 's.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());
-  const delivered: number[] = [];
-  const nudger = { deliver: (_i: unknown, tier: number) => { delivered.push(tier); } };
+  const loud: number[] = [];
+  const nudger = { deliver: (_i: unknown, tier: number) => { loud.push(tier); } };
   let attention: 'focused' | 'gap' | 'away' = 'gap';
   const inbox = new Inbox({ store, guard, attention: () => attention, workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {}, nudger: nudger as never });
   const base = { detail: null, whyNow: 'now', goalId: DEFAULT_GOAL_ID, handId: null, source: 'chief', memoryIds: [] };
-  const a = await inbox.publish({ ...base, type: 'finding', title: 'a', nudge: 3 }); assert.ok(a.ok && a.nudge === 3);
+  const got = (r: unknown) => (r as { delivered?: number }).delivered;
+  const a = await inbox.publish({ ...base, type: 'finding', title: 'a', nudge: 3 }); assert.ok(a.ok && got(a) === 3);
   attention = 'focused';
-  const b = await inbox.publish({ ...base, type: 'finding', title: 'b', nudge: 3 }); assert.ok(b.ok && b.nudge === 1, 'focused 截到 1');
-  const c = await inbox.publish({ ...base, type: 'finding', title: 'c', nudge: 4 }); assert.ok(c.ok && c.nudge === 4, '第 4 档是兜底，focused 也能');
-  const d = await inbox.publish({ ...base, type: 'finding', title: 'd', nudge: 4 }); assert.ok(d.ok && d.nudge === 1, '第 4 档今天用完，退回按注意状态截');
-  assert.deepEqual(delivered, [3, 1, 4, 1]);
-  // 被无视：发出一天以上没反应，心智撤掉时进战绩
+  const b = await inbox.publish({ ...base, type: 'finding', title: 'b', nudge: 3 }); assert.ok(b.ok && b.nudge === 3 && got(b) === 1, 'focused 此刻只到 1，想要的 3 记着');
+  const c = await inbox.publish({ ...base, type: 'finding', title: 'c', nudge: 4 }); assert.ok(c.ok && got(c) === 4, '第 4 档是兜底，focused 也能');
+  const d = await inbox.publish({ ...base, type: 'finding', title: 'd', nudge: 4 }); assert.ok(d.ok && got(d) === 1, '第 4 档今天用完，退回按注意状态截');
+  assert.deepEqual(loud, [3, 4], '只有第 3、4 档才真的送出去');
+  // 被无视：用户看到了、一天以上没反应，心智撤掉时进战绩；从没看到的不算
   const old = await inbox.publish({ ...base, type: 'finding', title: 'old', nudge: 0 });
-  assert.ok(old.ok);
-  store.updateItem(old.itemId, { publishedAt: new Date(Date.now() - 26 * 3_600_000).toISOString() });
+  const never = await inbox.publish({ ...base, type: 'finding', title: 'never', nudge: 0 });
+  assert.ok(old.ok && never.ok);
+  const ago26 = new Date(Date.now() - 26 * 3_600_000).toISOString();
+  store.updateItem(old.itemId, { publishedAt: ago26, seenAt: ago26 });
+  store.updateItem(never.itemId, { publishedAt: ago26 });
   inbox.drop(old.itemId, '过时了');
   assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.record.ignored, 1);
+  inbox.drop(never.itemId, '过时了');
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.record.ignored, 1, '从没被看到的是没送到，不算无视');
+  assert.equal(store.listEpisodes({ kinds: ['system'], limit: 50 }).find((e) => e.refId === never.itemId)!.meta.unseen, true);
   inbox.drop(a.ok ? a.itemId : '', '刚发的');
   assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.record.ignored, 1, '刚发的不算无视');
   store.close();

@@ -43,6 +43,9 @@ import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CO
 import { GuiAgent } from './desktop.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention } from '../shared/types.ts';
+import { fileURLToPath } from 'node:url';
+
+const CLI_BIN = fileURLToPath(new URL('../../bin/antevoro', import.meta.url));
 
 interface PendingBatch { deliver: string; triggers: string[]; reasons: string[]; urgent: boolean; alreadyFired?: boolean; why?: string }
 
@@ -132,7 +135,7 @@ export class Daemon {
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, log: this.log,
       snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
       halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, accessibility: () => this.perception.snapshot().accessibility,
-      onChange: () => this.pushInbox(),
+      onChange: () => this.pushInbox(), cli: CLI_BIN,
     });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date(), this.home);
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r).then((reply) => writeAtomic(join(repliesDir(join(this.home, 'spool')), `${r.id}.json`), JSON.stringify(reply))); });
@@ -213,10 +216,10 @@ export class Daemon {
   // 收件箱变了才推（renderBadge 每拍都会调）
   private pushInbox(): void {
     const items = this.store.listItems({ status: ['published', 'held'] });
-    const key = items.map((i) => `${i.id}:${i.status}:${i.badges.join(',')}`).join('|');
+    const key = items.map((i) => `${i.id}:${i.status}:${i.badges.join(',')}:${i.delivered ?? 0}:${i.seenAt ? 1 : 0}`).join('|');
     if (key === this.lastInboxPush) return;
     this.lastInboxPush = key;
-    this.events.emit('inbox', { badge: this.readBadge(), items: items.slice(0, 50).map((i) => ({ id: i.id, type: i.type, status: i.status, title: i.title, badges: i.badges, rLevel: i.rLevel, nudge: i.nudge, goalId: i.goalId, whyNow: i.whyNow, publishedAt: i.publishedAt })) });
+    this.events.emit('inbox', { badge: this.readBadge(), items: items.slice(0, 50).map((i) => ({ id: i.id, type: i.type, status: i.status, title: i.title, badges: i.badges, rLevel: i.rLevel, nudge: i.nudge, delivered: i.delivered ?? 0, seenAt: i.seenAt ?? null, goalId: i.goalId, whyNow: i.whyNow, publishedAt: i.publishedAt })) });
   }
 
   // confirm 的那一刻用户在不在：缓存最多旧一拍，刚回来就敲 confirm 的人会被当成还没回来。缓存说离开时现读一次键鼠空闲，一分钟内动过就算在
@@ -479,7 +482,9 @@ export class Daemon {
       else if (before === 'away' && this.awaySince !== null) { const awayMs = now.getTime() - this.awaySince; this.awaySince = null; if (awayMs >= RETURN_AFTER_MS) await this.onUserReturned(now, awayMs); }
       this.takeover.tick(now);
       this.liftExpiredCeiling(now);
-      if (signals.some((s) => s.type === 'inbox.read')) this.closeSeenStatusItems(now);
+      // 看过收件箱（或点开菜单栏：只算菜单里列出来的）：这些条目记为看到了，状态类的看过即关
+      const reads = signals.filter((s) => s.type === 'inbox.read');
+      if (reads.length) this.inbox.delivery.markSeen(now, reads.every((s) => s.key === 'menubar') ? 'menu' : 'all');
       // 用户刚说话、刚反应、刚看收件箱、刚开新 shell：都是空档（§4.6），记进注意力账本
       if (signals.some((s) => s.type === 'user.told' || s.type === 'user.reacted' || s.type === 'inbox.read' || s.type === 'shell.opened')) {
         const read = signals.some((s) => s.type === 'inbox.read');
@@ -487,6 +492,8 @@ export class Daemon {
         this.store.insertAttention({ ts: now.toISOString(), state: 'gap', source, inboxReadAt: read ? now.toISOString() : null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
         if (this.attentionCache.state !== 'away' || process.env.ANTEVORO_ATTENTION_OVERRIDE) this.attentionCache = { state: process.env.ANTEVORO_ATTENTION_OVERRIDE ? this.attentionCache.state : 'gap', idleMinutes: this.attentionCache.idleMinutes };
       }
+
+      this.inbox.delivery.settle(now);   // 压后到期的放回；空档里把没投够的补上
 
       const active = this.store.listTriggers({ state: 'active' });
       // state/script 触发器：边沿触发，闩记在触发器行上；脚本按 every 在后台跑，跑完下一拍参与求值
@@ -582,13 +589,6 @@ export class Daemon {
     });
     this.bus.emit({ id: `ceiling-${now.getTime()}`, ts: now.toISOString(), source: 'system', type: 'guard.ceiling_lifted', summary: `权威上限 ${v.authorityCeiling} 到期解除，目标各自的等级恢复生效`, salience: 2 });
     this.inbox.renderBadge();
-  }
-
-  // 状态类条目不用回应：用户看过一次收件箱就关掉，不然永远占着位置（product-design §6.2）
-  private closeSeenStatusItems(now: Date): void {
-    for (const i of this.store.listItems({ status: ['published'] })) {
-      if (i.type === 'status') this.store.updateItem(i.id, { status: 'reacted', reaction: 'seen', reactedAt: now.toISOString() });
-    }
   }
 
   // 模型连不上：身体自己放一条状态，每次断线一条，恢复后撤掉

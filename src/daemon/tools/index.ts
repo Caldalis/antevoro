@@ -6,17 +6,17 @@ import { recall, remember, forget } from './memory.ts';
 import { proposeGoal, updateGoal } from './goals.ts';
 import { scheduleWake, cancelWake, sleep } from './wakes.ts';
 import { dispatchHand, steerHand, stopHand, discardHand, handStatus } from './hands.ts';
-import { publish, askUser, holdItem, dropItem } from './inbox.ts';
+import { publish, askUser, holdItem, dropItem, nudgeItem } from './inbox.ts';
 import { requestGuardChange } from './guard.ts';
 import { introspect } from './introspect.ts';
 
-// 心智的十九个工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
+// 心智的二十个工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
 export const CHIEF_TOOLS: ToolDef[] = [
   recall, remember, forget,
   proposeGoal, updateGoal,
   scheduleWake, cancelWake, sleep,
   dispatchHand, steerHand, stopHand, discardHand, handStatus,
-  publish, askUser, holdItem, dropItem,
+  publish, askUser, holdItem, dropItem, nudgeItem,
   requestGuardChange,
   introspect,
 ];

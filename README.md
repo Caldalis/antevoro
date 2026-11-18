@@ -24,7 +24,7 @@ echo "$KEY" | ./bin/antevoro secrets set ANTEVORO_MODELBEST_API_KEY
 ./bin/antevoro lark                    # 飞书三路信号（日程、会议、@ 你）的状态；lark grant 授缺的 scope（打开飞书授权页点一次同意）
 ./bin/antevoro stop 为什么 / resume     # 紧急停止：打断心智、停全部手，此后不唤醒、不派手、不落地，直到 resume
 
-# 菜单栏（可选）：SwiftBar 插件在 menubar/，显示收件箱未读数，点开进收件箱、紧急停止
+# 菜单栏：SwiftBar 插件在 menubar/，显示收件箱里等你的条数，点开逐条看、直接点头（同意、不要、接手、以后）、看改动、紧急停止
 brew install --cask swiftbar
 defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open -a SwiftBar
 
@@ -52,7 +52,7 @@ defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open
 
 **v3.3 心智为主**（2026-10-27，详见 `milestones/v3.3-mind-led.md`，设计见 `docs/architecture-v3.md`）。
 
-- 心智是 codex app-server 上一条持久线程，daemon 以 dynamicTools 给它十九个工具并亲自执行：recall、remember、forget、propose_goal、update_goal、schedule_wake、cancel_wake、sleep、dispatch_hand、steer_hand、stop_hand、discard_hand、hand_status、publish、ask_user、hold_item、drop_item、request_guard_change、introspect
+- 心智是 codex app-server 上一条持久线程，daemon 以 dynamicTools 给它二十个工具并亲自执行：recall、remember、forget、propose_goal、update_goal、schedule_wake、cancel_wake、sleep、dispatch_hand、steer_hand、stop_hand、discard_hand、hand_status、publish、ask_user、hold_item、drop_item、nudge_item、request_guard_change、introspect
 - 记忆四层：经历只追加；事实与经验带来源类型和可信度，取代不覆盖、归档不删；目标带变更史。`world.md`、`known.md` 是渲染视图，用户改它是一条信号
 - 工作区是 `config.toml` 里 `[workspaces] roots` 下的全部 git 仓库（自动发现，深两层）：每个仓库一个信号源，手的 worktree 按仓库建，落地配方带仓库，心智派手要指明 `repo`
 - 手每只一条线程，异步，完成即信号；同一目标上之前的手的报告摘要写进新手的任务，`fresh_thread` 的手不带（并行试几种做法时各做各的）；网络默认开但经 codex 的沙箱代理：公网域名的 HTTP(S) 全通（IANA 全部顶级域列白名单）、本机端口可监听，Docker、其他 unix socket、私网 IP、原始 TCP 不通（10-31 实测开着网的沙箱能连 Docker 守护进程并挂载 `~/.ssh`，等于绕开沙箱；`[hands] allow_unix_sockets` 可自己放开）；凭据禁读（ssh、gpg、云与容器、包管理器、公司内部 CLI 的令牌，清单在 `worktree.ts`）、敏感环境变量剔除、只能 commit 到 `work/` 分支；报告过滤密钥；一只 worktree 手一件事，任务里列了三件以上 daemon 拒绝。不是 git 仓库的目录（笔记、文稿、配置）派 `copy` 的手：在副本里改，成果经 `fs.apply` 搬回原目录，用户在准备期间改过的文件不覆盖，落地前快照、可撤销
@@ -61,7 +61,7 @@ defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open
 - 内建唤醒六种：用户说话、用户反应、手停了、daemon 启动、心智自己约的时间、超过 6 小时没醒的兜底心跳。两条系统触发器：冷启动（一次）、每日整理（之后换新线程）。其余闹钟由心智写：`at`、`every`、`signal`、`state`（对 `state/*.json` 的一条断言，如 `lark:calendar.ok`）、`script`（心智写的谓词，只读无网沙箱里跑，stdout 一行 JSON，失败三次自动禁用）——后两种都是边沿触发，从"不成立"变"成立"才醒
 - 守卫用真实计数：每小时唤醒、每日与每月 token、候选目标与高档投递的每日上限、一次唤醒的工具调用上限；被推迟的唤醒排队重试
 - 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"，同一目标同时只有一道开着的问题；同一个配方开着一条就不能再端第二条；Y 了但落地失败的条目留在收件箱并带「落地失败」徽章，摘要里也写明；换个法子重端必须 `publish(replaces: 旧条目)`，旧的自动撤掉
-- 战绩与权威：字母记到条目所在的目标并沿 serves 传到总目标；E、撤销、后置条件失败自动把相关能力降一级、写进目标变更史、收件箱留一条带恢复命令的说明；心智用 `update_goal(authority)` 提议升一级，用户 Y 才生效；L4 要连续 5 次 Y 且给范围；发出一天没人理的条目被撤时记"被无视"
+- 战绩与权威：字母记到条目所在的目标并沿 serves 传到总目标；E、撤销、后置条件失败自动把相关能力降一级、写进目标变更史、收件箱留一条带恢复命令的说明；心智用 `update_goal(authority)` 提议升一级，用户 Y 才生效；L4 要连续 5 次 Y 且给范围；用户看到后一天没理的条目被撤时记"被无视"，从没被看到的不算（那是没送到）
 - 权威是真约束：L1 的目标派不了 worktree 手、端不了 decide，全 L0 连 finding 都不发；L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态，但只在范围内（10-31）：升 L4 的提议必须带机器能核对的范围（文件路径或分支名的 glob，可限仓库），daemon 落地前核对那只手改的每个文件或要删的分支名，范围外的照常端给你并带「L4 范围外」徽章和原因，`antevoro goal scope <id> <能力> '<JSON>'` 随时改；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档；升到 L2、L3 不要战绩（提议本身是一条 decide），L4 才要；总目标升了小目标跟着升
 - 阶段门：`antevoro guard ceiling <L0-L4|off> [7d|时刻]` 给所有目标、全部能力设有效等级的上限；目标自己的等级不动，到期自动解除并留一条状态；拒绝理由写明是用户设的门，心智连 `request_guard_change` 都申请不了它；回放按守卫经历把上限重放到那一刻。阶段 II 第一周用 L1
 - 密钥与常驻：模型 key 放 `~/.antevoro/secrets/<环境变量名>`（0600，`antevoro secrets set` 从 stdin 写），daemon 只把它交给 app-server 的进程环境，自己的环境里没有，手、机器验证、shell 配方拿不到，`secrets/` 也在禁读清单里；产品 CODEX_HOME 带全局 `shell_environment_policy`，心智与对手的 shell 里也 env 不出 key；心智、对手、回放这三种只读线程还带同一份凭据禁读清单（命名权限档），只读沙箱本身挡不住 `cat ~/.ssh`（10-30 实测）。`antevoro service install` 装成 launchd 用户代理（`KeepAlive`，plist 不含 key），daemon 自己写轮转日志，没接住的异常退出让 launchd 重拉
@@ -69,8 +69,9 @@ defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open
 - 记忆的账与自省的账（阶段 III 第二批，10-31）：每日整理的摘要多两节，由 daemon 算好的事实。记忆的账：30 天没被回想且可信度低于 0.7 的、来源引用（手、条目、经历、文件路径）已不存在的、同一标签下文字相近却一条多了否定或数字不同的候选对、取代链到了第几版、各层体积与库大小；自省的账：近 7 天唤醒数与没做任何决定的唤醒（按谁叫醒的分）、每个有用决定背后的唤醒数并和上周比、整理连续成功了几天、发出一天没人理的条目、每档投递的反应率与中位延迟、你通常几点看收件箱与现有的安静时段。daemon 只算不判：归档、取代、降可信度、取消触发器、提议 `quietHours` 都仍是心智经工具做的决定，章程整理一节写明每类账该动什么。平时心智用只读工具 `introspect(what, days)` 看同一份，你用 `antevoro memory review` 与 `antevoro metrics`
 - CLI 经 unix socket（10-31）：`~/.antevoro/antevoro.sock`，一行一条 JSON-RPC（request、signal、ping），请求同步拿回执；daemon 不在跑时退回 `spool/` 文件队列，它一起来就先处理。桌面壳接同一个口
 - 感知（阶段 III 第一批，10-31）：`perception/main.swift` 是一个不申请任何系统权限的助手，daemon 首次启动用 `xcrun swiftc` 编到 `~/.antevoro/bin/` 并监护；报前台应用、睡眠与唤醒、锁屏与解锁、键鼠空闲、全屏、浏览器当前标签（只在授过自动化权限时读，先静默查，绝不弹窗）、前台窗口标题（只在授过辅助功能权限时读，`antevoro perception grant-accessibility`，10-31）。排除名单（`[perception] excluded_apps`，默认密码管理器等）在助手里生效，被排除的应用连名字都不出进程。注意状态升到应用级：睡着、锁屏是离开，全屏或排除应用在前台是专注，刚睡醒、刚解锁是空档；活动账按分钟聚合进摘要（在哪些应用、站点、标签上花了多少分钟），保留 14 天。旁路手 `sidecar`：你正在改仓库时，心智可派手到你此刻工作状态的快照（含未提交改动）里跑测试、类型检查，快照可写但 commit 不了、用完即删，产物只能是 finding，`publish(decide)` 直接拒，档位最高 2；文件改动信号同一文件 10 分钟只报一次。睡醒：心智的超时从醒来重算、断线计数清零、被推迟的整理立刻补，出过错时先对网关做 TCP 握手，连不上就再等 5 分钟。暗醒（11-05）：合盖后系统每十几分钟自己醒几秒做维护，`pmset -g systemstate` 的能力行没有 Graphics，那一拍主循环什么都不做（不采样、不判"回来了"、不唤醒、不轮询飞书），两拍间隔超过 3 分钟当睡过一觉，心智与手的超时都扣掉这段
-- 梯子四档都有投递器：1 环境（`state/badge.txt`）、2 空档一行（`antevoro hook zsh` 的 precmd 钩子，只读文件，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
-- 菜单栏（11-16）：SwiftBar 插件 `menubar/antevoro.1m.sh` 每分钟读 `state/badge.txt`，菜单栏显示收件箱未读数（紧急停止时显示"停"），点开能进收件箱、看状态、紧急停止/解除；SwiftBar 的插件目录指到 `menubar/`，不需要另写 App
+- 梯子四档各有各的出口：0 只在收件箱里、1 菜单栏的数字（`state/badge.txt`）、2 终端空档一行（`antevoro hook zsh` 的 precmd 钩子读 `state/line.txt`，顺带发 `shell.opened`）、3 投流（飞书私聊或通知中心静默档，`[nudge]` 配置）、4 横幅加声音（每天一条，兜底，不受注意状态限制）；注意力账本记每条用了哪档、多久后换来反应
+- 投递是一条队列（11-18，D70）：心智给的是想要的档，此刻投到第几档由时钟按注意状态定；专注时先投到第 1 档，差的那截在下一个空档（回来、解锁、睡醒、开终端）补投，一个空档只响一次，每日上限用完的第二天接着投，用户看过就不再投。条目可带 `see_by`：到点还没被看到，下一个空档按第 3 档投一次。`hold_item` 压后的到点自动放回；`nudge_item` 给开着的条目换档、把"以后再说"的端回来。看没看到按"开过收件箱或点开过菜单栏"算，摘要和自省的账里"没送到"与"被无视"分开
+- 菜单栏（11-16，11-18 改成能点头，D71）：daemon 把整份菜单渲染成 `state/menubar.txt`，SwiftBar 插件 `menubar/antevoro.1m.sh` 只管显示。点开逐条列出收件箱，每条一个子菜单：为什么现在、徽章、点头后会做什么，以及能直接点的反应（决定：同意 / 不要 / 我来接手 / 以后再说；发现：有用 / 多来点 / 已经知道 / 没用；问题：各选项），结果用一条通知回给你；R3 和"看改动"开终端。daemon 没心跳超过 3 分钟菜单栏亮警告并收起能点的反应。命令行同样能做：`antevoro react --id <id> <字母>`、`antevoro diff <n>`
 - 默认总目标"帮助我"安装即有；用户立的目标并列
 - 工作区信号源：用户工作树里的文件改动、新提交；外部看护进程可往 `spool/` 投任意信号（如 CI 失败），下次唤醒的摘要里有"其他信号"一节
 - 落地配方八种：`git.merge`（R1，手的工作分支快进到出发分支）、`fs.apply`（R1，副本搬回普通目录）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）、`lark.send`（R2，以 lark-cli 的机器人身份发给用户会话列表里的群或人，24 小时内可撤回）、`agent`（R3，无撤销，在 `[landing] allowed_apps` 允许的某个应用里操作 GUI：感知助手以 `--desktop` 模式只伺候那一个应用，一条临时线程用六个 gui 工具按按钮、打字做一件事，做成的标志是界面上出现一段文字、由 daemon 自己核对；要辅助功能权限，desktop_gui 默认 L0 要你手动调到 L3；计算器上 12 × 3 真跑通。11-06：confirm 只点头不动手，用户在电脑前或离开了但屏幕锁着等时排队（条目带「等你离开」），离开满 `takeover_after_min` 分钟才执行并盯着人（有真实键鼠事件就停手），做完留一条状态；被打断不是落地失败，条目带「被打断」等用户再 confirm，不降权威）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威

@@ -95,11 +95,11 @@ export async function landConfirmed(deps: ReactionDeps, item: InboxItem, now: st
 
 async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string): Promise<{ ok: boolean; detail: string }> {
   const { store } = deps;
-  const close = (reaction: string, extra: Partial<InboxItem> = {}) => store.updateItem(item.id, { status: 'reacted', reaction, reactedAt: now, ...extra });
+  const close = (reaction: string, extra: Partial<InboxItem> = {}) => store.updateItem(item.id, { status: 'reacted', reaction, reactedAt: now, seenAt: item.seenAt ?? now, ...extra });
 
   if (item.type === 'decide') {
     const recipe = parseRecipe(item.landing);
-    if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
+    if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now, seenAt: now, heldUntil: null }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
       // 权威只管落地这一刻（product-design §5.2 的取舍，2026-11-16）：R1 要该能力 ≥ L2，R2/R3 要 ≥ L3。

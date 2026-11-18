@@ -33,11 +33,12 @@ async function call(home: string, method: string, params: unknown, timeoutMs: nu
   });
 }
 
-// 请求：socket 优先；连不上就写 spool 并等回执文件（daemon 不在跑时等不到，调用方自己说明）
-export async function request<T>(home: string, req: RequestInput, timeoutMs = 60_000): Promise<{ reply: T | null; via: 'socket' | 'spool'; why?: string }> {
+// 请求：socket 优先；连不上就写 spool 并等回执文件（daemon 不在跑时等不到，调用方自己说明）。
+// spool: false 给"此刻不成就算了"的请求用（菜单栏点的 Y）：daemon 不在就直接失败，不留一个几天后才落地的点头
+export async function request<T>(home: string, req: RequestInput, timeoutMs = 60_000, opts: { spool?: boolean } = {}): Promise<{ reply: T | null; via: 'socket' | 'spool'; why?: string }> {
   const r = await call(home, 'request', req, timeoutMs);
   if (r.ok) return { reply: r.result as T, via: 'socket' };
-  if (r.connected) return { reply: null, via: 'socket', why: r.why };
+  if (r.connected || opts.spool === false) return { reply: null, via: 'socket', why: r.why };
   const spool = join(home, 'spool');
   const id = writeSpoolRequest(spool, req);
   const reply = join(repliesDir(spool), `${id}.json`);

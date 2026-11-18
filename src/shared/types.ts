@@ -104,7 +104,12 @@ export interface InboxItem {
   capability: Capability | null;
   options: string[] | null;         // question 类
   whyNow: string | null;            // 发布时 chief 给的
-  nudge: Nudge | null;
+  nudge: Nudge | null;              // 心智想要的档位；实际投到第几档看 delivered
+  delivered?: Nudge;                // 自上次定档以来身体实际投到的最高档（专注时先投到允许的档，剩下的等空档补投）
+  seenAt?: string | null;           // 用户最近一次看到它：开收件箱、点开菜单栏
+  seeBy?: string | null;            // 心智给的最晚时限：到点还没被看到，下一个空档按第 3 档投一次
+  nudgedAt?: string | null;         // 心智最近一次定档（发布、nudge_item、压后到期放回）
+  heldUntil?: string | null;        // 压后到何时；到点身体放回收件箱
   landing?: string | null;          // 'decide' 条目的落地说明（JSON，见 src/daemon/landing.ts），react Y 时 daemon 据此合并
   undo?: string | null;             // 落地之后记下的撤销说明（JSON）
   createdAt: string;

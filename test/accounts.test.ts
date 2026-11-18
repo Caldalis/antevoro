@@ -89,11 +89,15 @@ test('自省的账：无决定的唤醒按原因分、被无视的条目、看�
   wake(store, 'wake-boot', ago(2 * H), { reason: ['daemon 重启了'], tools: ['sleep'] });
   wake(store, 'wake-told', ago(1 * H), { reason: ['用户说了一句话：看看'], tools: ['publish', 'sleep'], urgent: true });
   for (const [id, r] of [['item-y1', 'Y'], ['item-y2', 'C'], ['item-y3', 'D'], ['item-n', 'N']] as const) item(store, id, { status: 'reacted', reaction: r, createdAt: ago(5 * H), publishedAt: ago(5 * H), reactedAt: ago(4 * H) });
-  item(store, 'item-ignored', { nudge: 2, createdAt: ago(30 * H), publishedAt: ago(30 * H) });
+  item(store, 'item-ignored', { nudge: 2, createdAt: ago(30 * H), publishedAt: ago(30 * H), seenAt: ago(28 * H) });
+  item(store, 'item-unseen', { nudge: 3, delivered: 1, createdAt: ago(31 * H), publishedAt: ago(31 * H) });
+  item(store, 'item-seen-today', { createdAt: ago(40 * H), publishedAt: ago(40 * H), seenAt: ago(2 * H) });
   item(store, 'item-recent', { createdAt: ago(1 * H), publishedAt: ago(1 * H) });
   item(store, 'item-status', { type: 'status', createdAt: ago(40 * H), publishedAt: ago(40 * H) });
   item(store, 'item-dropped', { status: 'dropped', createdAt: ago(2 * D), publishedAt: ago(2 * D) });
-  store.appendEpisode({ ts: ago(10 * H), kind: 'system', refId: 'item-dropped', text: '心智撤掉了「x」：没人理（发出一天以上没有反应，记为被无视）', meta: { ignored: true } });
+  store.appendEpisode({ ts: ago(10 * H), kind: 'system', refId: 'item-dropped', text: '心智撤掉了「x」：没人理（用户看到后一天以上没有反应，记为被无视）', meta: { ignored: true } });
+  item(store, 'item-dropped-unseen', { status: 'dropped', createdAt: ago(2 * D), publishedAt: ago(2 * D) });
+  store.appendEpisode({ ts: ago(10 * H), kind: 'system', refId: 'item-dropped-unseen', text: '心智撤掉了「y」：过期（用户从没看到过它：没送到，不算被无视）', meta: { ignored: false, unseen: true } });
   store.appendEpisode({ ts: ago(9 * H), kind: 'system', refId: null, text: '守卫挡下一次唤醒：安静时段（r）', meta: {} });
   const at = (h: number) => { const d = new Date(NOW); d.setHours(h, 5, 0, 0); return d.toISOString(); };
   for (const h of [9, 9, 21]) store.insertAttention({ ts: at(h), state: 'gap', source: 'inbox', inboxReadAt: at(h), nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
@@ -103,7 +107,9 @@ test('自省的账：无决定的唤醒按原因分、被无视的条目、看�
   assert.equal(r.now.wakes, 6); assert.equal(r.previous.wakes, 3);
   assert.equal(r.now.wakesPerUsefulDecision, 2); assert.equal(r.previous.wakesPerUsefulDecision, 3);
   assert.deepEqual(Object.fromEntries(r.idleWakes.map((c) => [c.cause, c.count])), { 'daemon 启动': 1, '出错结束': 1 }, 'remember 与 publish 算决定；只 sleep 的按原因分');
-  assert.deepEqual(r.ignored.map((i) => [i.id, i.status, i.tier]), [['item-ignored', 'open', 2], ['item-dropped', 'dropped', 1]], 'status 条目与一小时前的不算');
+  assert.deepEqual(r.ignored.map((i) => [i.id, i.status, i.tier]), [['item-ignored', 'open', 2], ['item-dropped', 'dropped', 1]], 'status 条目、刚发的、今天才看到的都不算');
+  assert.deepEqual(r.unseen.map((i) => [i.id, i.tier, i.delivered]), [['item-unseen', 3, 1]], '发出一天以上、从没被看到：是没送到，不是被无视');
+  assert.equal(r.unseenDropped, 1);
   assert.deepEqual(r.inboxHours, [{ hour: 9, reads: 2 }, { hour: 21, reads: 1 }]);
   assert.equal(r.droppedByGuard, 1);
   assert.deepEqual(r.now.consolidation, { streakDays: 3, lastOkAt: ago(1 * D), failed: 1 });
@@ -112,7 +118,8 @@ test('自省的账：无决定的唤醒按原因分、被无视的条目、看�
   assert.match(text, /近 7 天唤醒 6（上周 3）：没做任何决定的 2（(出错结束 1、daemon 启动 1|daemon 启动 1、出错结束 1)）/);
   assert.match(text, /每个有用决定背后的唤醒数 2（上周 3，比上周降）/);
   assert.match(text, /已连续 3 天成功/);
-  assert.match(text, /收件箱里 1 条发出一天以上没有反应（item-ignored「条目 item-ignored」30 小时、第 2 档）；近 7 天撤掉时记为被无视的 1 条/);
+  assert.match(text, /被无视（用户看到了、一天以上没理）：收件箱里 1 条（item-ignored「条目 item-ignored」30 小时、第 2 档）；近 7 天撤掉时记为被无视的 1 条/);
+  assert.match(text, /没送到（发出一天以上、用户一次都没看到）：收件箱里 1 条（item-unseen「条目 item-unseen」31 小时、想要第 3 档、投到第 1 档）；近 7 天有 1 条撤掉时用户从没看到过。这不是被无视/);
   assert.match(text, /用户看收件箱：两周内 3 次，集中在 9 点（2 次）、21 点（1 次）；没有设安静时段/);
   assert.match(text, /守卫挡下 1 次/);
   const quiet = introspect(store, NOW, { ...DEFAULT_GUARD, quietHours: [{ from: '23:00', to: '07:00' }] });

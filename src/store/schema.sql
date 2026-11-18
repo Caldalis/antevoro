@@ -99,6 +99,11 @@ CREATE TABLE IF NOT EXISTS items (
   round_id TEXT,
   created_at TEXT NOT NULL,
   published_at TEXT,
+  delivered INTEGER NOT NULL DEFAULT 0,
+  seen_at TEXT,
+  see_by TEXT,
+  nudged_at TEXT,
+  held_until TEXT,
   FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_items_status ON items(status);

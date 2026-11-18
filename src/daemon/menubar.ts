@@ -1,0 +1,65 @@
+import type { InboxItem } from '../shared/types.ts';
+import { parseRecipe, describeRecipe } from './landing/index.ts';
+import { localTime } from '../shared/time.ts';
+
+// 菜单栏（architecture-v3 §8.4，D71）：身体把整份 SwiftBar 菜单渲染成 state/menubar.txt，插件只管 cat。
+// 每条条目是一个子菜单：为什么现在、徽章、能点的反应。点一下就是 `antevoro react --id … --notify`，结果用一条通知回给用户；
+// R3、看改动、自己说答案这三样要看全貌或打字，开终端。
+
+export interface MenubarInput { items: InboxItem[]; more: number; held: InboxItem[]; ambient: number; halted: boolean; cli: string }
+
+const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
+
+// SwiftBar 一行的格式是 "标题 | 参数"：标题里不能有竖线和换行，开头不能是横线（会被当成子菜单层级）
+const clean = (s: string, max = 90): string => {
+  const t = s.replace(/\s+/g, ' ').replace(/\|/g, '｜').trim().replace(/^-+/, '');
+  return [...t].length > max ? `${[...t].slice(0, max - 1).join('')}…` : t;
+};
+const q = (s: string): string => `"${s.replace(/"/g, '\\"')}"`;
+
+export function renderMenubar(m: MenubarInput): string {
+  const L: string[] = [];
+  const act = (label: string, args: string[], terminal = false) => `--${label} | bash=${q(m.cli)} ${args.map((a, k) => `param${k + 1}=${q(a)}`).join(' ')} terminal=${terminal} refresh=true`;
+  const react = (label: string, id: string, letter: string) => act(label, ['react', '--id', id, letter, '--notify']);
+  if (m.halted) L.push('停 | sfimage=pause.circle.fill sfcolor=red');
+  else if (m.ambient > 0) L.push(`${m.ambient} | sfimage=tray.full.fill`);
+  else L.push('✓ | sfimage=tray sfcolor=gray');
+  L.push('---');
+  if (m.halted) L.push('紧急停止中：不唤醒、不派手、不落地 | color=red');
+  if (!m.items.length) L.push('收件箱空，没什么等你');
+  for (const i of m.items) {
+    L.push(`${(i.delivered ?? 0) < 1 ? '· ' : ''}[${TYPE_LABEL[i.type]}] ${clean(i.title, 70)}`);
+    if (i.whyNow) L.push(`--为什么现在：${clean(i.whyNow, 110)} | color=gray`);
+    if (i.badges.length) L.push(`--${clean(i.badges.join(' · '), 80)} | color=gray`);
+    const recipe = i.type === 'decide' ? parseRecipe(i.landing ?? null) : null;
+    if (recipe) L.push(`--点头后：${clean(describeRecipe(recipe), 110)} | color=gray`);
+    L.push('-----');
+    if (i.type === 'decide' && i.rLevel === 'R3') {
+      L.push(act('确认执行（开终端看全貌，再点一次头）', ['confirm', i.id], true));
+      L.push(react('不要', i.id, 'N'), react('我来接手', i.id, 'E'), react('以后再说', i.id, 'L'));
+    } else if (i.type === 'decide') {
+      L.push(react('同意', i.id, 'Y'), react('不要', i.id, 'N'), react('我来接手', i.id, 'E'), react('以后再说', i.id, 'L'));
+    } else if (i.type === 'finding') {
+      L.push(react('有用', i.id, 'C'), react('有用，多来点', i.id, 'D'), react('已经知道', i.id, 'A'), react('没用', i.id, 'B'));
+    } else if (i.type === 'candidate') {
+      L.push(react('要这个方向', i.id, 'Y'), react('不要', i.id, 'N'));
+    } else if (i.type === 'question') {
+      (i.options ?? []).forEach((o, k) => L.push(react(clean(o, 60), i.id, `=${k + 1}`)));
+      L.push(act('我自己说（开终端）', ['answer', i.id], true));
+    }
+    if (i.type !== 'status') L.push('-----');
+    if (recipe && (recipe.kind === 'git.merge' || recipe.kind === 'fs.apply')) L.push(act('看改动', ['diff', i.id], true));
+    L.push(act('看细节', ['inbox', 'show', i.id], true));
+  }
+  if (m.more > 0) L.push(`还有 ${m.more} 条没列出来：打开收件箱看 | color=gray`);
+  if (m.held.length) {
+    L.push('---');
+    L.push(`压后的 ${m.held.length} 条`);
+    for (const i of m.held.slice(0, 8)) L.push(`--[${TYPE_LABEL[i.type]}] ${clean(i.title, 60)}${i.heldUntil ? `（到 ${localTime(i.heldUntil).slice(5, 16)}）` : ''} | color=gray`);
+  }
+  L.push('---');
+  L.push(`打开收件箱 | bash=${q(m.cli)} param1=inbox terminal=true`);
+  L.push(`状态 | bash=${q(m.cli)} param1=status terminal=true`);
+  L.push(m.halted ? `解除停止 | bash=${q(m.cli)} param1=resume terminal=true` : `紧急停止 | bash=${q(m.cli)} param1=stop terminal=true`);
+  return `${L.join('\n')}\n`;
+}

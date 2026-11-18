@@ -25,7 +25,7 @@ export interface Metrics {
   tokens: { chief: number; hands: number; adversary: number; replay: number };
 }
 
-export const DECISION_TOOLS = new Set(['publish', 'dispatch_hand', 'propose_goal', 'ask_user', 'remember', 'schedule_wake', 'update_goal', 'forget']);
+export const DECISION_TOOLS = new Set(['publish', 'dispatch_hand', 'propose_goal', 'ask_user', 'remember', 'schedule_wake', 'update_goal', 'forget', 'nudge_item']);
 
 export function computeMetrics(store: Store, since: string, until = '9999'): Metrics {
   const wakes = store.listWakes(100_000).filter((w) => w.ts >= since && w.ts <= until);

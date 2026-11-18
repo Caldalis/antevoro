@@ -1,0 +1,61 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync, readdirSync, readFileSync, utimesSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { tmp } from './support/tmp.ts';
+
+// 菜单栏插件（D71）：只 cat daemon 渲染好的菜单；daemon 死了要说出来、收起能点的反应；点开菜单记一次"看到了"。
+
+const PLUGIN = fileURLToPath(new URL('../menubar/antevoro.1m.sh', import.meta.url));
+const MENU = [
+  '2 | sfimage=tray.full.fill', '---',
+  '[要你决定] 合并限流改动',
+  '--同意 | bash="/x/antevoro" param1="react" param2="--id" param3="item-a" param4="Y" param5="--notify" terminal=false refresh=true',
+  '--确认执行 | bash="/x/antevoro" param1="confirm" param2="item-b" terminal=true refresh=true',
+  '--看细节 | bash="/x/antevoro" param1="inbox" param2="show" param3="item-a" terminal=true refresh=true',
+  '---', '打开收件箱 | bash="/x/antevoro" param1=inbox terminal=true', '',
+].join('\n');
+
+function home(): string {
+  const h = tmp('menubar');
+  mkdirSync(join(h, 'state'));
+  mkdirSync(join(h, 'spool'));
+  return h;
+}
+const run = (h: string, env: Record<string, string> = {}): string => execFileSync('bash', [PLUGIN], { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: h, ANTEVORO_HOME: h, ...env } });
+
+test('菜单栏插件：daemon 活着就原样给出渲染好的菜单；定时刷新不算看到，点开才算', () => {
+  const h = home();
+  writeFileSync(join(h, 'state', 'menubar.txt'), MENU);
+  writeFileSync(join(h, 'state', 'alive'), 'now\n');
+  assert.equal(run(h, { SWIFTBAR_PLUGIN_REFRESH_REASON: 'Schedule' }), MENU);
+  assert.equal(readdirSync(join(h, 'spool')).length, 0);
+  assert.equal(run(h, { SWIFTBAR_PLUGIN_REFRESH_REASON: 'MenuOpen' }), MENU);
+  const files = readdirSync(join(h, 'spool'));
+  assert.equal(files.length, 1);
+  assert.deepEqual(JSON.parse(readFileSync(join(h, 'spool', files[0]!), 'utf8')), { source: 'user', type: 'inbox.read', key: 'menubar', summary: '用户点开了菜单栏', salience: 0 });
+});
+
+test('菜单栏插件：心跳停了就亮警告、收起能点的反应、不记"看到了"；看细节这类只读的留着', () => {
+  const h = home();
+  writeFileSync(join(h, 'state', 'menubar.txt'), MENU);
+  writeFileSync(join(h, 'state', 'alive'), 'old\n');
+  const old = new Date(Date.now() - 20 * 60_000);
+  utimesSync(join(h, 'state', 'alive'), old, old);
+  const out = run(h, { SWIFTBAR_PLUGIN_REFRESH_REASON: 'MenuOpen' });
+  assert.match(out, /^! \| sfimage=exclamationmark\.triangle\.fill sfcolor=orange\n---\nantevoro 没在跑：(19|20) 分钟没有心跳/);
+  assert.match(out, /重新拉起 \| bash=".*bin\/antevoro" param1=service param2=restart/);
+  assert.ok(!/param1="react"|param1="confirm"/.test(out), '停着的时候点头没人执行，不给点');
+  assert.match(out, /\[要你决定\] 合并限流改动\n--看细节/);
+  assert.equal(readdirSync(join(h, 'spool')).length, 0);
+});
+
+test('菜单栏插件：旧 daemon 没有渲染菜单时退回只读 badge.txt', () => {
+  const h = home();
+  writeFileSync(join(h, 'state', 'badge.txt'), 'antevoro 收件箱：1 要你决定，2 发现（antevoro inbox）\n');
+  const out = run(h);
+  assert.match(out, /^3 \| sfimage=tray\.full\.fill\n---\nantevoro 收件箱：1 要你决定，2 发现/);
+  assert.match(out, /打开收件箱 \| bash=".*bin\/antevoro" param1=inbox terminal=true/);
+});

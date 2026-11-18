@@ -7,7 +7,7 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 12;
+const SCHEMA_VERSION = 13;
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -57,6 +57,7 @@ export class Store {
           this.addColumn('hands', 'base_sha', 'TEXT');
         }
         if (version < 12) this.addColumn('triggers', 'latched', 'INTEGER NOT NULL DEFAULT 0');   // v12：state/script 触发器的闩，重启不丢
+        if (version < 13) this.migrateV12();                                                     // v13：投递队列（想要的档与已投的档分开、看到时刻、最晚时限、压后到期）
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -130,6 +131,25 @@ export class Store {
     this.db.exec(`DROP TABLE hands_v8`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state)`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_goal ON hands(goal_id)`);
+  }
+
+  // v12 → v13：旧条目按发布那一刻截断后的档位算"已投"；还开着的按之后第一次看收件箱算"看到"；压后的从细节里把时限捞出来
+  private migrateV12(): void {
+    if (!this.hasTable('items')) return;
+    const fresh = !this.columns('items').includes('delivered');
+    this.addColumn('items', 'delivered', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('items', 'seen_at', 'TEXT');
+    this.addColumn('items', 'see_by', 'TEXT');
+    this.addColumn('items', 'nudged_at', 'TEXT');
+    this.addColumn('items', 'held_until', 'TEXT');
+    if (!fresh) return;
+    this.db.exec(`UPDATE items SET delivered = COALESCE(nudge, 0), nudged_at = published_at`);
+    if (this.hasTable('signals')) this.db.exec(`UPDATE items SET seen_at = (SELECT MIN(s.ts) FROM signals s WHERE s.type = 'inbox.read' AND s.ts >= items.published_at) WHERE status IN ('pending', 'published', 'held')`);
+    this.db.exec(`UPDATE items SET seen_at = reacted_at WHERE status = 'reacted' AND seen_at IS NULL`);
+    for (const r of this.db.prepare(`SELECT id, detail FROM items WHERE status = 'held' AND reaction IS NULL`).all() as Array<{ id: string; detail: string | null }>) {
+      const m = [...(r.detail ?? '').matchAll(/（压到 (\S+?)：/g)].pop();
+      if (m && !Number.isNaN(new Date(m[1]!).getTime())) this.db.prepare('UPDATE items SET held_until = ? WHERE id = ?').run(m[1], r.id);
+    }
   }
 
   private addColumn(table: string, col: string, decl: string): void {
@@ -274,8 +294,10 @@ export class Store {
     return !!this.db.prepare('SELECT 1 FROM signals WHERE key = ? LIMIT 1').get(key);
   }
 
-  countSignalsSince(type: string, since: string): number {
-    const r = this.db.prepare('SELECT COUNT(*) n FROM signals WHERE type = ? AND ts >= ?').get(type, since) as { n: number };
+  countSignalsSince(type: string, since: string, key?: string): number {
+    const r = (key === undefined
+      ? this.db.prepare('SELECT COUNT(*) n FROM signals WHERE type = ? AND ts >= ?').get(type, since)
+      : this.db.prepare('SELECT COUNT(*) n FROM signals WHERE type = ? AND ts >= ? AND key = ?').get(type, since, key)) as { n: number };
     return r.n;
   }
 
@@ -303,14 +325,16 @@ export class Store {
       INSERT INTO items (
         id, type, goal_id, report_id, hand_id, status, title, detail, source, badges,
         r_level, capability, options, why_now, nudge, landing, undo,
-        reaction, reacted_at, undone_at, adversary, round_id, created_at, published_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        reaction, reacted_at, undone_at, adversary, round_id, created_at, published_at,
+        delivered, seen_at, see_by, nudged_at, held_until
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       item.id, item.type, item.goalId ?? null, item.reportId ?? null, item.handId ?? null, item.status,
       item.title, item.detail ?? null, item.source ?? null, JSON.stringify(item.badges),
       item.rLevel ?? null, item.capability ?? null, item.options ? JSON.stringify(item.options) : null,
       item.whyNow ?? null, item.nudge ?? null, item.landing ?? null, item.undo ?? null,
-      item.reaction ?? null, item.reactedAt ?? null, item.undoneAt ?? null, item.adversary ? JSON.stringify(item.adversary) : null, null, item.createdAt, item.publishedAt ?? null
+      item.reaction ?? null, item.reactedAt ?? null, item.undoneAt ?? null, item.adversary ? JSON.stringify(item.adversary) : null, null, item.createdAt, item.publishedAt ?? null,
+      item.delivered ?? 0, item.seenAt ?? null, item.seeBy ?? null, item.nudgedAt ?? item.publishedAt ?? null, item.heldUntil ?? null
     );
   }
 
@@ -723,6 +747,11 @@ export class Store {
       reactedAt: r.reacted_at,
       undoneAt: r.undone_at ?? null,
       adversary: r.adversary ? JSON.parse(r.adversary) : null,
+      delivered: r.delivered ?? 0,
+      seenAt: r.seen_at ?? null,
+      seeBy: r.see_by ?? null,
+      nudgedAt: r.nudged_at ?? null,
+      heldUntil: r.held_until ?? null,
     };
   }
 

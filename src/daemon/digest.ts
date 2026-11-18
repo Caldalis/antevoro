@@ -145,14 +145,16 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const published = open.filter((i) => i.status === 'published').length;
   const held = open.filter((i) => i.status === 'held').length;
   L.push('## 收件箱');
-  L.push(`pending ${pending}，published 未读 ${published}，held ${held}。今天候选目标还能发 ${Math.max(0, d.guard.maxCandidatesPerDay - d.guardCtx.candidatesToday)} 条，第 3 档还能用 ${Math.max(0, d.guard.maxNudgesPerDay[3] - d.guardCtx.nudgesToday[3])} 次，第 4 档 ${Math.max(0, d.guard.maxNudgesPerDay[4] - d.guardCtx.nudgesToday[4])} 次（只给窗口会在用户下次看收件箱之前关上的事）；当前注意状态下最高允许第 ${d.guard.maxNudgeTierByAttention[d.attention.state]} 档。`);
+  L.push(`pending ${pending}，published 未反应 ${published}（其中用户还没看到的 ${open.filter((i) => i.status === 'published' && !i.seenAt).length}），held ${held}。今天候选目标还能发 ${Math.max(0, d.guard.maxCandidatesPerDay - d.guardCtx.candidatesToday)} 条，第 3 档还能用 ${Math.max(0, d.guard.maxNudgesPerDay[3] - d.guardCtx.nudgesToday[3])} 次，第 4 档 ${Math.max(0, d.guard.maxNudgesPerDay[4] - d.guardCtx.nudgesToday[4])} 次（只给窗口会在用户下次看收件箱之前关上的事）；此刻最高能投到第 ${d.guard.maxNudgeTierByAttention[d.attention.state]} 档，你想要的档比它高时，差的那截身体记着，下一个空档（他回来、解锁、开终端）补投。`);
   const sidecarReacted = store.listItems({ status: ['reacted'] }).filter((i) => i.type === 'finding' && i.badges.includes('旁路') && i.reaction && i.reaction !== 'seen').slice(0, 10);
   if (sidecarReacted.length >= 3) {
     const b = sidecarReacted.filter((i) => i.reaction === 'B').length;
     L.push(`旁路：最近 ${sidecarReacted.length} 条旁路发现里用户标 B 的有 ${b} 条${b * 2 >= sidecarReacted.length ? '，一半以上没用：拉长间隔或停掉旁路，记一条经验' : ''}。`);
   }
   const unread = open.filter((i) => i.status !== 'held').slice(0, 8);
-  for (const i of unread) L.push(`- [${i.type}${i.rLevel ? ` ${i.rLevel}` : ''}${i.adversary ? `，对手${i.adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}${i.badges.includes('落地失败') ? '，用户 Y 过但落地失败' : ''}${i.badges.includes('被打断') ? '，做到一半被打断（用户回来了），重不重做等他再 confirm' : ''}${i.badges.includes('等你离开') ? '，用户已 confirm、等他离开后执行' : i.badges.includes('正在执行') ? '，正在执行' : ''}] ${i.title.slice(0, 70)}（${i.id}${i.handId ? `，手 ${i.handId}` : ''}${i.rLevel === 'R3' ? '，等用户 confirm' : ''}）`);
+  for (const i of unread) L.push(`- [${i.type}${i.rLevel ? ` ${i.rLevel}` : ''}${i.adversary ? `，对手${i.adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}${i.badges.includes('落地失败') ? '，用户 Y 过但落地失败' : ''}${i.badges.includes('被打断') ? '，做到一半被打断（用户回来了），重不重做等他再 confirm' : ''}${i.badges.includes('等你离开') ? '，用户已 confirm、等他离开后执行' : i.badges.includes('正在执行') ? '，正在执行' : ''}] ${i.title.slice(0, 70)}（${i.id}${i.handId ? `，手 ${i.handId}` : ''}${i.rLevel === 'R3' ? '，等用户 confirm' : ''}）——${deliveryFacts(i, d.now)}`);
+  const parked = open.filter((i) => i.status === 'held').slice(0, 6);
+  for (const i of parked) L.push(`- 压后 [${i.type}] ${i.title.slice(0, 60)}（${i.id}）——${i.heldUntil ? `到 ${localTime(i.heldUntil)} 身体自动放回收件箱` : i.reaction === 'L' ? '用户说以后再说，没有时限：时机由你定，到时用 nudge_item 端回来' : '没有时限：要它回来用 nudge_item'}`);
   L.push('');
 
   L.push('## 预算与守卫');
@@ -196,6 +198,16 @@ function handLine(h: Hand): string {
   const risk = h.risk ? `，风险 ${String(h.risk.level)}` : '';
   const verified = h.worktree && c && (c.commits.length || c.modified.length + c.created.length + c.deleted.length) ? `，${describeVerification(h.verification)}` : '';
   return `${h.id} [${h.state}${h.state !== 'working' && !h.disposed ? '，未处置' : ''}]${h.goalId ? ` ${h.goalId}` : ''}${h.repo ? ` ${h.repo.split('/').pop()}` : h.dir ? ` 目录 ${h.dir.split('/').pop()}` : ''}：${h.what.slice(0, 70)}${changed ? ` —— ${changed}${scale}${risk}${verified}` : ''}${h.report ? `。报告 ${[...h.report].length} 字，用 hand_status 看` : ''}`;
+}
+
+// 投递的事实（D70）：想要的档与已投的档、用户看没看到。"没看到"不是"被无视"
+function deliveryFacts(i: InboxItem, now: Date): string {
+  const wanted = i.nudge ?? 0, delivered = i.delivered ?? 0;
+  const age = (ts: string) => humanMs(now.getTime() - new Date(ts).getTime());
+  const tier = wanted > delivered ? `想要第 ${wanted} 档，已投到第 ${delivered} 档，差的等空档补投` : `第 ${delivered} 档`;
+  const seen = i.seenAt ? `用户 ${age(i.seenAt)}前看到过，没反应` : `用户还没看到（发出 ${age(i.publishedAt ?? i.createdAt)}）`;
+  const due = i.seeBy ? `；最晚 ${localTime(i.seeBy)} 要被看到${!i.seenAt && now.getTime() >= new Date(i.seeBy).getTime() ? '，已过，身体会在下一个空档按第 3 档投' : ''}` : '';
+  return `${tier}；${seen}${due}`;
 }
 
 function reactionLine(i: InboxItem): string {

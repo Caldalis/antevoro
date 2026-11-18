@@ -5,22 +5,18 @@ import { readPerception, describePerception, readLark, describeLark } from './st
 import { SCOPE_HINT } from '../daemon/sources/lark.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
-import { writeAtomic } from '../daemon/sources/spool.ts';
-import { request as askDaemon, signal as tellDaemon, subscribe } from './client.ts';
+import { signal as tellDaemon, subscribe } from './client.ts';
+import { openStore, ask } from './shared.ts';
+import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
 import { EVENT_KINDS } from '../daemon/events.ts';
-import { Store } from '../store/repo.ts';
-import { parseReact } from '../shared/react-syntax.ts';
 import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
-import type { InboxItem } from '../shared/types.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
 import { renderStatus } from './status.ts';
 import { renderOverview } from './overview.ts';
 import { isLive } from '../daemon/triggers.ts';
 import { runDoctor } from './doctor.ts';
-import { zshHook } from './hook.ts';
-import { renderConfirm, readConfirmLetter } from './confirm.ts';
+import { zshHook, refreshHook } from './hook.ts';
 import { Workspace } from '../daemon/workspace.ts';
-import { latestLanded } from '../daemon/reactions.ts';
 import { listReplays, renderReplay } from '../daemon/replay/index.ts';
 import { listSecrets, writeSecret, secretsDir } from '../daemon/secrets.ts';
 import * as launchd from '../daemon/launchd.ts';
@@ -29,118 +25,16 @@ import { Guard } from '../daemon/guard.ts';
 import { describeCeiling } from '../daemon/record.ts';
 import { reviewMemory } from '../daemon/memory-review.ts';
 import { DEFAULT_GUARD } from '../shared/types.ts';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { execSync, spawnSync } from 'node:child_process';
 
 // CLI 是 daemon 的无逻辑客户端（architecture-v3 §1.2）：读库只读，写只经 spool。
 
-const DB_PATH = join(ANTEVORO_HOME, 'store.sqlite');
-const LAST_INBOX = join(ANTEVORO_HOME, 'cli', 'last-inbox.json');
-
-const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'] as const;
-const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
-const HINT: Record<string, string> = { decide: 'Y/N/E/L', question: '=编号，或 =0 自己说', finding: 'A/B/C/D', candidate: 'Y/N', status: '' };
-const hintFor = (it: InboxItem): string => (it.type === 'decide' && it.rLevel === 'R3' ? 'confirm <n> / N / E / L' : HINT[it.type] ?? '');
-
 // 工作区：config 的 [workspaces] roots；没配就用当前仓库（或当前目录）
 function workspaceRoots(roots: string[]): string[] {
   if (roots.length) return roots;
   try { return [execSync('git rev-parse --show-toplevel', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()]; } catch { return [process.cwd()]; }
-}
-
-function openStore(): Store {
-  if (!existsSync(DB_PATH)) { console.log('还没有数据：先运行 antevoro daemon start'); process.exit(1); }
-  return new Store(DB_PATH, { readonly: true });
-}
-
-function lastInbox(): string[] { try { return JSON.parse(readFileSync(LAST_INBOX, 'utf8')) as string[]; } catch { return []; } }
-const itemAt = (n: number): string | null => lastInbox()[n - 1] ?? null;
-
-// 经 socket 问 daemon；它不在跑就写 spool 等它起来（回执多半等不到，调用方自己说明）
-async function ask<T>(req: Parameters<typeof askDaemon>[1], timeoutMs = 60_000): Promise<T | null> {
-  const r = await askDaemon<T>(ANTEVORO_HOME, req, timeoutMs);
-  return r.reply;
-}
-
-function showInbox(): void {
-  const store = openStore();
-  const items = store.listItems({ status: ['published', 'held'] })
-    .sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.createdAt.localeCompare(b.createdAt));
-  store.close();
-  mkdirSync(join(ANTEVORO_HOME, 'cli'), { recursive: true });
-  writeAtomic(LAST_INBOX, JSON.stringify(items.map((i) => i.id)));
-  void tellDaemon(ANTEVORO_HOME, { source: 'user', type: 'inbox.read', summary: `用户看了收件箱，${items.length} 条`, salience: 0 });
-  if (!items.length) { console.log('收件箱是空的'); return; }
-  items.forEach((it, i) => printLine(i + 1, it));
-  console.log('\n反应：antevoro react "1Y 2A 3=2 一行时机反馈"    细节：antevoro inbox show <n>');
-}
-
-function printLine(n: number, it: InboxItem): void {
-  const held = it.status === 'held' ? '（以后）' : '';
-  const badges = it.badges.length ? ` [${it.badges.join('] [')}]` : '';
-  console.log(`${String(n).padStart(2)}. [${TYPE_LABEL[it.type]}${hintFor(it) ? ` ${hintFor(it)}` : ''}]${held}${badges} ${it.title}`);
-  if (it.whyNow) console.log(`    为什么现在：${it.whyNow}`);
-  if (it.type === 'question' && it.options?.length) it.options.forEach((o, k) => console.log(`    ${k + 1}) ${o}`));
-}
-
-function showItem(n: number): void {
-  const id = itemAt(n);
-  if (!id) { console.log(`没有第 ${n} 条：先运行 antevoro inbox`); process.exit(1); }
-  const store = openStore();
-  const it = store.getItem(id);
-  store.close();
-  if (!it) { console.log('这条已经不存在'); process.exit(1); }
-  printLine(n, it);
-  if (it.detail) console.log(`\n${it.detail}`);
-}
-
-async function react(input: string): Promise<void> {
-  const { picks, note } = parseReact(input);
-  if (!picks.length && !note) { console.log('用法：antevoro react "1Y 2N 3A 4=2 5=0 我自己的答案"，序号来自 antevoro inbox'); process.exit(1); }
-  const mapped = [];
-  for (const p of picks) {
-    const itemId = itemAt(p.n);
-    if (!itemId) { console.log(`没有第 ${p.n} 条：先运行 antevoro inbox`); process.exit(1); }
-    mapped.push({ itemId, reaction: p.reaction, ...(p.text !== undefined ? { text: p.text } : {}) });
-  }
-  const stray = note.split(/\s+/).filter((t) => /^\d+(=\d+|[YNELABCD])$/i.test(t));
-  if (stray.length) console.log(`提醒：反馈文本里的 ${stray.join(' ')} 没有当作反应（字母要放在最前面，反馈放最后）`);
-  const outcomes = await ask<Array<{ reaction: string; title: string; ok: boolean; detail: string }>>({ kind: 'react', picks: mapped, note });
-  if (!outcomes) { console.log('daemon 60 秒内没有回执。它在运行吗？请求留在 spool 里，daemon 起来后会处理'); return; }
-  for (const o of outcomes) console.log(`${o.ok ? '✓' : '✗'} ${o.reaction} ${o.title.slice(0, 50)}：${o.detail}`);
-  if (note) console.log(`已记下反馈：${note}`);
-}
-
-// R3：先看全貌，再单独 Y 一次
-async function confirm(n: number, now = false): Promise<void> {
-  const id = itemAt(n);
-  if (!id) { console.log(`没有第 ${n} 条：先运行 antevoro inbox`); process.exit(1); }
-  const store = openStore();
-  const it = store.getItem(id);
-  store.close();
-  if (!it) { console.log('这条已经不存在'); process.exit(1); }
-  if (it.type !== 'decide' || it.rLevel !== 'R3') { console.log(`第 ${n} 条不是 R3 的决定，用 antevoro react "${n}Y"`); process.exit(1); }
-  if (it.status !== 'published' && it.status !== 'held') { console.log(`这条已经处理过（${it.reaction ?? it.status}）`); process.exit(1); }
-  console.log(renderConfirm(it));
-  if (it.adversary?.verdict !== 'approve') { console.log('对手没有通过，这条不能执行'); process.exit(1); }
-  if (!(await readConfirmLetter())) { console.log('放弃，条目留在收件箱'); return; }
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'confirm', itemId: it.id, now }, 15 * 60_000);
-  if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
-  console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
-}
-
-async function undo(arg: string | undefined, note: string): Promise<void> {
-  const store = openStore();
-  const target = arg && /^\d+$/.test(arg) ? itemAt(Number(arg)) : arg && arg.startsWith('item-') ? arg : latestLanded(store)?.id ?? null;
-  const item = target ? store.getItem(target) : null;
-  store.close();
-  if (!item) { console.log(arg ? '没有这条' : '没有可撤销的落地'); process.exit(1); }
-  if (!item.undo) { console.log(`最近一次落地「${item.title}」（${item.rLevel ?? ''}）没有撤销。要撤更早的一次：antevoro inbox 看序号后 antevoro undo <n>`); process.exit(1); }
-  console.log(`撤销「${item.title}」（${item.reactedAt ? localTime(item.reactedAt) : ''} 落地）`);
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'undo', itemId: item.id, note });
-  if (!r) { console.log('daemon 60 秒内没有回执。它在运行吗？'); return; }
-  console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
 }
 
 // antevoro watch [类…] [--json]：订阅 daemon 的推送，一行一件事；桌面壳用同一个口
@@ -490,6 +384,7 @@ switch (command) {
   case 'daemon': {
     if (sub !== 'start') { console.log('用法：antevoro daemon start [--log 路径]'); process.exit(1); }
     ensureInitialized(ANTEVORO_HOME);
+    if (refreshHook(ANTEVORO_HOME)) console.log('[init] 更新 hook.zsh 到新模板（新开的 shell 生效）');
     const config = loadConfig(ANTEVORO_HOME);
     const logAt = rest.indexOf('--log');
     const log = logAt >= 0 && rest[logAt + 1] ? fileLogger(rest[logAt + 1]!) : undefined;
@@ -509,18 +404,21 @@ switch (command) {
     else goals();
     break;
   case 'inbox':
-    if (sub === 'show') showItem(Number(rest[0]));
+    if (sub === 'show') showItem(rest[0]);
     else showInbox();
     break;
   case 'react':
-    await react(argText());
+    if (sub === '--id') await reactById(rest);
+    else await react(argText());
     break;
+  case 'diff': diff(sub); break;
+  case 'answer': await answer(sub); break;
   case 'undo':
     await undo(sub, rest.join(' ').trim());
     break;
   case 'confirm':
-    if (!sub || !/^\d+$/.test(sub) || (rest[0] !== undefined && rest[0] !== 'now')) { console.log('用法：antevoro confirm <n> [now]（n 来自 antevoro inbox；桌面操作默认等你离开再执行，now 是现在就跑）'); process.exit(1); }
-    await confirm(Number(sub), rest[0] === 'now');
+    if (!sub || !/^(\d+|item-[\w-]+)$/.test(sub) || (rest[0] !== undefined && rest[0] !== 'now')) { console.log('用法：antevoro confirm <n> [now]（n 来自 antevoro inbox；桌面操作默认等你离开再执行，now 是现在就跑）'); process.exit(1); }
+    await confirm(sub, rest[0] === 'now');
     break;
   case 'watch': await watch([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'guard': await guardCmd(sub, rest); break;
@@ -559,8 +457,9 @@ switch (command) {
   tell <一句话>            对心智说一句（显著度 3，立刻叫醒）
   goal add <一句话>        立一个总目标；goal 列出目标（含战绩与非默认权威）
   goal authority <id> <能力> <L0-L4>   手动调权威；goal scope <id> <能力> '<JSON>' 设 L4 的范围（glob）；goal drop <id> 归档
-  inbox / inbox show <n>  看收件箱 / 看一条的细节
-  react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈
+  inbox / inbox show <n>  看收件箱 / 看一条的细节（菜单栏图标点开也能看、能直接点头）
+  diff <n>                看一条"要你决定"的全部改动
+  react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈；react --id <条目 id> <字母> 按 id 反应（菜单栏用的就是它）
   confirm <n> [now]       R3 的单独确认：看配方、改动、对手意见，再 Y 一次；桌面操作默认等你离开再执行，now 是现在就跑
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
   status                  手、预算、守卫、注意状态、感知、下次会醒

@@ -1,4 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
@@ -16,6 +15,7 @@ import type { Hand } from '../shared/types.ts';
 import { needsReview, type Adversary, type Evidence } from './adversary.ts';
 import { execFileSync } from 'node:child_process';
 import { withinScope, changedFiles, describeScope, scopeFor } from './scope.ts';
+import { Delivery, pendingNote, parseSeeBy } from './delivery.ts';
 
 // 收件箱（architecture-v3 §8）：条目只能经心智的工具进来；decide 的落地配方由这里附，心智造不出来。
 // 条目的一生：pending →（机器 / 对手验证）→ 徽章就绪 → published → 用户 react。
@@ -38,17 +38,22 @@ export interface InboxDeps {
   allowedApps?: string[];                                // agent 配方允许操作的应用（bundle id）
   accessibility?: () => boolean | null;                  // 感知助手有没有辅助功能权限（agent 配方要）
   onChange?: (badge: string, counts: Record<string, number>) => void;   // 徽章变了：推给订阅的壳
+  cli?: string;                                          // 菜单栏里的动作调哪个可执行文件
 }
 
 const FIXED_OPTIONS = ['都不对', '我自己说'];
-export const IGNORED_AFTER_MS = 24 * 3_600_000;   // 发出去这么久用户都没反应，撤掉时算一次"被无视"，进战绩
+export const IGNORED_AFTER_MS = 24 * 3_600_000;   // 用户看到之后这么久都没反应，撤掉时算一次"被无视"，进战绩
 const PROMOTE_AFTER = 5;
 
 type Prepared = { recipe: Recipe; rLevel: RLevel; capability: Capability | null; badges: string[]; detail: string; evidence: Pick<Evidence, 'intent' | 'diff' | 'verification' | 'cwd'> };
 
 export class Inbox implements InboxPort {
   private d: InboxDeps;
-  constructor(deps: InboxDeps) { this.d = deps; }
+  readonly delivery: Delivery;
+  constructor(deps: InboxDeps) {
+    this.d = deps;
+    this.delivery = new Delivery({ store: deps.store, guard: deps.guard, attention: deps.attention, stateDir: deps.stateDir, nudger: deps.nudger ?? null, halted: deps.halted, cli: deps.cli, onChange: deps.onChange });
+  }
 
   async publish(input: Parameters<InboxPort['publish']>[0]) {
     const now = new Date();
@@ -56,6 +61,8 @@ export class Inbox implements InboxPort {
     if (!input.title.trim()) return bad('title 不能为空');
     if (!input.whyNow.trim()) return bad('why_now 必填：这是你的时机判断，用户要看到');
     if (input.goalId && !this.d.store.getGoal(input.goalId)) return bad(`目标 ${input.goalId} 不存在`);
+    const seeBy = parseSeeBy(input.seeBy ?? null);
+    if (seeBy === false) return bad('see_by 不是合法 ISO 时间');
     const replaced0 = input.replaces ? this.d.store.getItem(input.replaces) : null;
     if (input.replaces && !replaced0) return bad(`replaces 指向的 ${input.replaces} 不存在`);
     if (replaced0 && !['pending', 'published', 'held'].includes(replaced0.status)) return bad(`${replaced0.id} 已经 ${replaced0.reaction ?? replaced0.status}，不能被取代`);
@@ -155,19 +162,20 @@ export class Inbox implements InboxPort {
       }
     }
 
-    // 旁路的发现不抢焦点：最高第 2 档（专注时守卫再截到 1）
-    const nudge = this.clampNudge(sidecarHand ? Math.min(input.nudge, 2) : input.nudge, now);
+    // 心智给的是想要的档；此刻投到第几档由投递定，差的那截等空档补（D70）。旁路的发现不抢焦点：最高第 2 档
+    const nudge = Math.max(0, Math.min(sidecarHand ? 2 : 4, Math.round(input.nudge)));
     const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const item: InboxItem = {
       id, type: input.type, goalId, reportId: null, handId, status: 'published',
       title: input.title.trim(), detail, source: input.source ?? (handId ? `hand:${handId}` : 'chief'), badges, rLevel, capability,
       options: null, whyNow: input.whyNow, nudge: nudge as Nudge, landing, undo: null,
       createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary,
+      delivered: 0, seenAt: null, seeBy: seeBy ?? null, nudgedAt: now.toISOString(), heldUntil: null,
     };
     this.d.store.insertItem(item);
     if (handId) this.d.store.updateHand(handId, { disposed: true });
     if (replaced) this.drop(replaced.id, `被新条目 ${id}「${input.title.trim().slice(0, 40)}」取代`);
-    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」${rLevel ? `（${rLevel}${adversary ? `，对手${adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}）` : ''}，第 ${nudge} 档。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge, rLevel } });
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」${rLevel ? `（${rLevel}${adversary ? `，对手${adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}）` : ''}，想要第 ${nudge} 档${seeBy ? `，最晚 ${seeBy} 要被看到` : ''}。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge, rLevel } });
     // L4 自治：这类能力在这个目标上已被用户升到 L4，范围内的 R1 动作不问就做，做完报告（§5.2）；范围外照常端给用户，条目上写明为什么没自动做
     const autoLand = this.d.autoLand;
     const l4 = input.type === 'decide' && capability && rLevel === 'R1' && levelFor(this.d.store, goalId, capability, this.d.guard.values(), now).level === 'L4' && !!autoLand && !this.d.halted?.();
@@ -188,9 +196,9 @@ export class Inbox implements InboxPort {
       this.renderBadge();
       return { ok: true as const, itemId: id, nudge, badges, auto_landed: r.ok, detail: r.detail };
     }
-    this.recordNudge(item, nudge, now);
+    const delivered = this.delivery.deliver(item, now);
     this.renderBadge();
-    return { ok: true as const, itemId: id, nudge, badges, r_level: rLevel, ...(rLevel === 'R3' ? { note: 'R3：用户要单独 confirm，批量 Y 不执行' } : {}) };
+    return { ok: true as const, itemId: id, nudge, delivered, ...(delivered < nudge ? { pending: pendingNote(nudge, delivered) } : {}), badges, r_level: rLevel, ...(rLevel === 'R3' ? { note: 'R3：用户要单独 confirm，批量 Y 不执行' } : {}) };
   }
 
   // 一只手的实际改动 → git.merge（R1）
@@ -309,30 +317,38 @@ export class Inbox implements InboxPort {
       if (open) return { ok: false as const, rejected: `目标 ${input.goalId} 还有一道没答的问题（${open.id}）；一次只问一道，等它答了再问（D42）` };
     }
     const options = [...input.options.filter((o) => !FIXED_OPTIONS.includes(o)), ...FIXED_OPTIONS];
-    const nudge = this.clampNudge(input.nudge, now);
+    const seeBy = parseSeeBy(input.seeBy ?? null);
+    if (seeBy === false) return { ok: false as const, rejected: 'see_by 不是合法 ISO 时间' };
+    const nudge = Math.max(0, Math.min(4, Math.round(input.nudge)));
     const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const item: InboxItem = {
       id, type: 'question', goalId: input.goalId, reportId: null, handId: null, status: 'published',
       title: input.question, detail: input.why, source: 'chief', badges: input.blocking ? ['阻塞'] : [], rLevel: null, capability: null,
       options, whyNow: input.why, nudge: nudge as Nudge, landing: null, undo: null,
       createdAt: now.toISOString(), publishedAt: now.toISOString(), reaction: null, reactedAt: null, undoneAt: null, adversary: null,
+      delivered: 0, seenAt: null, seeBy: seeBy ?? null, nudgedAt: now.toISOString(), heldUntil: null,
     };
     this.d.store.insertItem(item);
-    this.recordNudge(item, nudge, now);
+    const delivered = this.delivery.deliver(item, now);
     this.renderBadge();
     this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智问用户：${input.question}（${options.join(' / ')}）`, meta: {} });
-    return { ok: true as const, itemId: id, deliveredTo: 'inbox' as const, options };
+    return { ok: true as const, itemId: id, deliveredTo: 'inbox' as const, options, nudge, delivered, ...(delivered < nudge ? { pending: pendingNote(nudge, delivered) } : {}) };
   }
 
+  // 压到 until：到点身体放回收件箱，按它原来想要的档重新投（之前只改状态，没人放回，压后等于消失）
   hold(itemId: string, until: string, why: string) {
     const i = this.d.store.getItem(itemId);
     if (!i) return { ok: false as const, rejected: `条目 ${itemId} 不存在` };
     if (i.status === 'reacted' || i.status === 'dropped') return { ok: false as const, rejected: `条目 ${itemId} 已经 ${i.status}` };
     const t = new Date(until);
     if (Number.isNaN(t.getTime())) return { ok: false as const, rejected: 'until 不是合法 ISO 时间' };
-    this.d.store.updateItem(itemId, { status: 'held', detail: `${i.detail ?? ''}\n\n（压到 ${t.toISOString()}：${why}）`.trim() });
+    this.d.store.updateItem(itemId, { status: 'held', heldUntil: t.toISOString(), detail: `${i.detail ?? ''}\n\n（压到 ${t.toISOString()}：${why}）`.trim() });
     this.renderBadge();
-    return { ok: true as const };
+    return { ok: true as const, note: `到 ${t.toISOString()} 身体会把它放回收件箱；想提前就 nudge_item` };
+  }
+
+  nudge(itemId: string, nudge: number, seeBy: string | null | undefined, why: string) {
+    return this.delivery.nudge(itemId, nudge, seeBy, why, new Date());
   }
 
   drop(itemId: string, why: string) {
@@ -341,44 +357,20 @@ export class Inbox implements InboxPort {
     if (i.status === 'reacted' || i.status === 'dropped') return { ok: false as const, rejected: `条目 ${itemId} 已经 ${i.status}` };
     const now = new Date();
     this.d.store.updateItem(itemId, { status: 'dropped', reaction: null });
-    // 发出去一天都没人理、现在心智自己撤了：这是"被无视"，进目标的战绩（product-design §6.3）
-    const ignored = i.type !== 'status' && i.publishedAt && now.getTime() - new Date(i.publishedAt).getTime() >= IGNORED_AFTER_MS;
+    // 用户看到了、一天都没理、现在心智自己撤了：这是"被无视"，进目标的战绩（product-design §6.3）。
+    // 从没被看到的不算：那是没送到，不是用户不要（真实运行 20 天里记的"被无视"多数是这种）
+    const ignored = i.type !== 'status' && !!i.seenAt && now.getTime() - new Date(i.seenAt).getTime() >= IGNORED_AFTER_MS;
+    const unseen = i.type !== 'status' && !i.seenAt;
     if (ignored) bumpRecord(this.d.store, i.goalId, 'ignored', now.toISOString());
-    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: itemId, text: `心智撤掉了「${i.title.slice(0, 60)}」：${why}${ignored ? '（发出一天以上没有反应，记为被无视）' : ''}`, meta: { ignored: !!ignored } });
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: itemId, text: `心智撤掉了「${i.title.slice(0, 60)}」：${why}${ignored ? '（用户看到后一天以上没有反应，记为被无视）' : unseen ? '（用户从没看到过它：没送到，不算被无视）' : ''}`, meta: { ignored, unseen } });
     // 撤掉的 decide 对应的 worktree 没人会再落地：一起清掉，不留分支在用户仓库里
     if (i.type === 'decide' && i.handId) this.d.discardHand?.(i.handId, `条目 ${itemId} 被撤：${why}`);
     this.renderBadge();
     return { ok: true as const };
   }
 
-  // 梯子按注意状态与每日上限截断（§4.4、§8.4）。第 4 档是兜底提醒：只受每日一条限制，用完退到第 3 档再按注意状态截
-  private clampNudge(requested: number, now: Date): number {
-    const g = this.d.guard.values();
-    const attention = this.d.attention();
-    const ctx = this.d.guard.context(now, attention);
-    let n = Math.max(0, Math.min(4, Math.round(requested)));
-    if (n === 4 && ctx.nudgesToday[4] < g.maxNudgesPerDay[4]) return 4;
-    n = Math.min(n, 3, g.maxNudgeTierByAttention[attention]);
-    if (n === 3 && ctx.nudgesToday[3] >= g.maxNudgesPerDay[3]) n = 2;
-    return n;
-  }
-
-  private recordNudge(item: InboxItem, tier: number, now: Date): void {
-    if (tier < 1) return;
-    this.d.store.insertAttention({ ts: now.toISOString(), state: this.d.attention(), source: 'nudge', inboxReadAt: null, nudgeTier: tier as Nudge, nudgeItemId: item.id, reactedAfterMs: null });
-    this.d.nudger?.deliver(item, tier as Nudge);
-  }
-
-  // 梯子第 1、2 档读的一行（§8.4）
-  renderBadge(): void {
-    const open = this.d.store.listItems({ status: ['published'] });
-    const counts = { decide: 0, question: 0, finding: 0, candidate: 0, status: 0 };
-    for (const i of open) counts[i.type]++;
-    const parts = [counts.decide ? `${counts.decide} 要你决定` : '', counts.question ? `${counts.question} 问题` : '', counts.finding ? `${counts.finding} 发现` : '', counts.candidate ? `${counts.candidate} 候选目标` : ''].filter(Boolean);
-    const line = this.d.halted?.() ? `antevoro 紧急停止中（antevoro resume 解除）${open.length ? `；收件箱：${parts.join('，')}` : ''}` : open.length ? `antevoro 收件箱：${parts.join('，')}（antevoro inbox）` : '';
-    try { mkdirSync(this.d.stateDir, { recursive: true }); writeFileSync(join(this.d.stateDir, 'badge.txt'), line + (line ? '\n' : '')); } catch { /* 忽略 */ }
-    this.d.onChange?.(line, counts);
-  }
+  // 三个出口（菜单栏的数、终端那一行、菜单栏的整份菜单）都由投递渲染
+  renderBadge(): void { this.delivery.render(); }
 }
 
 export function formatChanges(c: { modified: string[]; created: string[]; deleted: string[]; commits: Array<{ hash: string; message: string }> }): string {

@@ -232,7 +232,7 @@ test('风险：只看实际改动；依赖目录与凭据文件拒绝', () => {
   assert.equal(assessRisk({ modified: ['.env'], created: [], deleted: [], commits: [] }).decision, 'reject');
 });
 
-test('收件箱：decide 必须对应有改动的手；候选受每日上限；问题固定追加两项；档位按注意截断', async () => {
+test('收件箱：decide 必须对应有改动的手；候选受每日上限；问题固定追加两项；想要的档与此刻投到的档分开', async () => {
   const { store, dir } = fresh();
   const guard = new Guard(store, { maxCandidatesPerDay: 1 });
   ensureStoreDefaults(store, guard, new Date());
@@ -248,7 +248,9 @@ test('收件箱：decide 必须对应有改动的手；候选受每日上限；�
   assert.equal(JSON.parse(item.landing!).kind, 'git.merge');
   assert.deepEqual(item.badges.slice(0, 1), ['R1']);
   assert.ok(item.badges.includes('机器✓'));
-  assert.equal(item.nudge, 1, 'focused 时第 3 档截到第 1 档');
+  assert.equal(item.nudge, 3, '心智想要的档原样记着');
+  assert.equal(item.delivered, 1, 'focused 时此刻只投到第 1 档，差的等空档');
+  assert.match(String((d as { pending?: string }).pending), /下一个空档/);
   assert.equal(store.getHand('h2')!.disposed, true);
   assert.match((await inbox.publish({ ...base, type: 'decide', title: '再来一条', handId: 'h2' }) as { rejected: string }).rejected, /已经有一条/);
   assert.ok((await inbox.publish({ ...base, type: 'candidate', title: 'c1' })).ok);

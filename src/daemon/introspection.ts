@@ -17,7 +17,9 @@ export interface Introspection {
   now: Metrics;
   previous: Metrics;
   idleWakes: Array<{ cause: string; count: number }>;          // 没做任何决定的唤醒按原因分
-  ignored: Array<{ id: string; type: InboxItem['type']; title: string; tier: number | null; ageHours: number; status: 'open' | 'dropped' }>;
+  ignored: Array<{ id: string; type: InboxItem['type']; title: string; tier: number | null; ageHours: number; status: 'open' | 'dropped' }>;   // 看到了、一天以上没理
+  unseen: Array<{ id: string; type: InboxItem['type']; title: string; tier: number | null; delivered: number; ageHours: number }>;                // 发出一天以上、用户一次都没看到：没送到
+  unseenDropped: number;                                      // 窗口内撤掉时用户从没看到过的条数
   inboxHours: Array<{ hour: number; reads: number }>;         // 用户几点看收件箱（本地小时）
   reactionHours: Array<{ hour: number; reactions: number }>;
   droppedByGuard: number;                                      // 守卫挡下的唤醒数（安静时段、预算）
@@ -45,13 +47,20 @@ export function introspect(store: Store, now: Date, guard: GuardValues, windowDa
 
   const items = store.listItems().filter((i) => i.type !== 'status' && i.publishedAt);
   const ignored: Introspection['ignored'] = [];
+  const unseen: Introspection['unseen'] = [];
+  let unseenDropped = 0;
+  const dropNotes = new Map(store.listEpisodes({ kinds: ['system'], limit: 100_000 }).filter((e) => e.refId && (e.meta.ignored === true || e.meta.unseen === true)).map((e) => [e.refId!, e.meta]));
   for (const i of items) {
     const age = nowMs - new Date(i.publishedAt!).getTime();
     const open = i.status === 'published' || i.status === 'pending';
-    if (open && age >= IGNORED_AFTER_MS) ignored.push({ id: i.id, type: i.type, title: i.title.slice(0, 50), tier: i.nudge, ageHours: Math.floor(age / 3_600_000), status: 'open' });
-    else if (i.status === 'dropped' && i.createdAt >= since && wasIgnored(store, i.id)) ignored.push({ id: i.id, type: i.type, title: i.title.slice(0, 50), tier: i.nudge, ageHours: Math.floor(age / 3_600_000), status: 'dropped' });
+    const row = { id: i.id, type: i.type, title: i.title.slice(0, 50), tier: i.nudge, ageHours: Math.floor(age / 3_600_000) };
+    if (open && i.seenAt && nowMs - new Date(i.seenAt).getTime() >= IGNORED_AFTER_MS) ignored.push({ ...row, status: 'open' });
+    else if (open && !i.seenAt && age >= IGNORED_AFTER_MS) unseen.push({ ...row, delivered: i.delivered ?? 0 });
+    else if (i.status === 'dropped' && i.createdAt >= since && dropNotes.get(i.id)?.ignored === true) ignored.push({ ...row, status: 'dropped' });
+    else if (i.status === 'dropped' && i.createdAt >= since && dropNotes.get(i.id)?.unseen === true) unseenDropped++;
   }
   ignored.sort((a, b) => (a.status === b.status ? b.ageHours - a.ageHours : a.status === 'open' ? -1 : 1));   // 还开着的在前：那是还能处理的
+  unseen.sort((a, b) => b.ageHours - a.ageHours);
 
   const attention = store.listAttention(100_000).filter((a) => a.ts >= prevSince);
   const inboxHours = histogram(attention.filter((a) => a.inboxReadAt).map((a) => new Date(a.inboxReadAt!)), 'reads');
@@ -59,8 +68,8 @@ export function introspect(store: Store, now: Date, guard: GuardValues, windowDa
   const droppedByGuard = store.listEpisodes({ since, kinds: ['system'], limit: 100_000 }).filter((e) => e.text.startsWith('守卫挡下一次唤醒')).length;
   const channels = channelStatus(store, home, now, windowDays);
 
-  const lines = renderLines({ windowDays, since, now: cur, previous: prev, idleWakes, ignored, inboxHours, reactionHours, droppedByGuard, channels, lines: [] }, guard);
-  return { windowDays, since, now: cur, previous: prev, idleWakes, ignored, inboxHours, reactionHours, droppedByGuard, channels, lines };
+  const lines = renderLines({ windowDays, since, now: cur, previous: prev, idleWakes, ignored, unseen, unseenDropped, inboxHours, reactionHours, droppedByGuard, channels, lines: [] }, guard);
+  return { windowDays, since, now: cur, previous: prev, idleWakes, ignored, unseen, unseenDropped, inboxHours, reactionHours, droppedByGuard, channels, lines };
 }
 
 // 通道状态：每一档的"接线"与"送达"分开算。接线是机器事实（文件在不在、授权有没有、谁在读），
@@ -78,8 +87,8 @@ export function channelStatus(store: Store, home: string | null, now: Date, wind
     const badge = join(home, 'state', 'badge.txt');
     if (existsSync(badge)) {
       const ageMin = Math.round((now.getTime() - statSync(badge).mtimeMs) / 60_000);
-      L.push({ tier: 1, name: '环境标记（badge.txt）', ok: null, note: `在写，${ageMin} 分钟前更新。有没有菜单栏程序在读它，身体看不出来；没有读者时它只是一行文件` });
-    } else L.push({ tier: 1, name: '环境标记（badge.txt）', ok: false, note: '还没写过：收件箱一直空着，或者渲染没跑过' });
+      L.push({ tier: 1, name: '环境标记（菜单栏的数字，badge.txt）', ok: null, note: `在写，${ageMin} 分钟前更新；用户点开菜单栏 ${store.countSignalsSince('inbox.read', since, 'menubar')} 次（点开一次算看到了菜单里的条目；0 次且没装菜单栏程序时它只是一行文件）` });
+    } else L.push({ tier: 1, name: '环境标记（菜单栏的数字，badge.txt）', ok: false, note: '还没写过：收件箱一直空着，或者渲染没跑过' });
     // 第 2 档：zsh 钩子在不在、用户这几周开过几次 shell
     const hook = join(home, 'hook.zsh');
     const shells = store.countSignalsSince('shell.opened', since);
@@ -121,10 +130,6 @@ export function wakeCause(w: WakeRecord): string {
   return '自己约的触发器';
 }
 
-function wasIgnored(store: Store, itemId: string): boolean {
-  return store.listEpisodes({ kinds: ['system'], limit: 100_000 }).some((e) => e.refId === itemId && e.meta.ignored === true);
-}
-
 function histogram<K extends 'reads' | 'reactions'>(dates: Date[], key: K): Array<{ hour: number } & Record<K, number>> {
   const counts = new Map<number, number>();
   for (const d of dates) counts.set(d.getHours(), (counts.get(d.getHours()) ?? 0) + 1);
@@ -140,7 +145,10 @@ function renderLines(x: Introspection, guard: GuardValues): string[] {
   L.push(`每日整理：${m.consolidation.streakDays ? `已连续 ${m.consolidation.streakDays} 天成功` : '还没有连续成功的记录'}${m.consolidation.lastOkAt ? `，上次成功 ${m.consolidation.lastOkAt.slice(0, 10)}` : ''}${m.consolidation.failed ? `，窗口内失败 ${m.consolidation.failed} 次` : ''}`);
   if (x.ignored.length) {
     const open = x.ignored.filter((i) => i.status === 'open');
-    L.push(`被无视：${open.length ? `收件箱里 ${open.length} 条发出一天以上没有反应（${open.slice(0, 5).map((i) => `${i.id}「${i.title.slice(0, 30)}」${i.ageHours} 小时${i.tier !== null ? `、第 ${i.tier} 档` : ''}`).join('；')}${open.length > 5 ? ' …' : ''}）` : ''}${x.ignored.length > open.length ? `${open.length ? '；' : ''}近 ${x.windowDays} 天撤掉时记为被无视的 ${x.ignored.length - open.length} 条` : ''}。同类的再端之前想想档位和时机，连续被无视的方向记一条经验`);
+    L.push(`被无视（用户看到了、一天以上没理）：${open.length ? `收件箱里 ${open.length} 条（${open.slice(0, 5).map((i) => `${i.id}「${i.title.slice(0, 30)}」${i.ageHours} 小时${i.tier !== null ? `、第 ${i.tier} 档` : ''}`).join('；')}${open.length > 5 ? ' …' : ''}）` : ''}${x.ignored.length > open.length ? `${open.length ? '；' : ''}近 ${x.windowDays} 天撤掉时记为被无视的 ${x.ignored.length - open.length} 条` : ''}。同类的再端之前想想内容和时机，连续被无视的方向记一条经验`);
+  }
+  if (x.unseen.length || x.unseenDropped) {
+    L.push(`没送到（发出一天以上、用户一次都没看到）：${x.unseen.length ? `收件箱里 ${x.unseen.length} 条（${x.unseen.slice(0, 5).map((i) => `${i.id}「${i.title.slice(0, 30)}」${i.ageHours} 小时、想要第 ${i.tier ?? 0} 档、投到第 ${i.delivered} 档`).join('；')}${x.unseen.length > 5 ? ' …' : ''}）` : ''}${x.unseenDropped ? `${x.unseen.length ? '；' : ''}近 ${x.windowDays} 天有 ${x.unseenDropped} 条撤掉时用户从没看到过` : ''}。这不是被无视，是没送到人眼前：值得让他看到的用 nudge_item 往上调档或给 see_by，不值得的撤掉；别因为它降档`);
   }
   const tiers = m.tiers.filter((t) => t.delivered);
   if (tiers.length) L.push(`梯子：${tiers.map((t) => `第 ${t.tier} 档投 ${t.delivered} 次、反应 ${t.reacted}${t.medianDelayMin !== null ? `、中位 ${t.medianDelayMin} 分钟` : ''}`).join('；')}${m.focusedLoudDeliveries ? `；专注时第 2 档以上投了 ${m.focusedLoudDeliveries} 次（应为 0）` : ''}`);
@@ -156,7 +164,7 @@ function renderLines(x: Introspection, guard: GuardValues): string[] {
     const quiet = guard.quietHours.length ? `；守卫安静时段 ${guard.quietHours.map((q) => `${q.from}-${q.to}`).join('、')}` : '；没有设安静时段';
     L.push(`用户看收件箱：两周内 ${reads} 次，集中在 ${top.map((h) => `${h.hour} 点（${h.reads} 次）`).join('、')}${quiet}。你约的醒和第 3 档投递落在用户会看的时段之前才有用；用户从不看的时段可以用 request_guard_change 提议 quietHours`);
   }
-  L.push(`据此调你自己：拉长没有产出的触发器的冷却或取消、合并时段相近的约醒、被无视的方向换更低的档或不端；token 本周心智 ${fmt(m.tokens.chief)}、手 ${fmt(m.tokens.hands)}`);
+  L.push(`据此调你自己：拉长没有产出的触发器的冷却或取消、合并时段相近的约醒、用户看到了不理的方向换更低的档或不端、没送到的往上调而不是往下；token 本周心智 ${fmt(m.tokens.chief)}、手 ${fmt(m.tokens.hands)}`);
   return L;
 }
 

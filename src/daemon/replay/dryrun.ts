@@ -183,6 +183,7 @@ export function synthesize(tool: string, a: Record<string, unknown>, at: Date): 
   switch (tool) {
     case 'remember': return { ok: true, id: fakeId('mem', at), superseded: a.supersedes ?? null };
     case 'forget': case 'steer_hand': case 'stop_hand': case 'cancel_wake': case 'hold_item': case 'drop_item': return { ok: true };
+    case 'nudge_item': return { ok: true, wanted: Number(a.nudge ?? 0), delivered: Math.min(Number(a.nudge ?? 0), 1) };
     case 'propose_goal':
       return a.kind === 'top'
         ? { ok: true, itemId: fakeId('item', at), nudge: 1, badges: [] }

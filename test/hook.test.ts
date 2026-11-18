@@ -11,7 +11,7 @@ test('zsh 钩子：新 shell 打一行徽章并投 shell.opened，10 分钟内�
   const home = tmp('hook');
   mkdirSync(join(home, 'state'));
   mkdirSync(join(home, 'spool'));
-  writeFileSync(join(home, 'state', 'badge.txt'), 'antevoro 收件箱：1 要你决定\n');
+  writeFileSync(join(home, 'state', 'line.txt'), 'antevoro：1 要你决定等你看\n');
   const script = join(home, 'hook.zsh');
   writeFileSync(script, zshHook(home));
   const out = execFileSync('zsh', ['-fc', `source "${script}"; _antevoro_precmd; print -r -- '=='; _antevoro_precmd`], { encoding: 'utf8' });

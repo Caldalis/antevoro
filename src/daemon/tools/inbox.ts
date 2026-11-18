@@ -1,18 +1,19 @@
 import type { ToolDef } from './types.ts';
 import { obj, str, num, arr, bool, enumOf } from './types.ts';
 
-// 收件箱四件：发、问、压、丢（architecture-v3 §5.3、§8）。落地配方由 daemon 附，心智造不出来。
+// 收件箱五件：发、问、压、丢、重新定档（architecture-v3 §5.3、§8）。落地配方由 daemon 附，心智造不出来。
 
 export const publish: ToolDef = {
   spec: {
     type: 'function', name: 'publish',
-    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动：worktree 的手附快进合并、copy 的手附 fs.apply 搬回原目录，都是 R1、可撤销），要么带 action（daemon 能直接执行的动作）：git.branch.delete 删分支（R1）；git.push 推分支到 remote（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）；shell 在工作区某目录跑一条命令（给 undo_cmd 且对手认可是 R2，否则 R3）；http 请求（R3，主机要在用户的 allowed_hosts 里）。R2 要目标在那类能力上 ≥ L3，R3 还要对手复核通过、用户单独 confirm；对手否决会降权威，别拿没把握的动作去试。finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是梯子档位 0 到 4，守卫会按用户注意状态截断。；lark.send 以机器人身份给用户会话列表里的群或某个人发一段文字（messaging，R2，24 小时内可撤回；收件人用 chat 名、chat_id 或 user_id 之一）；agent 在一个桌面应用里经辅助功能树做一件事（desktop_gui，R3，无撤销；应用要在用户的 allowed_apps 里、感知助手要有辅助功能权限；task 写清在哪里做什么，expect 是做成之后界面上会出现的一段文字，daemon 据此判后置条件；只给能用按钮和文本框做完的小事，不给要判断页面内容的事；用户 confirm 后不一定立刻跑：他在电脑前就排队等他离开，回来就停手，条目带「等你离开」时别催别重发）',
+    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动：worktree 的手附快进合并、copy 的手附 fs.apply 搬回原目录，都是 R1、可撤销），要么带 action（daemon 能直接执行的动作）：git.branch.delete 删分支（R1）；git.push 推分支到 remote（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）；shell 在工作区某目录跑一条命令（给 undo_cmd 且对手认可是 R2，否则 R3）；http 请求（R3，主机要在用户的 allowed_hosts 里）。R2 要目标在那类能力上 ≥ L3，R3 还要对手复核通过、用户单独 confirm；对手否决会降权威，别拿没把握的动作去试。finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是你想要的梯子档位 0 到 4：此刻用户专注时身体先投到允许的档，差的那截记着，在下一个空档（他回来、解锁、开终端）补投，他看过就不再投；返回里的 delivered 是此刻实际投到的档。；lark.send 以机器人身份给用户会话列表里的群或某个人发一段文字（messaging，R2，24 小时内可撤回；收件人用 chat 名、chat_id 或 user_id 之一）；agent 在一个桌面应用里经辅助功能树做一件事（desktop_gui，R3，无撤销；应用要在用户的 allowed_apps 里、感知助手要有辅助功能权限；task 写清在哪里做什么，expect 是做成之后界面上会出现的一段文字，daemon 据此判后置条件；只给能用按钮和文本框做完的小事，不给要判断页面内容的事；用户 confirm 后不一定立刻跑：他在电脑前就排队等他离开，回来就停手，条目带「等你离开」时别催别重发）',
     inputSchema: obj({
       type: enumOf(['decide', 'finding', 'candidate', 'status'], ''),
       title: str('一行'),
       detail: str('细节，inbox show 时看'),
       why_now: str('为什么现在端出来'),
-      nudge: num('0 静默 1 环境 2 空档一行 3 投流 4 提醒', { minimum: 0, maximum: 4 }),
+      nudge: num('想要的档：0 只进收件箱（菜单栏不亮） 1 菜单栏的数字 2 终端空档一行 3 投进他的流（飞书或通知中心，每天有上限） 4 横幅加声音（每天一条）', { minimum: 0, maximum: 4 }),
+      see_by: str('ISO 时间。到这一刻用户还没看到这条，身体在之后第一个空档按第 3 档投一次。有截止时间的东西给它；不给就只按 nudge 投'),
       goal_id: str(''),
       hand_id: str('decide 带手的改动时填'),
       action: obj({
@@ -33,7 +34,7 @@ export const publish: ToolDef = {
     return ctx.inbox.publish({
       type: a.type, title: String(a.title).trim(), detail: a.detail ?? null, whyNow: String(a.why_now), nudge: Math.round(a.nudge),
       goalId: a.goal_id ?? null, handId: a.hand_id ?? null, source: a.source ?? null, memoryIds: a.memory_ids ?? [],
-      action: a.action ?? null, replaces: a.replaces ?? null,
+      action: a.action ?? null, replaces: a.replaces ?? null, seeBy: a.see_by ?? null,
     });
   },
 };
@@ -46,7 +47,8 @@ export const askUser: ToolDef = {
       question: str(''),
       options: arr(str(''), '至少一个'),
       why: str('为什么要问'),
-      nudge: num('0 到 4', { minimum: 0, maximum: 4 }),
+      nudge: num('想要的档 0 到 4，同 publish', { minimum: 0, maximum: 4 }),
+      see_by: str('ISO 时间：到这一刻还没被看到，下一个空档按第 3 档投一次'),
       goal_id: str(''),
       blocking: bool('没答案就没法继续'),
     }, ['question', 'options', 'why']),
@@ -55,14 +57,14 @@ export const askUser: ToolDef = {
     if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
     const options = (a.options as unknown[]).map((o) => String(o).trim()).filter(Boolean);
     if (!options.length) return { ok: false, rejected: 'options 至少一个' };
-    return ctx.inbox.ask({ question: String(a.question).trim(), options, why: String(a.why), nudge: a.nudge ?? 1, goalId: a.goal_id ?? null, blocking: !!a.blocking });
+    return ctx.inbox.ask({ question: String(a.question).trim(), options, why: String(a.why), nudge: a.nudge ?? 1, goalId: a.goal_id ?? null, blocking: !!a.blocking, seeBy: a.see_by ?? null });
   },
 };
 
 export const holdItem: ToolDef = {
   spec: {
     type: 'function', name: 'hold_item',
-    description: '把一条还没被反应的条目压到以后再端（until 之前不进收件箱）。',
+    description: '把一条还没被反应的条目压到以后再端：until 之前不在收件箱里，到点身体自动放回并按原来的档重新投。',
     inputSchema: obj({ item_id: str(''), until: str('ISO 时间'), why: str('') }, ['item_id', 'until', 'why']),
   },
   handle(a, ctx) {
@@ -80,5 +82,17 @@ export const dropItem: ToolDef = {
   handle(a, ctx) {
     if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
     return ctx.inbox.drop(a.item_id, a.why);
+  },
+};
+
+export const nudgeItem: ToolDef = {
+  spec: {
+    type: 'function', name: 'nudge_item',
+    description: '给收件箱里一条还开着的条目重新定档：换档位、给或改最晚时限、把压后的（含用户说"以后再说"的）端回来。算一次新的投递：之前他看没看过不作数，身体按新档位在允许的时刻投。摘要里标着"没被看到"的条目不是被无视，是没送到：该用它往上调，而不是撤掉或降档。',
+    inputSchema: obj({ item_id: str(''), nudge: num('想要的档 0 到 4', { minimum: 0, maximum: 4 }), see_by: str('ISO 时间；不给保持原样，给空串清掉'), why: str('为什么现在换档，会显示成这条的"为什么现在"') }, ['item_id', 'nudge', 'why']),
+  },
+  handle(a, ctx) {
+    if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
+    return ctx.inbox.nudge(a.item_id, Math.round(a.nudge), a.see_by === undefined ? undefined : a.see_by, String(a.why ?? ''));
   },
 };
