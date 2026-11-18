@@ -9,7 +9,7 @@ import type { InboxDeps } from '../src/daemon/inbox.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
-import { requireLevel, observeOnly, downgrade, levelFor } from '../src/daemon/record.ts';
+import { observeOnly, downgrade, levelFor, grantOnNod, ceilingBlocks, levelNeeded } from '../src/daemon/record.ts';
 import { applyGoalPatch } from '../src/daemon/reactions.ts';
 import { dispatchToolCall } from '../src/daemon/tools/index.ts';
 import { Memory } from '../src/daemon/memory.ts';
@@ -29,32 +29,81 @@ function fresh() {
 
 const hand = (id: string, extra: object = {}) => ({ id, goalId: DEFAULT_GOAL_ID, threadId: 't', state: 'finished' as const, what: 'w', why: 'y', isolation: 'worktree' as const, network: true, worktree: '/tmp/wt-x', branch: 'work/x', baseBranch: 'main', budgetTokens: null, tokensUsed: 0, startedAt: null, finishedAt: null, report: 'r', risk: null, changes: { modified: ['a.ts'], created: [], deleted: [], commits: [{ hash: 'abc', message: 'm' }] }, turnId: null, wakeId: null, disposed: false, repo: '/tmp/repo', verification: null, ...extra });
 
-test('权威：L1 不能端 decide、不能派 worktree 手；全 L0 连 finding 都不发；降级在收件箱留说明', async () => {
+test('点头就是授权：等级不够的 Y 照样落地、等级跟着升；E 不降级；准备与发现从不看等级；只有从 L4 降下来才在收件箱留说明', async () => {
   const { dir, store, guard } = fresh();
   const now = new Date().toISOString();
-  assert.equal(requireLevel(store, null, 'files_code', 'L2', 'x'), null, '默认 L2 够');
-  const notes = downgrade(store, DEFAULT_GOAL_ID, 'files_code', '测试', now);
-  assert.deepEqual(notes, [`${DEFAULT_GOAL_ID} 的 files_code：L2 → L1`]);
-  const note = store.listItems().find((i) => i.type === 'status' && /权威降级/.test(i.title));
-  assert.ok(note && /goal authority goal-help files_code L2/.test(note.detail ?? ''), '留了恢复命令');
-  assert.match(requireLevel(store, null, 'files_code', 'L2', '派手') ?? '', /至少 L2/);
-  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
-  store.insertHand(hand('h1'));
-  const r = await inbox.publish({ type: 'decide', title: 'x', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: 'h1', source: null, memoryIds: [] });
-  assert.ok(r.ok, 'L1 时 publish 成功，权威检查在落地时（B 组改动）');
-  // 工具层：B 组改动后派手不再看权威，worktree 手也能派（权威只在落地那一刻检查）
+  const { applyReactions } = await import('../src/daemon/reactions.ts');
+  const deps = { store, bus: new SignalBus(), guard, executors: EXEC };
+  assert.equal(levelNeeded('R1'), 'L2'); assert.equal(levelNeeded('R2'), 'L3'); assert.equal(levelNeeded('R3'), 'L3');
+  assert.deepEqual(downgrade(store, DEFAULT_GOAL_ID, 'terminal', '测试', now), [`${DEFAULT_GOAL_ID} 的 terminal：L2 → L1`]);
+  assert.equal(store.listItems().filter((i) => i.type === 'status').length, 0, '不是从 L4 降下来的不占收件箱：用户什么都不用做');
+  const reviewed: string[] = [];
+  const adversary = { review: async (e: { title: string }) => { reviewed.push(e.title); return { ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['没找到反例'], checked: [], unverifiable: [], model: 'fake', durationMs: 1, tokens: null } }; } };
+  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {}, adversary: adversary as never });
+  guard.set('adversaryR2Rate', 0);
+  const shell = (title: string) => ({ type: 'decide' as const, title, detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'shell' as const, cwd: dir, cmd: 'true', undo_cmd: 'true' } });
+  // terminal 是 L1，R2 要 L3：照样端得出来，但先过对手（这个目标第一次做这类动作，或上次出过事）
+  const p = await inbox.publish(shell('第一条命令'));
+  assert.ok(p.ok, (p as { rejected?: string }).rejected ?? '');
+  assert.deepEqual(reviewed, ['第一条命令'], '等级不够的动作端出来之前必过对手，不看抽检比例');
+  assert.match(store.getItem(p.ok ? p.itemId : '')!.detail ?? '', /第一次要做这类动作/);
+  const y = await applyReactions(deps, { kind: 'react', id: 'r1', note: '', picks: [{ itemId: p.ok ? p.itemId : '', reaction: 'Y' }] });
+  assert.ok(y[0]!.ok, y[0]!.detail);
+  assert.match(y[0]!.detail, /你点了头，等级跟着升：goal-help 的 terminal：L1 → L3/);
+  const g = store.getGoal(DEFAULT_GOAL_ID)!;
+  assert.equal(g.authority.terminal, 'L3');
+  assert.equal(g.history.at(-1)!.by, 'user', '点头升的等级记在变更史里，算用户的');
+  // 等级够了：同类动作回到抽检（这里比例是 0），不再每次过对手
+  const p2 = await inbox.publish(shell('第二条命令'));
+  assert.ok(p2.ok); assert.deepEqual(reviewed, ['第一条命令']);
+  // E 是接手：记战绩，不动等级；之后的 Y 照常
+  const e = await applyReactions(deps, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: p2.ok ? p2.itemId : '', reaction: 'E' }] });
+  assert.ok(e[0]!.ok && !/降级/.test(e[0]!.detail), e[0]!.detail);
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.authority.terminal, 'L3', 'E 不降级');
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.record.E, 1);
+  // 准备与发现从不看等级：全 L0 也能派手、能发发现
   const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: guard.values(), wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, hands: { dispatch: async () => ({ ok: true, handId: 'h' }), steer: async () => ({ ok: true }), stop: async () => ({ ok: true }), status: () => ({}), workingCount: () => 0, discard: () => {} } };
   const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
-  const d1 = JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' })).contentItems[0]!.text);
-  assert.equal(d1.ok, true, 'L1 时也能派 worktree 手：权威只在落地时检查');
-  const d2 = JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'read_only' })).contentItems[0]!.text);
-  assert.equal(d2.ok, true);
-  // 全 L0：派手仍能派（准备不问），但发现照发（权威只管落地）
-  const g = store.getGoal(DEFAULT_GOAL_ID)!;
   store.updateGoal(g.id, { authority: Object.fromEntries(Object.keys(g.authority).map((k) => [k, 'L0'])) as typeof g.authority });
   assert.equal(observeOnly(store, null), true);
+  assert.equal(JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' })).contentItems[0]!.text).ok, true);
   const f = await inbox.publish({ type: 'finding', title: 'f', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: 'chief', memoryIds: [] });
-  assert.ok(f.ok, '全 L0 时发现也能发：观察不拦建议');
+  assert.ok(f.ok);
+  // 从 L4 降下来是收回"不问就做"：这一条要让用户知道，并给出恢复命令
+  store.updateGoal(g.id, { authority: { ...store.getGoal(g.id)!.authority, files_code: 'L4' } });
+  assert.deepEqual(downgrade(store, DEFAULT_GOAL_ID, 'files_code', '用户撤销了一次', now), [`${DEFAULT_GOAL_ID} 的 files_code：L4 → L3（不问就做收回了）`]);
+  const note = store.listItems().find((i) => i.type === 'status' && /不问就做收回了/.test(i.title));
+  assert.ok(note && /goal authority goal-help files_code L4/.test(note.detail ?? ''), '留了恢复命令');
+  // grantOnNod：已经够的不动；小目标点头，它服务的总目标一起升
+  assert.deepEqual(grantOnNod(store, DEFAULT_GOAL_ID, 'files_code', 'L2', 'x', now), []);
+  store.insertGoal({ id: 's1', kind: 'small', by: 'chief', statement: 's', hypothesis: 'h', serves: [DEFAULT_GOAL_ID], tags: [], dependsOn: [], roots: [], state: 'trial', priority: 50, budgetTokens: 1, authority: { ...store.getGoal(DEFAULT_GOAL_ID)!.authority }, record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 }, history: [], createdAt: now, trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: null });
+  assert.deepEqual(grantOnNod(store, 's1', 'git', 'L3', 'x', now), ['s1 的 git：L0 → L3', `${DEFAULT_GOAL_ID} 的 git：L0 → L3`]);
+  store.close();
+});
+
+test('阶段门是唯一能拦住点头的等级：上限压着时 Y 不落地并写明怎么解除，解除后同一条再点就落地', async () => {
+  const { dir, store, guard } = fresh();
+  const { applyReactions, applyGuardSet } = await import('../src/daemon/reactions.ts');
+  const deps = { store, bus: new SignalBus(), guard, executors: EXEC };
+  const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
+  guard.set('adversaryR2Rate', 0);
+  const p = await inbox.publish({ type: 'decide', title: '跑命令', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'shell', cwd: dir, cmd: 'true', undo_cmd: 'true' } });
+  assert.ok(p.ok);
+  const id = p.ok ? p.itemId : '';
+  applyGuardSet(deps, { kind: 'guard_set', id: 'g', values: { authorityCeiling: 'L2' }, note: '' });
+  assert.equal(ceilingBlocks(guard.values(), 'L3')?.level, 'L2'); assert.equal(ceilingBlocks(guard.values(), 'L2'), null);
+  const blocked = await applyReactions(deps, { kind: 'react', id: 'r1', note: '', picks: [{ itemId: id, reaction: 'Y' }] });
+  assert.ok(!blocked[0]!.ok && /阶段门/.test(blocked[0]!.detail) && /guard ceiling off/.test(blocked[0]!.detail), blocked[0]!.detail);
+  assert.equal(store.getItem(id)!.status, 'published', '条目还开着');
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.authority.terminal, 'L2', '没落地就不升');
+  inbox.renderBadge();
+  const menu = (await import('node:fs')).readFileSync(join(dir, 'state', 'menubar.txt'), 'utf8');
+  assert.match(menu, /权威上限 L2 压着，点头也不会落地/);
+  assert.ok(!/--同意/.test(menu), '阶段门压着的动作，菜单里不给一个必然失败的按钮');
+  applyGuardSet(deps, { kind: 'guard_set', id: 'g2', values: { authorityCeiling: '' }, note: '' });
+  const ok = await applyReactions(deps, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: id, reaction: 'Y' }] });
+  assert.ok(ok[0]!.ok, ok[0]!.detail);
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.authority.terminal, 'L3');
   store.close();
 });
 
@@ -89,27 +138,33 @@ test('L4 自治：R1 的 decide 不问就落地，留一条带 undo 提示的 st
   store.close();
 });
 
-test('升回 L2 不要战绩：降级后 update_goal(authority L2) 直接变成 decide；升 L3 要 5 次 Y', async () => {
+test('L2、L3 不用申请：update_goal(authority) 只收 L4，要战绩、要这类能力已被点过头、要范围', async () => {
   const { dir, store, guard } = fresh();
   const now = new Date().toISOString();
-  downgrade(store, DEFAULT_GOAL_ID, 'files_code', '测试', now);
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox };
-  const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
-  const r = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L2' } }, why: '用户点名要做' })).contentItems[0]!.text);
-  assert.equal(r.ok, true, r.rejected);
-  const item = store.getItem(r.item_id)!;
-  assert.equal(item.type, 'decide');
-  assert.deepEqual(JSON.parse(item.landing!).patch.authority.files_code, 'L2');
-  // 用户 Y 之后生效
+  const call = async (tool: string, args: unknown) => JSON.parse((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx)).contentItems[0]!.text);
+  for (const lvl of ['L2', 'L3']) {
+    const r = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { git: lvl } }, why: '用户点名要推送' });
+    assert.equal(r.ok, false); assert.match(r.rejected, /不用申请.*直接 publish 成 decide/);
+  }
+  assert.equal(store.listItems().length, 0, '不产生一条只为了升权限的点头');
+  const early = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L4' } }, scope: { paths: ['docs/**'] }, why: 'x' });
+  assert.equal(early.ok, false); assert.match(early.rejected, /要战绩/);
+  for (let k = 0; k < 5; k++) store.insertItem({ id: `d${k}`, type: 'decide', goalId: DEFAULT_GOAL_ID, reportId: null, handId: null, status: 'reacted', title: `d${k}`, detail: null, source: null, badges: [], rLevel: 'R1', capability: 'files_code', options: null, whyNow: 'w', nudge: 1, landing: null, undo: null, createdAt: now, publishedAt: now, reaction: 'Y', reactedAt: new Date(Date.now() + k).toISOString(), undoneAt: null });
+  downgrade(store, DEFAULT_GOAL_ID, 'git', '测试', now);
+  const cold = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { git: 'L4' } }, scope: { branches: ['work/*'] }, why: 'x' });
+  assert.equal(cold.ok, false); assert.match(cold.rejected, /还没被用户点过头，或上次出过事/);
+  const noScope = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L4' } }, why: 'x' });
+  assert.equal(noScope.ok, false);
+  const ok = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L4' } }, scope: { paths: ['docs/**'] }, why: '文档类改动连着五次都被接受' });
+  assert.equal(ok.ok, true, ok.rejected);
+  const item = store.getItem(ok.item_id)!;
+  assert.equal(item.type, 'decide'); assert.match(item.title, /不问就做/);
+  assert.equal(JSON.parse(item.landing!).patch.authority.files_code, 'L4', '从 L2 直接提议 L4，不必先到 L3');
   const { applyReactions } = await import('../src/daemon/reactions.ts');
   await applyReactions({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
-  assert.equal(levelFor(store, null, 'files_code').level, 'L2');
-  const r3 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L3' } }, why: 'x' })).contentItems[0]!.text);
-  assert.equal(r3.ok, true, 'L3 仍是逐个点头，提议不要战绩');
-  await applyReactions({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'react', id: 'r3', note: '', picks: [{ itemId: r3.item_id, reaction: 'Y' }] });
-  const r4 = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { files_code: 'L4' } }, scope: { paths: ['docs/**'] }, why: 'x' })).contentItems[0]!.text);
-  assert.equal(r4.ok, false); assert.match(r4.rejected, /要战绩/);
+  assert.equal(levelFor(store, null, 'files_code').level, 'L4');
   store.close();
 });
 

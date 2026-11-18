@@ -62,8 +62,8 @@ defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open
 - 守卫用真实计数：每小时唤醒、每日与每月 token、候选目标与高档投递的每日上限、一次唤醒的工具调用上限；被推迟的唤醒排队重试
 - 收件箱：要用户决定的只能是一只手的实际改动，daemon 附快进合并配方与风险徽章；Y 快进合并、N 删 worktree、E 接手、L 以后；问题永远带"都不对"和"我自己说"，同一目标同时只有一道开着的问题；同一个配方开着一条就不能再端第二条；Y 了但落地失败的条目留在收件箱并带「落地失败」徽章，摘要里也写明；换个法子重端必须 `publish(replaces: 旧条目)`，旧的自动撤掉
 - 落地跟上基线（11-18，D72）：目标分支在准备之后前进了，daemon 把手的提交变基到新的目标分支上、在同一个 worktree 里重跑验证，过了才快进；你点头的那一刻必做，你离开时也会把收件箱里过期的先跟上。变基冲突或跟上后验证红了不落地，条目带「基线冲突」或 机器✗，并叫醒心智重做（内建唤醒 `decide.stale`）。目标分支被你 checkout 着且有没提交的改动时照常快进，只要不碰同一个文件，你的改动（含暂存的）原样留着；碰了就不落地并点名是哪些文件。撤销用 `reset --keep`，同样不覆盖你没提交的东西
-- 战绩与权威：字母记到条目所在的目标并沿 serves 传到总目标；E、撤销、后置条件失败自动把相关能力降一级、写进目标变更史、收件箱留一条带恢复命令的说明；心智用 `update_goal(authority)` 提议升一级，用户 Y 才生效；L4 要连续 5 次 Y 且给范围；用户看到后一天没理的条目被撤时记"被无视"，从没被看到的不算（那是没送到）
-- 权威是真约束：L1 的目标派不了 worktree 手、端不了 decide，全 L0 连 finding 都不发；L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态，但只在范围内（10-31）：升 L4 的提议必须带机器能核对的范围（文件路径或分支名的 glob，可限仓库），daemon 落地前核对那只手改的每个文件或要删的分支名，范围外的照常端给你并带「L4 范围外」徽章和原因，`antevoro goal scope <id> <能力> '<JSON>'` 随时改；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档；升到 L2、L3 不要战绩（提议本身是一条 decide），L4 才要；总目标升了小目标跟着升
+- 战绩与权威（11-18 改，D73）：字母记到条目所在的目标并沿 serves 传到总目标。点头就是授权：你对一条具体动作的 Y 或 confirm 不按等级拒绝，落地后这类能力的等级跟着升到那个动作要的那一级（R1 到 L2，R2、R3 到 L3）；等级不够只意味着这个目标第一次要做这类动作、或上次出过事，所以端给你之前对手必审。E 不降级，只把连续 Y 的计数清零；撤销、后置条件失败、对手否决各降一级，不拦你点头，只有从 L4 降下来才在收件箱留一条带恢复命令的说明。心智的 `update_goal(authority)` 只用来提议 L4（连续 5 次 Y、给范围），申请 L2、L3 会被拒并被告知直接把动作端出来。用户看到后一天没理的条目被撤时记"被无视"，从没被看到的不算（那是没送到）
+- L4 的 R1 动作不问就落地，收件箱留一条带 `antevoro undo` 提示的状态，但只在范围内（10-31）：升 L4 的提议必须带机器能核对的范围（文件路径或分支名的 glob，可限仓库），daemon 落地前核对那只手改的每个文件或要删的分支名，范围外的照常端给你并带「L4 范围外」徽章和原因，`antevoro goal scope <id> <能力> '<JSON>'` 随时改；用户随时 `antevoro goal authority <id> <能力> <L0-L4>` 手动调、`antevoro goal drop <id>` 归档；总目标升了小目标跟着升
 - 阶段门：`antevoro guard ceiling <L0-L4|off> [7d|时刻]` 给所有目标、全部能力设有效等级的上限；目标自己的等级不动，到期自动解除并留一条状态；拒绝理由写明是用户设的门，心智连 `request_guard_change` 都申请不了它；回放按守卫经历把上限重放到那一刻。阶段 II 第一周用 L1
 - 密钥与常驻：模型 key 放 `~/.antevoro/secrets/<环境变量名>`（0600，`antevoro secrets set` 从 stdin 写），daemon 只把它交给 app-server 的进程环境，自己的环境里没有，手、机器验证、shell 配方拿不到，`secrets/` 也在禁读清单里；产品 CODEX_HOME 带全局 `shell_environment_policy`，心智与对手的 shell 里也 env 不出 key；心智、对手、回放这三种只读线程还带同一份凭据禁读清单（命名权限档），只读沙箱本身挡不住 `cat ~/.ssh`（10-30 实测）。`antevoro service install` 装成 launchd 用户代理（`KeepAlive`，plist 不含 key），daemon 自己写轮转日志，没接住的异常退出让 launchd 重拉
 - 目标的账：每次唤醒 daemon 算出哪个小目标试用到期、哪个像做完了、哪个总目标两周没有被接受的产出、哪个可以提议升级，写进摘要让心智处理
@@ -75,9 +75,9 @@ defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open
 - 菜单栏（11-16，11-18 改成能点头，D71）：daemon 把整份菜单渲染成 `state/menubar.txt`，SwiftBar 插件 `menubar/antevoro.1m.sh` 只管显示。点开逐条列出收件箱，每条一个子菜单：为什么现在、徽章、点头后会做什么，以及能直接点的反应（决定：同意 / 不要 / 我来接手 / 以后再说；发现：有用 / 多来点 / 已经知道 / 没用；问题：各选项），结果用一条通知回给你；R3 和"看改动"开终端。daemon 没心跳超过 3 分钟菜单栏亮警告并收起能点的反应。命令行同样能做：`antevoro react --id <id> <字母>`、`antevoro diff <n>`
 - 默认总目标"帮助我"安装即有；用户立的目标并列
 - 工作区信号源：用户工作树里的文件改动、新提交；外部看护进程可往 `spool/` 投任意信号（如 CI 失败），下次唤醒的摘要里有"其他信号"一节
-- 落地配方八种：`git.merge`（R1，手的工作分支快进到出发分支）、`fs.apply`（R1，副本搬回普通目录）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）、`lark.send`（R2，以 lark-cli 的机器人身份发给用户会话列表里的群或人，24 小时内可撤回）、`agent`（R3，无撤销，在 `[landing] allowed_apps` 允许的某个应用里操作 GUI：感知助手以 `--desktop` 模式只伺候那一个应用，一条临时线程用六个 gui 工具按按钮、打字做一件事，做成的标志是界面上出现一段文字、由 daemon 自己核对；要辅助功能权限，desktop_gui 默认 L0 要你手动调到 L3；计算器上 12 × 3 真跑通。11-06：confirm 只点头不动手，用户在电脑前或离开了但屏幕锁着等时排队（条目带「等你离开」），离开满 `takeover_after_min` 分钟才执行并盯着人（有真实键鼠事件就停手），做完留一条状态；被打断不是落地失败，条目带「被打断」等用户再 confirm，不降权威）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威
-- 对手复核：R3 必过、R2 按 `adversaryR2Rate` 抽检、R1 只在目标快升 L4 时；另一家模型（`[models.adversary]`）起一次性只读线程，只拿配方、任务、diff 与 daemon 的测试结果，不拿手的报告，用 `verdict` 工具交裁决；通过带"对手✓"徽章，否决则不端给用户、战绩 +adversaryReject、相关能力降一级
-- R3 要单独确认：`antevoro confirm <n>` 打印配方、要推的提交或命令、对手的理由，再读一次 Y 才执行；`react "nY"` 对 R3 不执行。R2 要目标在那类能力上 ≥ L3，R1 要 ≥ L2
+- 落地配方八种：`git.merge`（R1，手的工作分支快进到出发分支）、`fs.apply`（R1，副本搬回普通目录）、`git.branch.delete`（R1）、`git.push`（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）、`shell`（工作区内的目录里经沙箱跑一条命令，给撤销命令是 R2，否则 R3；后置条件是退出码与输出）、`http`（R3，主机要在 `[landing] allowed_hosts` 里）、`lark.send`（R2，以 lark-cli 的机器人身份发给用户会话列表里的群或人，24 小时内可撤回）、`agent`（R3，无撤销，在 `[landing] allowed_apps` 允许的某个应用里操作 GUI：感知助手以 `--desktop` 模式只伺候那一个应用，一条临时线程用六个 gui 工具按按钮、打字做一件事，做成的标志是界面上出现一段文字、由 daemon 自己核对；要辅助功能权限；计算器上 12 × 3 真跑通。11-06：confirm 只点头不动手，用户在电脑前或离开了但屏幕锁着等时排队（条目带「等你离开」），离开满 `takeover_after_min` 分钟才执行并盯着人（有真实键鼠事件就停手），做完留一条状态；被打断不是落地失败，条目带「被打断」等用户再 confirm，不降权威）；都要用户一个字母；落地后跑后置条件，不过就当场撤销并降权威
+- 对手复核：R3 必过、等级还不够那个动作要的那一级时必过、R2 按 `adversaryR2Rate` 抽检、R1 只在目标快升 L4 时；另一家模型（`[models.adversary]`）起一次性只读线程，只拿配方、任务、diff 与 daemon 的测试结果，不拿手的报告，用 `verdict` 工具交裁决；通过带"对手✓"徽章，否决则不端给用户、战绩 +adversaryReject、相关能力降一级
+- R3 要单独确认：`antevoro confirm <n>` 打印配方、要推的提交或命令、对手的理由，再读一次 Y 才执行；`react "nY"` 对 R3 不执行。能拦住你点头的只有你自己设的阶段门（权威上限）和紧急停止
 - 撤销是真的：`antevoro undo [n]` 把分支拨回落地前，手的提交留在 `work/` 分支上不丢；分支被用户 checkout 时只在已跟踪文件干净时动；之后又前进过就拒绝自动拨回；撤销进经历、叫醒心智、战绩 +undo
 - `antevoro status`（停止中与否、手、预算、守卫、注意状态、感知、飞书三路、下次会醒）、`antevoro metrics [today|7d]`（每个有用决定背后的唤醒数、点头/完成、发现已知率、候选确认率、小目标支持率、每档投递的反应率与中位延迟、专注时第 2 档以上的投递数、旁路发现被标 B 的比例、每日整理连续成功的天数、心智与手的 token；计算与心智整理时读的"自省的账"是同一份）
 - `antevoro doctor`（11-17）：一次核对所有接线——密钥权限、网关握手、launchd、socket 与 spool、梯子每一档的接线与送达、钩子有没有被 `~/.zshrc` source、有没有菜单栏程序在读 badge、工作区 roots 与仓库。只读，断了的直接打出接上的命令
@@ -90,7 +90,7 @@ defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar" && open
 
 **端到端已验证：** 本地克隆上的完整链路；模拟仓库上跑了两轮，第二轮的第三幕走通了 R3：用户点名推 main → 心智申请 git L3（一条 decide）→ Y → 推送条目经对手复核（106 秒，理由四条、核过七项）→ 批量 Y 被拒 → `antevoro confirm 1` 预览后再 Y → 推送、后置条件、无撤销。对手探针三个构造案例全对（`experiments/adversary-probe/RESULTS.md`）。第一轮（`experiments/sim-shortlink/`，配合的用户）：33 次唤醒、10 只手、7 次落地全部正确。第二轮（`experiments/sim-round2/`，两个仓库、不配合的用户：N、E、undo、改 world.md、往 main 提交、away、整理换线程）：22 次唤醒、6 只手、2 次落地、1 次撤销拨回正确、权威两次自动降级两次经 decide 升回，用户写 prompt 0 次。两轮记录各在其目录的 `log.md`。
 
-shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）→ Y 在沙箱里执行 → `antevoro undo` 跑撤销命令、降权威。
+shell 配方也走通：打 tag（R2，带撤销命令，对手 68 秒通过）→ Y 在沙箱里执行 → `antevoro undo` 跑撤销命令、降权威（11-18 起降级不拦之后的点头，只让下一条同类动作先过对手）。
 
 回放在第二轮模拟的唤醒上真跑了 12 次（`experiments/replay-probe/RESULTS.md`）：同一次唤醒连跑三次都"决定一致"；仓库后来变了的唤醒"决定不同"，理由就是现在的仓库状态；章程改一句，回放能看到它改走别的路。
 

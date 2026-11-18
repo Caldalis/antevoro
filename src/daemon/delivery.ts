@@ -5,6 +5,7 @@ import type { Guard } from './guard.ts';
 import type { NudgeDeliverer } from './nudge.ts';
 import type { Attention, InboxItem, ItemType, Nudge } from '../shared/types.ts';
 import { renderMenubar } from './menubar.ts';
+import { ceilingAt } from './record.ts';
 
 // 投递（architecture-v3 §8.4，D70）。心智定"想要第几档"，身体定"此刻能投到第几档"：专注时先投到允许的档，
 // 差的那一截留在队里，等下一个空档（回来、解锁、睡醒、开终端）补投；用户看过就不再投。
@@ -121,10 +122,10 @@ export class Delivery {
     return { ok: true, wanted, delivered, ...(delivered < wanted ? { note: pendingNote(wanted, delivered) } : {}) };
   }
 
-  // 用户看了收件箱（all）或点开了菜单栏（menu：只算菜单里列出来的那几条）。状态类条目看过即关（product-design §6.2）
-  markSeen(now: Date, scope: 'all' | 'menu' = 'all'): number {
+  // 用户看了收件箱（all）、点开了菜单栏（menu：只算菜单里列出来的那几条），或在 tell 的回音里看到了其中几条（给 id）。状态类条目看过即关（product-design §6.2）
+  markSeen(now: Date, scope: 'all' | 'menu' | string[] = 'all'): number {
     const ts = now.toISOString();
-    const ids = scope === 'menu' ? new Set(this.menuIds) : null;
+    const ids = scope === 'all' ? null : new Set(scope === 'menu' ? this.menuIds : scope);
     let n = 0;
     for (const i of this.d.store.listItems({ status: ['published', 'held'] })) {
       if (ids && !ids.has(i.id)) continue;
@@ -154,7 +155,7 @@ export class Delivery {
       mkdirSync(this.d.stateDir, { recursive: true });
       writeFileSync(join(this.d.stateDir, 'badge.txt'), badge + (badge ? '\n' : ''));
       writeFileSync(join(this.d.stateDir, 'line.txt'), line + (line ? '\n' : ''));
-      writeFileSync(join(this.d.stateDir, 'menubar.txt'), renderMenubar({ items: shown, more: open.length - shown.length, held, ambient: ambient.length, halted, cli: this.d.cli ?? 'antevoro' }));
+      writeFileSync(join(this.d.stateDir, 'menubar.txt'), renderMenubar({ items: shown, more: open.length - shown.length, held, ambient: ambient.length, halted, cli: this.d.cli ?? 'antevoro', ceiling: ceilingAt(this.d.guard.values(), now) }));
       writeFileSync(join(this.d.stateDir, 'alive'), `${now.toISOString()}\n`);
     } catch { /* 写不了就下一拍再写 */ }
     this.d.onChange?.(badge, counts);

@@ -120,12 +120,14 @@ test('http 配方：主机白名单（支持通配）、方法、状态码后置
   assert.match(describeRecipe({ kind: 'http', method: 'GET', url: 'https://a.b/', body: null, expectStatus: null }), /无撤销/);
 });
 
-test('对手抽检规则：R3 必过、R2 按比例、R1 只在快升级时', () => {
+test('对手抽检规则：R3 必过、等级不够的必过、R2 按比例、R1 只在快升级时', () => {
   assert.equal(needsReview('R3', 0, false), true);
-  assert.equal(needsReview('R2', 1, false, () => 0.99), true);
-  assert.equal(needsReview('R2', 0.5, false, () => 0.7), false);
+  assert.equal(needsReview('R2', 1, false, false, () => 0.99), true);
+  assert.equal(needsReview('R2', 0.5, false, false, () => 0.7), false);
   assert.equal(needsReview('R1', 1, false), false);
   assert.equal(needsReview('R1', 0, true), true);
+  assert.equal(needsReview('R1', 0, false, true), true, '这个目标第一次做这类动作，或上次出过事');
+  assert.equal(needsReview('R2', 0, false, true, () => 0.99), true);
 });
 
 const fakeAdversary = (verdict: 'approve' | 'reject', reasons: string[]) => ({ review: async () => ({ ok: true as const, verdict: { verdict, reasons, checked: ['x'], unverifiable: [], model: 'fake', durationMs: 1, tokens: null } }) }) as unknown as Adversary;

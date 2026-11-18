@@ -5,7 +5,7 @@ import type { ToolResult } from '../tools/types.ts';
 import type { Capability, Level } from '../../shared/types.ts';
 import { summarizeChanges } from '../hands.ts';
 import { describeVerification } from '../verify.ts';
-import { levelRank, DEFAULT_GOAL, ceilingAt, capLevel, levelDenial, type Ceiling } from '../record.ts';
+import { levelRank, DEFAULT_GOAL, ceilingAt, type Ceiling } from '../record.ts';
 import { defaultAuthority } from '../tools/goals.ts';
 import { failedTwinOf } from '../inbox.ts';
 import { parseRecipe, type Recipe } from '../landing/index.ts';

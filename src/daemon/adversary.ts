@@ -5,7 +5,8 @@ import type { RLevel } from '../shared/types.ts';
 import { readOnlyThread } from './worktree.ts';
 
 // 对手（architecture-v3 §7.2、product-design §5.4、§7.2）：另一家模型、独立的一次性只读线程，不继承准备者的上下文，只拿证据，只找反例。
-// R3 必过；R2 抽检；R1 不过，除非该目标正被考虑升 L4。裁决以动态工具 verdict 交回，模型不照做就算没裁决，R3 不能落地。
+// R3 必过；等级不够的必过（这个目标第一次要做这类动作，或上次出过事被降了级，D73）；R2 抽检；R1 不过，除非该目标正被考虑升 L4。
+// 裁决以动态工具 verdict 交回，模型不照做就算没裁决，R3 不能落地。
 
 export interface Evidence {
   title: string;
@@ -125,8 +126,8 @@ function renderEvidence(e: Evidence): string {
 }
 
 // 要不要复核：R3 必过；R2 按守卫抽检；R1 只在该目标正被考虑升 L4 时
-export function needsReview(rLevel: RLevel, r2Rate: number, promotable: boolean, random = Math.random): boolean {
-  if (rLevel === 'R3') return true;
+export function needsReview(rLevel: RLevel, r2Rate: number, promotable: boolean, probation = false, random = Math.random): boolean {
+  if (rLevel === 'R3' || probation) return true;
   if (rLevel === 'R2') return random() < r2Rate;
   return promotable;
 }

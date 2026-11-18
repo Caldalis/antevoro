@@ -1,10 +1,12 @@
 import type { Store } from '../store/repo.ts';
 import { localTime } from '../shared/time.ts';
-import type { Goal, GoalRecord, Capability, Level, InboxItem, GuardValues } from '../shared/types.ts';
+import type { Goal, GoalRecord, Capability, Level, RLevel, InboxItem, GuardValues } from '../shared/types.ts';
 import { CAPABILITIES } from '../shared/types.ts';
 
 // 战绩与权威（product-design §5.3、§6.3）。字母记到条目所在的目标，小目标的再沿 serves 传到它服务的总目标。
-// 降级自动：一次撤销、一次 E、一次后置条件失败、一次对手复核不过，相关能力降一级。升级要用户点头（tools/goals.ts）。
+// 点头就是授权（D73）：等级不拦用户对一条具体动作的点头，点了头等级跟着升到那个动作要的那一级；能拦住点头的只有用户自己设的阶段门和紧急停止。
+// 降级自动：一次撤销、一次后置条件失败、一次对手复核不过，相关能力降一级（E 不降：接手是正常的反应）。
+// 降级的后果不是拒绝用户的 Y，是这类动作下一次端出来之前必须先过对手；L4 降下来就是收回"不问就做"。L4 要用户点头（tools/goals.ts）。
 
 export type RecordKey = keyof GoalRecord;
 const LEVELS: Level[] = ['L0', 'L1', 'L2', 'L3', 'L4'];
@@ -27,17 +29,34 @@ export function bumpRecord(store: Store, goalId: string | null, key: RecordKey, 
 
 export const levelRank = (l: Level): number => LEVELS.indexOf(l);
 export const levelDown = (l: Level): Level => LEVELS[Math.max(0, levelRank(l) - 1)]!;
-export const levelUp = (l: Level): Level => LEVELS[Math.min(LEVELS.length - 1, levelRank(l) + 1)]!;
 
 export function authorityOf(store: Store, goalId: string | null, capability: Capability): Level {
   const g = goalId ? store.getGoal(goalId) : null;
   return g?.authority[capability] ?? 'L0';
 }
 
-// 降一级。返回每个被降级目标的一句说明；已是 L0 的不动。收件箱留一条说明怎么恢复（product-design §5.3）
+// 一个动作要的等级：R1 要 L2，R2、R3 要 L3
+export const levelNeeded = (r: RLevel): Level => (r === 'R1' ? 'L2' : 'L3');
+
+// 用户点了头：目标（和它服务的总目标）在这类能力上不够这个动作要的等级，就升到那一级。返回每个被升的目标的一句说明
+export function grantOnNod(store: Store, goalId: string | null, capability: Capability, need: Level, why: string, now: string): string[] {
+  const notes: string[] = [];
+  for (const g of goalAndTops(store, goalId)) {
+    const cur = g.authority[capability] ?? 'L0';
+    if (levelRank(cur) >= levelRank(need)) continue;
+    store.updateGoal(g.id, { authority: { ...g.authority, [capability]: need }, history: [...g.history, { ts: now, by: 'user', patch: { authority: { [capability]: need } }, why }] });
+    notes.push(`${g.id} 的 ${capability}：${cur} → ${need}`);
+  }
+  return notes;
+}
+
+export const DOWNGRADE_MEANS = '不拦你点头，这类动作下次端给你之前先过一遍对手复核';
+
+// 降一级。返回每个被降级目标的一句说明；已是 L0 的不动。从 L4 降下来是收回"不问就做"，收件箱留一条说明怎么恢复
 export function downgrade(store: Store, goalId: string | null, capability: Capability | null, why: string, now: string): string[] {
   if (!capability) return [];
   const notes: string[] = [];
+  const lost: Goal[] = [];
   for (const g of goalAndTops(store, goalId)) {
     const cur = g.authority[capability] ?? 'L0';
     if (cur === 'L0') continue;
@@ -46,24 +65,23 @@ export function downgrade(store: Store, goalId: string | null, capability: Capab
       authority: { ...g.authority, [capability]: next },
       history: [...g.history, { ts: now, by: 'system', patch: { authority: { [capability]: next } }, why }],
     });
-    notes.push(`${g.id} 的 ${capability}：${cur} → ${next}`);
+    notes.push(`${g.id} 的 ${capability}：${cur} → ${next}${cur === 'L4' ? '（不问就做收回了）' : ''}`);
+    if (cur === 'L4') lost.push(g);
   }
-  if (notes.length) noteDowngrade(store, notes, capability, goalId, why, now);
+  if (lost.length) noteAutonomyLost(store, lost, capability, goalId, why, now);
   return notes;
 }
 
-function noteDowngrade(store: Store, notes: string[], capability: Capability, goalId: string | null, why: string, now: string): void {
-  const restore = goalAndTops(store, goalId).map((g) => `antevoro goal authority ${g.id} ${capability} ${levelUp(g.authority[capability] ?? 'L0')}`).join('；');
+function noteAutonomyLost(store: Store, goals: Goal[], capability: Capability, goalId: string | null, why: string, now: string): void {
   const item: InboxItem = {
     id: `item-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId, reportId: null, handId: null, status: 'published',
-    title: `权威降级：${notes.join('，')}`, detail: `为什么：${why}\n\n${LEVEL_MEANING}\n\n要调回去：${restore}`, source: 'daemon', badges: [], rLevel: null, capability,
-    options: null, whyNow: '降级是自动的（一次 E、一次撤销、一次后置条件失败），你随时可以手动调回', nudge: 1, landing: null, undo: null,
+    title: `不问就做收回了：${goals.map((g) => `${g.id} 的 ${capability}`).join('，')}（L4 → L3）`,
+    detail: `为什么：${why}\n\n从现在起这类动作每次都等你点头。\n\n要恢复：${goals.map((g) => `antevoro goal authority ${g.id} ${capability} L4`).join('；')}`, source: 'daemon', badges: [], rLevel: null, capability,
+    options: null, whyNow: '收回是自动的（一次撤销、一次后置条件失败、一次对手复核不过），你随时可以手动调回', nudge: 1, landing: null, undo: null,
     createdAt: now, publishedAt: now, reaction: null, reactedAt: null, undoneAt: null,
   };
   store.insertItem(item);
 }
-
-export const LEVEL_MEANING = 'L0 只看；L1 只建议（发现、候选目标）；L2 在 worktree 里准备好等你点头；L3 你点头后执行有代价的动作；L4 窄范围的可撤销动作不问就做、做完报告。';
 
 // 权威上限（product-design §5.3、§8 阶段 II）：守卫里的阶段门，用户设的。所有目标、全部能力的有效等级不超过它；到期自动解除。
 // 它是形状类的规则（D57），所以在代码里，不在章程里：目标自己的等级不动，上限一撤就恢复。
@@ -81,7 +99,7 @@ export function ceilingAt(guard: CeilingGuard | null | undefined, now: Date): Ce
 export const capLevel = (l: Level, c: Ceiling | null): Level => (c && levelRank(l) > levelRank(c.level) ? c.level : l);
 export const describeCeiling = (c: Ceiling): string => `权威上限 ${c.level}（${c.until ? `到 ${localTime(c.until)} 自动解除` : '直到用户解除'}）`;
 
-// 权威约束（product-design §5.2）：手能不能准备、条目能不能端出来，看目标在那类能力上的等级，再按上限截。没挂目标的按默认总目标算
+// 一个目标在某类能力上的等级：own 是它自己的，level 是按上限截过的（自动落地看这个）。没挂目标的按默认总目标算
 export interface LevelView { goalId: string; level: Level; own: Level; ceiling: Ceiling | null }
 export function levelFor(store: Store, goalId: string | null, capability: Capability, guard?: CeilingGuard | null, now: Date = new Date()): LevelView {
   const id = goalId ?? DEFAULT_GOAL;
@@ -90,16 +108,10 @@ export function levelFor(store: Store, goalId: string | null, capability: Capabi
   return { goalId: id, level: capLevel(own, ceiling), own, ceiling };
 }
 
-export function levelDenial(v: LevelView, capability: Capability, need: Level, doing: string): string | null {
-  if (levelRank(v.level) >= levelRank(need)) return null;
-  if (v.ceiling && levelRank(v.ceiling.level) < levelRank(need)) {
-    return `${doing}要 ${capability} 至少 ${need}；守卫的${describeCeiling(v.ceiling)}压着所有目标，这是用户设的阶段门，目标 ${v.goalId} 自己是 ${v.own}。上限解除前申请升级没用；能做的是上限内的事（${v.ceiling.level === 'L0' ? '只看' : v.ceiling.level === 'L1' ? '只读的手、发现、候选目标、记忆、约醒' : LEVEL_MEANING}）`;
-  }
-  return `${doing}要 ${capability} 至少 ${need}，目标 ${v.goalId} 现在是 ${v.level}（${LEVEL_MEANING}）。等级是用户的字母决定的：E、撤销、后置条件失败各降一级；连续 5 次 Y 你可以提议升级；用户也能手动调（antevoro goal authority ${v.goalId} ${capability} ${need}）`;
-}
-
-export function requireLevel(store: Store, goalId: string | null, capability: Capability, need: Level, doing: string, guard?: CeilingGuard | null, now: Date = new Date()): string | null {
-  return levelDenial(levelFor(store, goalId, capability, guard, now), capability, need, doing);
+// 能拦住用户自己点头的只有他自己设的阶段门：上限够不着这个动作要的等级，点了头也不落地
+export function ceilingBlocks(guard: CeilingGuard | null | undefined, need: Level, now: Date = new Date()): Ceiling | null {
+  const c = ceilingAt(guard, now);
+  return c && levelRank(c.level) < levelRank(need) ? c : null;
 }
 
 // L0 到处都是：只能看，连建议都不能发

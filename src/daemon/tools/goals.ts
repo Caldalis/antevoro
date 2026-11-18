@@ -3,7 +3,7 @@ import { obj, str, num, arr, enumOf } from './types.ts';
 import type { Goal, GoalState, Capability, Level } from '../../shared/types.ts';
 import { CAPABILITIES } from '../../shared/types.ts';
 import type { Workspace } from '../workspace.ts';
-import { levelRank, levelUp, consecutiveAccepts } from '../record.ts';
+import { levelRank, consecutiveAccepts } from '../record.ts';
 import { parseScope, scopeRequirement, describeScope } from '../scope.ts';
 
 // 目标两件：提、改（architecture-v3 §5.3）。图不是树：small 以 serves 挂在 top 上，无父指针（D41）。
@@ -94,12 +94,12 @@ const PROMOTE_AFTER = 5;
 export const updateGoal: ToolDef = {
   spec: {
     type: 'function', name: 'update_goal',
-    description: '改一个目标。small 目标直接改（试用期内也行：试用期只是记在目标上的一个日期，是一个用来判断的事实，不限制你改向）；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。patch.authority 是提议把某类能力升一级，永远变成要用户决定的条目：升到 L2（准备）或 L3（你点头后执行 R2、R3）用户 Y 就行；升到 L4（不问就做）要连续 5 次被 Y 且无 E/N/撤销，还要给 scope：机器能核对的范围（files_code 要 paths 的 glob，git 要 branches 的 glob），自动落地只在范围内，范围外照常端给用户。权限不够做用户点名的事时，用这个申请，不要用 ask_user 问、也不要让用户自己敲命令。',
+    description: '改一个目标。small 目标直接改（试用期内也行：试用期只是记在目标上的一个日期，是一个用来判断的事实，不限制你改向）；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。patch.authority 只用来提议 L4：某一类可一键撤销的动作在一个范围内不问就做，永远变成要用户决定的条目。要连续 5 次被 Y 且无 E/N/撤销，这类能力至少已是 L2，还要给 scope：机器能核对的范围（files_code 要 paths 的 glob，git 要 branches 的 glob），自动落地只在范围内，范围外照常端给用户。L2、L3 不用申请：等级不拦用户的点头，用户对一条具体动作点了头，等级就跟着升到那个动作要的那一级。所以权限不够时别申请、别用 ask_user 问、也别让用户去敲命令，直接把那个动作 publish 成 decide。',
     inputSchema: obj({
       id: str('目标 id'),
       patch: obj({
         state: enumOf(STATES, ''), statement: str(''), hypothesis: str(''), serves: arr(str(''), ''), priority: num('1 最高'), roots: arr(str(''), ''),
-        authority: { type: 'object', description: '{"files_code":"L3"} 之类，能力 → 新等级，只能比现在高一级', additionalProperties: true },
+        authority: { type: 'object', description: '{"files_code":"L4"}：能力 → L4。只接受 L4', additionalProperties: true },
       }),
       scope: obj({ paths: arr(str(''), 'files_code 的 L4：允许自动落地的文件路径 glob（仓库相对路径），如 "docs/**"、"src/i18n/*.json"'), branches: arr(str(''), 'git 的 L4：允许自动删的分支 glob，如 "work/*"'), commands: arr(str(''), 'terminal：允许的命令 glob'), repos: arr(str(''), '只在这些仓库（名字或路径）；空即工作区里任一'), note: str('一句话给用户看：这个范围是什么意思') }),
       why: str('为什么改'),
@@ -136,8 +136,8 @@ export const updateGoal: ToolDef = {
   },
 };
 
-// 升级要用户点头（product-design §5.3）：战绩够、只升一级、不越过所服务的总目标、支付发布永远不到 L4
-// 升回 L2 只是恢复默认的"准备"能力，用户 Y 一下就够；L3、L4 才要战绩
+// 不问就做（L4）要用户点头（product-design §5.3，D73）：战绩够、这类能力已被点过头（≥ L2）、给机器能核对的范围、不越过所服务的总目标、支付发布永远不到 L4。
+// L2、L3 不走这里：用户对具体动作点头就是授权，等级自己跟着升
 async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<ToolResult> {
   const want = a.patch.authority as Record<string, unknown>;
   const accepts = consecutiveAccepts(ctx.store, g.id);
@@ -147,40 +147,37 @@ async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<Tool
   for (const [cap, lvl] of Object.entries(want)) {
     if (!CAPABILITIES.includes(cap as Capability)) return { ok: false, rejected: `没有叫 ${cap} 的能力类别` };
     const cur = g.authority[cap as Capability] ?? 'L0';
-    if (lvl !== levelUp(cur)) return { ok: false, rejected: `${cap} 现在是 ${cur}，只能提议升到 ${levelUp(cur)}` };
-    // L3 仍是每个动作都要用户点头，提议本身就是一条 decide，不要战绩；L4 把用户从环里拿掉，要连续 5 次 Y 且无否定
-    if (lvl === 'L4') {
-      if (accepts < PROMOTE_AFTER) return { ok: false, rejected: `升到 L4 要战绩：${g.id} 连续被 Y 只有 ${accepts} 次（期间无 E/N/撤销），要满 ${PROMOTE_AFTER} 次。升到 L3 不用` };
-      if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升到 L4' };
-    }
-    if (cap === 'payments_publishing' && lvl === 'L4') return { ok: false, rejected: '支付与发布永远不能到 L4' };
-    if (lvl === 'L4') {
-      const sc = parseScope(a.scope);
-      if (!sc.ok) return { ok: false, rejected: sc.why };
-      const need = scopeRequirement(cap as Capability, sc.scope);
-      if (need) return { ok: false, rejected: need };
-      scopes[cap as Capability] = sc.scope;
-    }
+    if (lvl !== 'L4') return { ok: false, rejected: `${lvl} 不用申请：等级不拦用户的点头。把那个动作直接 publish 成 decide，用户点了头它就落地，${cap} 也跟着升到那个动作要的那一级（R1 到 L2，R2、R3 到 L3）。update_goal(patch.authority) 只用来提议 L4（不问就做）` };
+    if (cur === 'L4') return { ok: false, rejected: `${cap} 已经是 L4` };
+    if (cap === 'payments_publishing') return { ok: false, rejected: '支付与发布永远不能到 L4' };
+    if (levelRank(cur) < levelRank('L2')) return { ok: false, rejected: `${cap} 现在是 ${cur}：这类动作还没被用户点过头，或上次出过事。先让一条这类动作被 Y，再提议 L4` };
+    if (accepts < PROMOTE_AFTER) return { ok: false, rejected: `升到 L4 要战绩：${g.id} 连续被 Y 只有 ${accepts} 次（期间无 E/N/撤销），要满 ${PROMOTE_AFTER} 次` };
+    if (g.record.undo > 0 && !g.lastAcceptedAt) return { ok: false, rejected: '有过撤销且之后没有被接受的产出，不能提议升到 L4' };
+    const sc = parseScope(a.scope);
+    if (!sc.ok) return { ok: false, rejected: sc.why };
+    const need = scopeRequirement(cap as Capability, sc.scope);
+    if (need) return { ok: false, rejected: need };
+    scopes[cap as Capability] = sc.scope;
     if (g.kind === 'small') {
       for (const id of g.serves) {
         const t = ctx.store.getGoal(id);
-        if (t && levelRank(lvl as Level) > levelRank(t.authority[cap as Capability] ?? 'L0')) return { ok: false, rejected: `小目标的 ${cap} 不能高于它服务的 ${id}（${t.authority[cap as Capability]}）；先给总目标提议` };
+        if (t && (t.authority[cap as Capability] ?? 'L0') !== 'L4') return { ok: false, rejected: `小目标的 ${cap} 不能高于它服务的 ${id}（${t.authority[cap as Capability]}）；先给总目标提议` };
       }
     }
-    next[cap] = lvl as Level;
-    changes.push(`${cap} ${cur} → ${lvl}`);
+    next[cap] = 'L4';
+    changes.push(`${cap} ${cur} → L4`);
   }
   if (!changes.length) return { ok: false, rejected: 'authority 为空' };
   if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
   const scopeText = Object.entries(scopes).map(([c, s]) => `${c}：${describeScope(s)}`).join('；');
   const r = await ctx.inbox.publish({
-    type: 'decide', title: `给「${g.statement.slice(0, 30)}」升权限：${changes.join('，')}${scopeText ? `；范围：${scopeText}` : ''}`,
-    detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}${scopeText ? `\n范围（机器核对，范围外照常问你）：${scopeText}` : ''}\n${Object.values(next).includes('L4') ? 'L4 的意思：这类动作在这个范围内它不再问你，做完报告，收件箱留一条带 undo 提示的状态。' : changes.some((c) => /→ L2$/.test(c)) ? 'L2 的意思：它可以在 worktree 里准备好改动，落地仍要你点头。' : ''}`.trim(),
+    type: 'decide', title: `让「${g.statement.slice(0, 30)}」不问就做：${changes.join('，')}；范围：${scopeText}`,
+    detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}\n范围（机器核对，范围外照常问你）：${scopeText}\nL4 的意思：这类动作在这个范围内它不再问你，做完报告，收件箱留一条带 undo 提示的状态。`,
     whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
-    landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, ...(Object.keys(scopes).length ? { scopes } : {}) } }),
+    landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, scopes } }),
   });
   if (!r.ok) return r;
-  return { ok: true, pending_user: true, item_id: r.itemId, note: '权限升级要用户 Y' };
+  return { ok: true, pending_user: true, item_id: r.itemId, note: '不问就做要用户 Y' };
 }
 
 export function applyGoalPatch(ctx: Pick<ToolContext, 'store' | 'now'>, goalId: string, patch: Record<string, unknown>, by: 'user' | 'chief' | 'system', why: string): void {

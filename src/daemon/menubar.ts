@@ -1,12 +1,13 @@
 import type { InboxItem } from '../shared/types.ts';
 import { parseRecipe, describeRecipe } from './landing/index.ts';
 import { localTime } from '../shared/time.ts';
+import { levelNeeded, levelRank, type Ceiling } from './record.ts';
 
 // 菜单栏（architecture-v3 §8.4，D71）：身体把整份 SwiftBar 菜单渲染成 state/menubar.txt，插件只管 cat。
 // 每条条目是一个子菜单：为什么现在、徽章、能点的反应。点一下就是 `antevoro react --id … --notify`，结果用一条通知回给用户；
 // R3、看改动、自己说答案这三样要看全貌或打字，开终端。
 
-export interface MenubarInput { items: InboxItem[]; more: number; held: InboxItem[]; ambient: number; halted: boolean; cli: string }
+export interface MenubarInput { items: InboxItem[]; more: number; held: InboxItem[]; ambient: number; halted: boolean; cli: string; ceiling?: Ceiling | null }
 
 const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
 
@@ -34,7 +35,12 @@ export function renderMenubar(m: MenubarInput): string {
     const recipe = i.type === 'decide' ? parseRecipe(i.landing ?? null) : null;
     if (recipe) L.push(`--点头后：${clean(describeRecipe(recipe), 110)} | color=gray`);
     L.push('-----');
-    if (i.type === 'decide' && i.rLevel === 'R3') {
+    // 阶段门压着的动作点了头也不落地：不给一个必然失败的按钮，写明怎么解除
+    const gated = !!(m.ceiling && recipe && i.capability && i.rLevel && levelRank(m.ceiling.level) < levelRank(levelNeeded(i.rLevel)));
+    if (gated) {
+      L.push(`--你设的权威上限 ${m.ceiling!.level} 压着，点头也不会落地（antevoro guard ceiling off 解除） | color=gray`);
+      L.push(react('不要', i.id, 'N'), react('我来接手', i.id, 'E'), react('以后再说', i.id, 'L'));
+    } else if (i.type === 'decide' && i.rLevel === 'R3') {
       L.push(act('确认执行（开终端看全貌，再点一次头）', ['confirm', i.id], true));
       L.push(react('不要', i.id, 'N'), react('我来接手', i.id, 'E'), react('以后再说', i.id, 'L'));
     } else if (i.type === 'decide') {

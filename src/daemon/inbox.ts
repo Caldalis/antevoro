@@ -6,7 +6,7 @@ import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../
 import { assessRisk } from './risk.ts';
 import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, validateAgent, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
-import { bumpRecord, requireLevel, levelFor, downgrade, consecutiveAccepts } from './record.ts';
+import { bumpRecord, levelFor, levelNeeded, levelRank, downgrade, consecutiveAccepts } from './record.ts';
 import type { Workspace } from './workspace.ts';
 import type { NudgeDeliverer } from './nudge.ts';
 import { repoOfWorktree } from './worktree.ts';
@@ -125,13 +125,13 @@ export class Inbox implements InboxPort {
       const ctx = this.d.guard.context(now, this.d.attention());
       if (ctx.candidatesToday >= g.maxCandidatesPerDay) return bad(`今天的候选目标已达上限 ${g.maxCandidatesPerDay}`);
     }
-    // 权威只管落地那一刻（你要点头的那一下）：准备、发现、候选都不拦。L0 的目标也照样能看、能建议、能准备
-
-    // 对手复核（§7.2）：R3 必过，R2 抽检，R1 只在该目标快要升级时
+    // 等级不拦准备，也不拦用户的点头（D73）。等级不够这个动作要的那一级，说明这个目标第一次要做这类动作、或上次出过事被降了级：
+    // 端给用户之前先过对手（§7.2）。此外 R3 必过，R2 抽检，R1 只在该目标快要升级时
     let adversary: InboxItem['adversary'] = null;
     if (prepared && rLevel && capability) {
       const promotable = consecutiveAccepts(this.d.store, goalId ?? 'goal-help') >= PROMOTE_AFTER - 1;
-      if (needsReview(rLevel, this.d.guard.values().adversaryR2Rate, promotable)) {
+      const probation = levelRank(levelFor(this.d.store, goalId, capability).own) < levelRank(levelNeeded(rLevel));
+      if (needsReview(rLevel, this.d.guard.values().adversaryR2Rate, promotable, probation)) {
         if (!this.d.adversary) {
           if (rLevel === 'R3') return bad('R3 的动作必须经对手复核，但对手还没接上');
         } else {
@@ -144,13 +144,13 @@ export class Inbox implements InboxPort {
             adversary = r.verdict;
             if (r.verdict.tokens) this.d.store.insertLedgerEntry(now.toISOString(), 'tokens', goalId, r.verdict.tokens, `adversary:${input.title.trim().slice(0, 40)}`);
             badges.push(r.verdict.verdict === 'approve' ? '对手✓' : '对手✗');
-            detail = `${detail ?? ''}\n\n对手（${r.verdict.model}，${Math.round(r.verdict.durationMs / 1000)} 秒）：${r.verdict.verdict === 'approve' ? '通过' : '不通过'}\n${r.verdict.reasons.map((x) => `- ${x}`).join('\n')}${r.verdict.unverifiable.length ? `\n验不了：${r.verdict.unverifiable.join('；')}` : ''}`.trim();
+            detail = `${detail ?? ''}\n\n对手（${r.verdict.model}，${Math.round(r.verdict.durationMs / 1000)} 秒${probation && rLevel !== 'R3' ? '；这个目标第一次要做这类动作，或上次出过事，所以先过对手' : ''}）：${r.verdict.verdict === 'approve' ? '通过' : '不通过'}\n${r.verdict.reasons.map((x) => `- ${x}`).join('\n')}${r.verdict.unverifiable.length ? `\n验不了：${r.verdict.unverifiable.join('；')}` : ''}`.trim();
             if (r.verdict.verdict === 'reject') {
-              // 复核不过：R3 不能端出去；R2、R1 也不端，战绩记一次、相关能力降一级（product-design §5.3）
+              // 复核不过：R3 不能端出去；R2、R1 也不端，战绩记一次、相关能力降一级（product-design §5.3）：下一次同类动作仍要先过对手
               bumpRecord(this.d.store, goalId, 'adversaryReject', now.toISOString());
               const notes = downgrade(this.d.store, goalId, capability, `对手复核不过：${r.verdict.reasons[0] ?? ''}`, now.toISOString());
               this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: handId ?? null, text: `对手否决了「${input.title.slice(0, 60)}」：${r.verdict.reasons.join('；').slice(0, 400)}${notes.length ? `。权威降级：${notes.join('，')}` : ''}`, meta: { adversary: r.verdict } });
-              return { ok: false as const, rejected: `对手复核不过，没有端给用户：${r.verdict.reasons.join('；').slice(0, 600)}${notes.length ? `。权威已降级：${notes.join('，')}` : ''}。修好再发，或 discard_hand`, adversary: r.verdict };
+              return { ok: false as const, rejected: `对手复核不过，没有端给用户：${r.verdict.reasons.join('；').slice(0, 600)}${notes.length ? `。权威已降级：${notes.join('，')}（下一次同类动作仍会先过对手）` : ''}。修好再发，或 discard_hand`, adversary: r.verdict };
             }
             // shell 有撤销命令才算 R2 的前提是对手认可那条撤销命令；对手通过即认可
           }

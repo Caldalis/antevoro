@@ -6,7 +6,7 @@ import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
 import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
-import { bumpRecord, downgrade, propagateAuthority, requireLevel } from './record.ts';
+import { bumpRecord, downgrade, propagateAuthority, grantOnNod, ceilingBlocks, describeCeiling, levelFor, levelNeeded, levelRank, DOWNGRADE_MEANS } from './record.ts';
 import { parseScope, describeScope } from './scope.ts';
 import { HALT_DENIAL } from './halt.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, GuardSetRequest } from './sources/spool.ts';
@@ -95,7 +95,8 @@ export async function landConfirmed(deps: ReactionDeps, item: InboxItem, now: st
   return r;
 }
 
-async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string): Promise<{ ok: boolean; detail: string }> {
+// nod：这一下是谁点的头。user 是用户的 Y 或 confirm，点头就是授权（D73）；auto 是 L4 的自动落地，没有人点头，等级必须本来就够
+async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string, nod: 'user' | 'auto' = 'user'): Promise<{ ok: boolean; detail: string }> {
   const { store } = deps;
   const close = (reaction: string, extra: Partial<InboxItem> = {}) => store.updateItem(item.id, { status: 'reacted', reaction, reactedAt: now, seenAt: item.seenAt ?? now, ...extra });
 
@@ -104,12 +105,12 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
     if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now, seenAt: now, heldUntil: null }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
-      // 权威只管落地这一刻（product-design §5.2 的取舍，2026-11-16）：R1 要该能力 ≥ L2，R2/R3 要 ≥ L3。
-      // 准备、发现、候选都不看等级，所以这里拒了，条目仍开着，用户可调权限后再 Y
-      if (item.capability && item.rLevel && recipe.kind !== 'goal.patch' && recipe.kind !== 'guard.set') {
-        const need = item.rLevel === 'R1' ? 'L2' : 'L3';
-        const denied = requireLevel(store, item.goalId, item.capability, need, `落地 ${item.rLevel} 的「${item.title.slice(0, 30)}」`, deps.guard.values(), new Date(now));
-        if (denied) return { ok: false, detail: `${denied}。条目还开着，调完再 Y` };
+      // 等级不拦用户的点头；能拦的只有他自己设的阶段门（权威上限）。条目仍开着，解除后再点
+      const need = item.capability && item.rLevel && recipe.kind !== 'goal.patch' && recipe.kind !== 'guard.set' ? levelNeeded(item.rLevel) : null;
+      if (need && item.capability) {
+        const gate = ceilingBlocks(deps.guard.values(), need, new Date(now));
+        if (gate) return { ok: false, detail: `你设的阶段门压着：${describeCeiling(gate)}，${item.rLevel} 的动作要 ${need} 才落地。现在就要它落地：antevoro guard ceiling off；条目还开着，解除后再点一次` };
+        if (nod === 'auto' && levelRank(levelFor(store, item.goalId, item.capability, deps.guard.values(), new Date(now)).level) < levelRank(need)) return { ok: false, detail: `自动落地要 ${item.capability} 至少 ${need}，现在不够；条目留给用户点头` };
       }
       if (recipe.kind === 'goal.patch') {
         const g = store.getGoal(recipe.goalId);
@@ -141,7 +142,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
           // 落地了又被后置条件打回：算一次撤销，权威降一级（product-design §5.3）
           bumpRecord(store, item.goalId, 'undo', now);
           const notes = downgrade(store, item.goalId, item.capability, `后置条件失败：${r.why}`, now);
-          return { ok: false, detail: `落地失败：${r.why}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
+          return { ok: false, detail: `落地失败：${r.why}${notes.length ? `；权威降级：${notes.join('，')}（${DOWNGRADE_MEANS}）` : ''}` };
         }
         return { ok: false, detail: `落地失败：${r.why}` };
       }
@@ -150,7 +151,8 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       if (recipe.kind === 'fs.apply') deps.discardCopy?.(recipe.from);
       bumpRecord(store, item.goalId, 'Y', now);
       if ('repo' in recipe) deps.onLanded?.(recipe.repo);
-      return { ok: true, detail: `已落地，${followed?.ok && followed.note ? `${followed.note}；` : ''}${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}` };
+      const granted = nod === 'user' && need && item.capability ? grantOnNod(store, item.goalId, item.capability, need, `用户对「${item.title.slice(0, 40)}」点了头`, now) : [];
+      return { ok: true, detail: `已落地，${followed?.ok && followed.note ? `${followed.note}；` : ''}${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}${granted.length ? `。你点了头，等级跟着升：${granted.join('，')}` : ''}` };
     }
     if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, `用户 ${p.reaction}`);
     if (p.reaction === 'N') {
@@ -162,11 +164,10 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       bumpRecord(store, item.goalId, 'N', now);
       return { ok: true, detail: recipe?.kind === 'git.merge' ? '已丢弃，worktree 和分支已删除' : recipe?.kind === 'fs.apply' ? '已丢弃，副本已删除' : '已拒绝' };
     }
+    // E 是接手，不是否定：记进战绩（连续 Y 的计数从头数），不动等级。之前一次 E 降一级，后面的 Y 全被等级拒掉
     close('E');
     bumpRecord(store, item.goalId, 'E', now);
-    const notes = downgrade(store, item.goalId, item.capability, '用户 E 接手', now);
-    const where = recipe?.kind === 'git.merge' ? `交给你：cd ${recipe.worktree}（分支 ${recipe.branch}，从 ${recipe.into} 出发）` : recipe?.kind === 'fs.apply' ? `交给你：副本在 ${recipe.from}，原目录 ${recipe.to}` : '交给你';
-    return { ok: true, detail: `${where}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
+    return { ok: true, detail: recipe?.kind === 'git.merge' ? `交给你：cd ${recipe.worktree}（分支 ${recipe.branch}，从 ${recipe.into} 出发）` : recipe?.kind === 'fs.apply' ? `交给你：副本在 ${recipe.from}，原目录 ${recipe.to}` : '交给你' };
   }
 
   if (item.type === 'finding') {
@@ -200,7 +201,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
 
 // L4 自治：daemon 替用户 Y。走和 Y 一样的路，反应记 'auto'
 export async function landItem(deps: ReactionDeps, item: InboxItem, now: string): Promise<{ ok: boolean; detail: string }> {
-  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
+  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now, 'auto');
   if (r.ok) deps.store.updateItem(item.id, { reaction: 'auto' });
   deps.store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `L4 自动落地「${item.title.slice(0, 80)}」：${r.ok ? r.detail : `没有成功：${r.detail}`}`, meta: { reaction: 'auto', itemId: item.id, goalId: item.goalId, ok: r.ok } });
   return r;
@@ -289,7 +290,7 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
   if ('repo' in u) deps.onLanded?.(u.repo);
   if (u.kind === 'fs.restore') deps.onLanded?.(u.dir);
   bus.emit({ id: `undo-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `撤销「${item.title.slice(0, 40)}」：${r.detail}${req.note ? `；用户说：${req.note}` : ''}${notes.length ? `；权威降级 ${notes.join('，')}` : ''}`, salience: 3 });
-  return { ok: true, itemId: item.id, title: item.title, detail: `${r.detail}${notes.length ? `；权威降级：${notes.join('，')}` : ''}` };
+  return { ok: true, itemId: item.id, title: item.title, detail: `${r.detail}${notes.length ? `；权威降级：${notes.join('，')}（${DOWNGRADE_MEANS}）` : ''}` };
 }
 
 // 最近一次落地，不管有没有撤销：没有撤销的（R3）也要如实告诉用户，不能悄悄跳过去撤更早的

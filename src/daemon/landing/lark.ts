@@ -5,7 +5,7 @@ import type { LarkSendRecipe, LarkRecallUndo, LandResult, UndoResult } from './t
 const execFileP = promisify(execFile);
 
 // lark.send（architecture-v3 §7.3）：daemon 以 lark-cli 的机器人身份把一段文字发到用户会话列表里的某个群或某个人。
-// 可撤回窗口（飞书 24 小时）内 R2，撤销即撤回；messaging 能力默认 L1，所以第一次要心智申请到 L3。
+// 可撤回窗口（飞书 24 小时）内 R2，撤销即撤回；messaging 能力默认 L1：第一条消息端出来之前必过对手，用户点头就是授权（D73）。
 // 校验、发送、撤回都走注入的 runner，测试里换成假的。
 
 export const RECALL_WINDOW_MS = 24 * 3_600_000;

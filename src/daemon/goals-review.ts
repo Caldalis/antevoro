@@ -10,7 +10,7 @@ export interface GoalReview { lines: string[]; stale: string[]; trialExpired: st
 
 const IDLE_SMALL_MS = 6 * 3_600_000;       // 小目标最近一次落地之后这么久没派手、没有开着的条目：像做完了
 const SILENT_TOP_DAYS = 14;                // 总目标这么多天没有被接受的产出
-const PROMOTE_AFTER = 5;                   // 连续被 Y 这么多次且无 E/N/undo：可以提议升一级（§5.3，升级要用户 Y）
+const PROMOTE_AFTER = 5;                   // 连续被 Y 这么多次且无 E/N/undo：可以提议 L4（§5.3，要用户 Y）
 
 export function reviewGoals(store: Store, now: Date, guard: GuardValues): GoalReview {
   const lines: string[] = [];
@@ -40,7 +40,7 @@ export function reviewGoals(store: Store, now: Date, guard: GuardValues): GoalRe
     const accepts = consecutiveAccepts(store, g.id);
     if (accepts >= PROMOTE_AFTER && g.record.undo === 0 && !ceilingAt(guard, now)) {
       promotable.push({ goalId: g.id, accepts });
-      lines.push(`${g.id} 连续 ${accepts} 次被 Y、没有 E/N/撤销：可以用 update_goal 提议把某类能力升一级（L4 要说清哪类动作、什么范围），用户 Y 才生效`);
+      lines.push(`${g.id} 连续 ${accepts} 次被 Y、没有 E/N/撤销：可以用 update_goal 提议把某类能力升到 L4（不问就做；要给机器能核对的范围），用户 Y 才生效`);
     }
   }
   return { lines, stale, trialExpired, promotable };
