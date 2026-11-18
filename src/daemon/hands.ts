@@ -24,7 +24,7 @@ import { HALT_DENIAL } from './halt.ts';
 import type { Events } from './events.ts';
 
 // 手（architecture-v3 §6）：心智下发的目标，不是步骤。每只手一条 app-server 线程、一个 worktree，异步，完成即信号。
-// 同一目标之前的手的报告写进任务提示，所以它记得试过什么；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
+// 同一目标之前的手的报告写进任务提示，所以它记得试过什么（fresh_thread 的手不带：投机的几种做法互不读对方）；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
 // 手说"测试绿了"不算数：完成后 daemon 在同一个 worktree 里自己跑一遍测试（§7.1 机器验证）。
 // 不是 git 仓库的目录没有 worktree：手在一份副本（copy）里干活，成果经 fs.apply 搬回去（2026-10-30）。
 
@@ -109,17 +109,17 @@ export class HandManager implements HandsPort {
     };
     this.d.store.insertHand(hand);
     this.noteState(hand, 'queued');
-    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智派手 ${id}${goal ? `（${goal.id}）` : ''}${repo ? `，仓库 ${repo}` : dir ? `，目录副本 ${dir}` : cwd ? `，目录 ${cwd}` : ''}：${intent.what}。为什么：${intent.why}`, meta: { isolation: intent.isolation, network: intent.network, repo, dir } });
+    this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智派手 ${id}${goal ? `（${goal.id}）` : ''}${repo ? `，仓库 ${repo}` : dir ? `，目录副本 ${dir}` : cwd ? `，目录 ${cwd}` : ''}：${intent.what}。为什么：${intent.why}`, meta: { isolation: intent.isolation, network: intent.network, repo, dir, ...(intent.freshThread ? { fresh: true } : {}) } });
     // 起线程和装依赖可能要几十秒，不让心智的工具调用等
     this.launching.add(id);
-    void this.launch(hand, cwd).catch((e) => {
+    void this.launch(hand, cwd, intent.freshThread).catch((e) => {
       this.d.log(`[hand] ${id} launch failed: ${e instanceof Error ? e.message : e}`);
       this.fail(id, `启动失败：${e instanceof Error ? e.message : String(e)}`);
     }).finally(() => this.launching.delete(id));
     return { ok: true as const, handId: id, repo, dir, note: '手已派出，异步运行；它停了你会被叫醒' };
   }
 
-  private async launch(hand: Hand, readOnlyCwd: string | null = null): Promise<void> {
+  private async launch(hand: Hand, readOnlyCwd: string | null = null, fresh = false): Promise<void> {
     let wt: WorktreeContext | null = null;
     let cp: CopyContext | null = null;
     let sc: SidecarContext | null = null;
@@ -147,7 +147,7 @@ export class HandManager implements HandsPort {
       permissions: 'hand', config: { ...permissionConfig(perms), 'shell_environment_policy.set': handEnv() },
       developerInstructions: readFileSync(this.d.charterPath, 'utf8'),
     });
-    const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote);
+    const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote, fresh);
     const r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
     this.d.store.updateHand(hand.id, { state: 'working', threadId: t.thread.id, turnId: r.turn.id });
     this.noteState(hand, 'working');
@@ -156,7 +156,7 @@ export class HandManager implements HandsPort {
     this.d.log(`[hand] ${hand.id} working on thread ${t.thread.id}${wt || cp || sc ? ` in ${cwd}` : ` (read-only, ${cwd})`}`);
   }
 
-  private renderAssignment(hand: Hand, wt: WorktreeContext | null, cp: CopyContext | null, sc: SidecarContext | null, cwd: string, depsNote: string): string {
+  private renderAssignment(hand: Hand, wt: WorktreeContext | null, cp: CopyContext | null, sc: SidecarContext | null, cwd: string, depsNote: string, fresh: boolean): string {
     const L = ['## 任务', '', hand.what, '', `**为什么做这个**：${hand.why}`, '', '## 你的环境', ''];
     if (sc) L.push(`- 旁路：你在用户此刻工作状态的一份快照里：\`${sc.path}\`，仓库 \`${sc.repo}\`，分支 \`${sc.branch}\` 的 ${sc.head}，含用户还没提交的改动（${sc.dirtyFiles} 个文件）。用户正在改这些东西，你在旁边替他跑测试、类型检查、查文档、找问题。快照完成即删：不要 commit（也 commit 不了），改动不会被保留，只写报告。不要替用户改他正在写的代码。`);
     else if (wt) L.push(`- 你在仓库 \`${wt.repo}\` 的独立副本（git worktree）里：\`${wt.path}\`，分支 \`${wt.workBranch}\`，从 \`${wt.baseBranch}\` 出发。改完就在这个分支上 commit。不要切分支，不要 push，不要动别的分支。`);
@@ -167,7 +167,8 @@ export class HandManager implements HandsPort {
     L.push('- 凭据目录和带 key、token 的环境变量都拿不到，这是故意的。');
     if (wt || cp) L.push('- 你完成之后 daemon 会在这个副本里自己跑一遍测试命令（如果能认出来），结果和你的报告一起给用户看。');
     if (sc) L.push('- 你的报告只会变成一条"发现"给用户看，不会变成要用户点头的动作。写清看到了什么、哪条测试红了、哪里有风险，别写"建议合并"。');
-    if (hand.goalId) {
+    // 投机（§6.5）：fresh 的手不带之前的手的报告，几种做法各自独立完成、互不读对方的产出
+    if (hand.goalId && !fresh) {
       const prior = this.d.store.listHands({ goalId: hand.goalId, limit: 4 }).filter((h) => h.id !== hand.id && h.report);
       if (prior.length) {
         L.push('', '## 这个目标上之前的手', '');

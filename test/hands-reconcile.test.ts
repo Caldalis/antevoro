@@ -13,6 +13,7 @@ import { WorktreeManager, secretPaths, readOnlyThread } from '../src/daemon/work
 import { CopyManager } from '../src/daemon/copydir.ts';
 import { HandManager } from '../src/daemon/hands.ts';
 import type { Hand } from '../src/shared/types.ts';
+import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
 
 // 2026-10-30 阶段 II 第一天暴露的三处：重启后在跑的手只 resume 不续跑、刚派出的手被平时对账当成重启残留、只读线程读得到凭据
 
@@ -151,6 +152,25 @@ test('派只读手到工作区内不是仓库的目录：工作目录记在 dir 
   assert.equal(h.dir, join(ws, 'notes'));
   await hm.reconcile();
   assert.equal(store.getHand(h.id)?.state, 'working', '刚起来的手不被平时对账动');
+  store.close();
+});
+
+test('fresh_thread：同一目标上之前的手的报告默认写进任务，fresh 的手不带（投机的几种做法互不读对方）', async () => {
+  const { store, hm, fake, ws } = setup();
+  ensureStoreDefaults(store, new Guard(store), new Date());
+  store.insertHand(hand('h-prior', { goalId: DEFAULT_GOAL_ID, state: 'finished', what: '滑动窗口', report: '滑动窗口做完了，测试 27/27', finishedAt: minutesAgo(1) }));
+  const base = { goalId: DEFAULT_GOAL_ID, repo: join(ws, 'notes'), dir: null, why: 'y', isolation: 'read_only' as const, network: false, budgetTokens: null, deadline: null, wakeId: 'wake-1' };
+  const assignment = async (freshThread: boolean) => {
+    const before = fake.calls.length;
+    const r = await hm.dispatch({ ...base, what: freshThread ? '令牌桶' : '接着看', freshThread });
+    assert.ok(r.ok);
+    await new Promise((res) => setTimeout(res, 50));
+    return JSON.stringify(fake.calls.slice(before).find((c) => c.method === 'turn/start')!.params.input);
+  };
+  assert.match(await assignment(false), /这个目标上之前的手[\s\S]*滑动窗口做完了/);
+  const fresh = await assignment(true);
+  assert.doesNotMatch(fresh, /这个目标上之前的手/);
+  assert.doesNotMatch(fresh, /滑动窗口做完了/);
   store.close();
 });
 

@@ -10,7 +10,7 @@ export const dispatchHand: ToolDef = {
     type: 'function', name: 'dispatch_hand',
     description: '派一只手去做一件事。手会自己规划步骤；你只写要达到什么（what）和为什么（why）。isolation=worktree 时手在仓库的独立副本里干活、能改能 commit，成果等用户点头；copy 时手在一个不是 git 仓库的目录（笔记、配置、文稿）的副本里干活，成果由 daemon 搬回原目录（fs.apply，R1，可撤销），要给 dir；read_only 时只读、不建副本、适合观察和核对；sidecar 是旁路：用户正在改某个仓库时（摘要里 fs/fs.userEdited 信号），在他此刻工作状态的快照（含未提交改动）里替他跑测试、类型检查、查文档，只能出 finding、不能出 decide，快照用完即删，要指明 repo。网络默认开着，处理不可信内容时可以关。立即返回 hand_id，完成是异步的：手停了你会被叫醒。',
     inputSchema: obj({
-      goal_id: str('挂在哪个目标上；同一目标的手共用一条线程，记得之前试过什么'),
+      goal_id: str('挂在哪个目标上；这个目标上之前的手的报告摘要会写进这只手的任务，所以它知道之前试过什么'),
       repo: str('在工作区的哪个仓库里干活：仓库名或路径。工作区只有一个仓库时可不填；read_only 的手不填就以整个工作区为工作目录'),
       dir: str('copy 的手：工作区内那个不是 git 仓库的目录（绝对路径）'),
       what: str('要达到什么，自然语言，不写步骤'),
@@ -19,7 +19,7 @@ export const dispatchHand: ToolDef = {
       network: bool('默认 true。只在处理陌生网页、陌生仓库这类不可信内容时关；关了之后手和 daemon 的机器验证都不能监听端口（测试起本地服务会失败）、不能装依赖'),
       budget_tokens: num('这只手的 token 预算'),
       deadline: str('ISO 时间'),
-      fresh_thread: bool('不复用目标的线程，另起一条（投机、并行假设时用）'),
+      fresh_thread: bool('不带这个目标上之前的手的报告。同一件事并行试几种做法时用：各做各的，互不读对方的产出'),
       verify_cmd: str('这只手完成后由 daemon 在同一个沙箱里跑的验证命令，如 "cd server && ./mvnw -q test"。不填就按仓库根目录的约定探测（package.json、Cargo、pytest、Makefile）；子目录的项目填上才验得到'),
     }, ['what', 'why', 'isolation']),
   },
