@@ -7,7 +7,7 @@ import { landLarkSend, undoLark, larkCliRunner, type LarkRunner } from './lark.t
 import { landAgent, type AgentRunner } from './agent.ts';
 
 export * from './types.ts';
-export { land, landBranchDelete, landPush, undoGit, validateBranchDelete, validatePush, pushPreview, discard } from './git.ts';
+export { land, landBranchDelete, landPush, undoGit, validateBranchDelete, validatePush, pushPreview, discard, rebaseOnto, type RebaseResult } from './git.ts';
 export { validateShell, codexShellRunner, landShell, undoShell, shellPerms, type ShellRunner, type ShellRun } from './shell.ts';
 export { validateHttp, hostAllowed, landHttp } from './http.ts';
 export { landFsApply, undoFs } from './fs.ts';

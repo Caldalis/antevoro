@@ -12,6 +12,7 @@ import { HALT_DENIAL } from './halt.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, GuardSetRequest } from './sources/spool.ts';
 import { CAPABILITIES, DEFAULT_GUARD, type Capability, type Level, type Attention } from '../shared/types.ts';
 import { BADGE_INTERRUPTED, type Takeover } from './takeover.ts';
+import type { RefreshOutcome } from './refresh.ts';
 
 // 反应的执行（architecture-v3 §8.3）。确定性，不调模型；daemon 是唯一调用者。
 // 每个字母都变成经历；心智在整理时把它们提炼成经验（§3.1）。字母也改战绩与权威（product-design §5.3、§6.3）。
@@ -21,7 +22,8 @@ export interface ReactOutcome { itemId: string; title: string; reaction: string;
 const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
 
-export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention }
+// refresh：落地前把手的改动跟上已经前进的目标分支并重跑验证（refresh.ts，D72）；没接上就按老样子直接试快进
+export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention; refresh?: (item: InboxItem) => Promise<RefreshOutcome> }
 
 export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Promise<ReactOutcome[]> {
   const { store, bus } = deps;
@@ -123,16 +125,19 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         close('Y');
         return { ok: true, detail: `守卫 ${recipe.key} 已改为 ${JSON.stringify(recipe.value)}` };
       }
-      const r = await executeRecipe(recipe, deps.executors, item.id);
-      if (!r.ok && r.interrupted) {
+      // 目标分支在准备之后前进过：先把改动跟上去、重跑验证，过了才落地；跟不上按落地失败处理（心智会被叫醒去重做）
+      const followed = recipe.kind === 'git.merge' && deps.refresh ? await deps.refresh(item) : null;
+      const r = followed && !followed.ok ? { ok: false as const, why: followed.why } : await executeRecipe(recipe, deps.executors, item.id);
+      if (!r.ok && 'interrupted' in r && r.interrupted) {
         // 被打断不是配方的错：留一个「被打断」，重不重做由用户再 confirm；心智不必换法子重端
         store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n被打断（${localTime(now)}）：${r.why}\n要重做就再 confirm 一次（会从头做，先看一眼应用里停在哪）；不要了就 N`, badges: [...item.badges.filter((b) => b !== BADGE_INTERRUPTED), BADGE_INTERRUPTED] });
         return { ok: false, detail: `被打断：${r.why}` };
       }
       if (!r.ok) {
         // 条目留在收件箱里（用户可以再 Y、E 或 N），但带上徽章：心智下次醒来看得见它失败过，该换个法子 replaces 它或撤掉它
-        store.updateItem(item.id, { detail: `${item.detail ?? ''}\n\n落地失败（${localTime(now)}）：${r.why}`, badges: [...item.badges.filter((b) => b !== '落地失败'), '落地失败'] });
-        if (r.undone) {
+        const cur = store.getItem(item.id) ?? item;   // 跟基线时条目可能已经被补过说明
+        store.updateItem(item.id, { detail: `${cur.detail ?? ''}\n\n落地失败（${localTime(now)}）：${r.why}`, badges: [...cur.badges.filter((b) => b !== '落地失败'), '落地失败'] });
+        if ('undone' in r && r.undone) {
           // 落地了又被后置条件打回：算一次撤销，权威降一级（product-design §5.3）
           bumpRecord(store, item.goalId, 'undo', now);
           const notes = downgrade(store, item.goalId, item.capability, `后置条件失败：${r.why}`, now);
@@ -145,7 +150,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       if (recipe.kind === 'fs.apply') deps.discardCopy?.(recipe.from);
       bumpRecord(store, item.goalId, 'Y', now);
       if ('repo' in recipe) deps.onLanded?.(recipe.repo);
-      return { ok: true, detail: `已落地，${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}` };
+      return { ok: true, detail: `已落地，${followed?.ok && followed.note ? `${followed.note}；` : ''}${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}` };
     }
     if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, `用户 ${p.reaction}`);
     if (p.reaction === 'N') {

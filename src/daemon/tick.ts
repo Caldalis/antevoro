@@ -35,6 +35,7 @@ import { WorkspaceSources } from './sources/workspace.ts';
 import { LarkSources } from './sources/lark.ts';
 import { Workspace } from './workspace.ts';
 import { NudgeDeliverer } from './nudge.ts';
+import { Refresher } from './refresh.ts';
 import { reviewGoals } from './goals-review.ts';
 import { reviewMemory } from './memory-review.ts';
 import { readHalt, halt, resume, type HaltState } from './halt.ts';
@@ -42,7 +43,7 @@ import { introspect } from './introspection.ts';
 import { ensureStoreDefaults, syncConsolidationTrigger, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE, DESKTOP_CHARTER_SOURCE } from './init.ts';
 import { GuiAgent } from './desktop.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
-import type { Signal, Attention } from '../shared/types.ts';
+import type { Signal, Attention, InboxItem } from '../shared/types.ts';
 import { fileURLToPath } from 'node:url';
 
 const CLI_BIN = fileURLToPath(new URL('../../bin/antevoro', import.meta.url));
@@ -111,6 +112,7 @@ export class Daemon {
   private awaySince: number | null = null;          // 注意状态进入 away 的时刻：回来时算离开了多久
   private haltNotedAt = 0;
   private scripts: ScriptTriggers;
+  private refresher: Refresher;
   private attentionCache: { state: Attention; idleMinutes: number | null } = { state: 'away', idleMinutes: null };
 
   constructor(opts: DaemonOptions) {
@@ -137,6 +139,7 @@ export class Daemon {
       halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, accessibility: () => this.perception.snapshot().accessibility,
       onChange: () => this.pushInbox(), cli: CLI_BIN,
     });
+    this.refresher = new Refresher({ store: this.store, bus: this.bus, log: this.log, reverify: (hand) => this.hands.reverify(hand), onChange: () => this.inbox.renderBadge() });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date(), this.home);
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r).then((reply) => writeAtomic(join(repliesDir(join(this.home, 'spool')), `${r.id}.json`), JSON.stringify(reply))); });
     this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s), events: this.events, status: () => this.snapshot() });
@@ -201,7 +204,7 @@ export class Daemon {
     this.scheduleTick(1000);
   }
 
-  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow() }; }
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow(), refresh: (item: InboxItem) => this.refresher.refresh(item) }; }
 
   // 给 socket 的 status / subscribe：壳一连上就能画
   private snapshot(): Record<string, unknown> {
@@ -494,6 +497,8 @@ export class Daemon {
       }
 
       this.inbox.delivery.settle(now);   // 压后到期的放回；空档里把没投够的补上
+      // 用户不在：把收件箱里基线已经前进的决定先跟上、重跑验证，他回来点头时就不用等
+      if (this.attentionCache.state === 'away' && !this.halt && this.hands) void this.refresher.sweep().catch((e) => this.log(`[refresh] sweep failed: ${e instanceof Error ? e.message : e}`));
 
       const active = this.store.listTriggers({ state: 'active' });
       // state/script 触发器：边沿触发，闩记在触发器行上；脚本按 every 在后台跑，跑完下一拍参与求值

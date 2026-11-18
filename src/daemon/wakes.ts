@@ -9,6 +9,8 @@ const BUILTIN: Array<{ match: (s: Signal) => boolean; reason: (s: Signal) => str
   { id: 'builtin:user.reacted', match: (s) => s.type === 'user.reacted', reason: (s) => `用户反应了：${s.summary}` },
   { id: 'builtin:hand', match: (s) => /^hand\.(finished|blocked|failed)$/.test(s.type), reason: (s) => `${s.summary}` },
   { id: 'builtin:system.started', match: (s) => s.type === 'system.started', reason: (s) => s.summary },
+  // D72：收件箱里一条准备好的改动跟不上已经前进的目标分支（冲突，或跟上后验证红了），只有心智能决定重做还是撤
+  { id: 'builtin:decide.stale', match: (s) => s.type === 'decide.stale', reason: (s) => s.summary },
 ];
 
 export function matchBuiltinWakes(signals: Signal[]): TriggerMatch[] {

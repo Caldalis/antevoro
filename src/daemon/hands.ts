@@ -294,6 +294,16 @@ export class HandManager implements HandsPort {
     return v;
   }
 
+  // 条目跟上基线之后（D72）：在这只手的 worktree 里按它的权限档重跑验证，改动与规模按新基线重算
+  async reverify(hand: Hand): Promise<{ verification: Hand['verification']; changes: Hand['changes']; scale: HandScale | null } | null> {
+    if (hand.isolation !== 'worktree' || !hand.worktree || !hand.branch || !hand.baseBranch) return null;
+    const repo = hand.repo ?? repoOfWorktree(hand.worktree);
+    if (!repo) return null;
+    const wt = this.contexts.get(hand.id) ?? { path: hand.worktree, repo, handId: hand.id, baseBranch: hand.baseBranch, workBranch: hand.branch, baseSha: hand.baseSha ?? '', createdAt: hand.startedAt ?? new Date().toISOString() };
+    const verification = await this.verify(hand, wt);
+    return { verification, changes: this.d.worktrees.analyzeChanges(wt), scale: this.d.worktrees.measure(wt, null) };
+  }
+
   private fail(handId: string, why: string): void {
     const hand = this.d.store.getHand(handId);
     if (!hand || hand.state === 'failed' || hand.state === 'finished') return;
