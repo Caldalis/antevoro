@@ -66,7 +66,7 @@ export class Delivery {
 
   // 把一条投到此刻允许的档。已经投到过的不重复；返回投到了第几档
   deliver(item: InboxItem, now: Date, opts: { loud?: boolean; others?: number } = {}): number {
-    const had = item.delivered ?? 0;
+    const had = this.d.store.getItem(item.id)?.delivered ?? item.delivered ?? 0;   // 以库里的为准：调用方手里的条目可能是渲染补投之前读的
     const target = this.allowedNow(wantedTier(item, now), now, opts.loud ?? true);
     if (target <= had) return had;
     this.d.store.updateItem(item.id, { delivered: target as Nudge });

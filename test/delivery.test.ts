@@ -247,3 +247,13 @@ test('摘要：收件箱每条写明想要的档、已投的档、看没看到�
   assert.match(after, /C 「安全修复备好了」（finding，.*）——投递：第 1 档 \d\d:\d\d（专注时）、第 3 档 \d\d:\d\d（空档时）；\d\d:\d\d 看到；反应在最后一次投递（第 3 档）之后 1 分钟/);
   store.close();
 });
+
+test('投递：取代旧条目时不重复记账（撤旧条目会先触发一次渲染补投）', async () => {
+  const { store, inbox, state, pub } = setup('away');
+  const old = await pub('旧的', 2);
+  state.attention = 'away';
+  const r = await inbox.publish({ detail: null, whyNow: 'w', goalId: DEFAULT_GOAL_ID, handId: null, source: 'chief', memoryIds: [], type: 'finding', title: '新的', nudge: 2, replaces: old });
+  assert.ok(r.ok);
+  assert.equal(store.listAttention(50).filter((a) => a.nudgeItemId === r.itemId).length, 1);
+  store.close();
+});

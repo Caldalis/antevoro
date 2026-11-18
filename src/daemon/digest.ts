@@ -217,7 +217,7 @@ function deliveryTrail(store: Store, i: InboxItem): string {
   const rows = store.listAttention(2000).filter((a) => a.nudgeItemId === i.id && a.nudgeTier && a.ts <= i.reactedAt!).sort((a, b) => a.ts.localeCompare(b.ts));
   if (!rows.length) return '——没有投递过（第 0 档），是用户自己打开看到的';
   const state = { focused: '专注', gap: '空档', away: '离开' } as const;
-  const steps = rows.filter((a, k) => !rows.some((b, j) => j !== k && b.ts === a.ts && (b.nudgeTier ?? 0) > (a.nudgeTier ?? 0)));   // 同一刻的只留最高那档
+  const steps = rows.filter((a, k) => !rows.some((b, j) => j !== k && b.ts === a.ts && ((b.nudgeTier ?? 0) > (a.nudgeTier ?? 0) || (b.nudgeTier === a.nudgeTier && j < k))));   // 同一刻的只留最高那档、只留一条
   const last = steps[steps.length - 1]!;
   const after = humanMs(new Date(i.reactedAt).getTime() - new Date(last.ts).getTime());
   return `——投递：${steps.map((a) => `第 ${a.nudgeTier} 档 ${localTime(a.ts).slice(11, 16)}（${state[a.state]}时）`).join('、')}${i.seenAt ? `；${localTime(i.seenAt).slice(11, 16)} 看到` : ''}；反应在最后一次投递（第 ${last.nudgeTier} 档）之后 ${after}`;
