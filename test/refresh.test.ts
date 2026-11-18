@@ -172,8 +172,10 @@ test('Refresher：跟上之后验证红了不落地，徽章换成机器✗并�
   assert.ok(c.store.getItem('item-1')!.badges.includes(BADGE_CONFLICT));
   assert.equal(c.verified.length, 0, '冲突了就不用验证');
   assert.equal(c.stale().length, 1);
-  assert.equal(await c.refresher.sweep(), 1);
-  assert.equal(c.stale().length, 0, '同一个冲突不再叫第二次');
+  assert.equal(await c.refresher.sweep(), 0, '基线没再动：不重试');
+  userCommits(c.repo, 'b.txt', '用户又提交了别的\n');
+  assert.equal(await c.refresher.sweep(), 1, '基线又动了：再试一次');
+  assert.equal(c.stale().length, 0, '还是同一个冲突，不再叫第二次');
   assert.equal((c.store.getItem('item-1')!.detail!.match(/跟上 main 没成/g) ?? []).length, 1);
   c.store.close();
 });

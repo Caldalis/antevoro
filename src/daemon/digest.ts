@@ -105,7 +105,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const reacted = store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') > sinceTs).slice(0, 12);
   if (reacted.length) {
     L.push('自上次唤醒的反应：');
-    for (const i of reacted) L.push(`- ${reactionLine(i)}`);
+    for (const i of reacted) L.push(`- ${reactionLine(i)}${deliveryTrail(store, i)}`);
   } else L.push('自上次唤醒没有反应。');
   const notes = store.listEpisodes({ since: sinceTs, kinds: ['reaction'], limit: 10 }).filter((e) => e.meta?.note);
   for (const n of notes) L.push(`- 时机反馈："${String(n.meta.note).slice(0, 200)}"`);
@@ -208,6 +208,19 @@ function deliveryFacts(i: InboxItem, now: Date): string {
   const seen = i.seenAt ? `用户 ${age(i.seenAt)}前看到过，没反应` : `用户还没看到（发出 ${age(i.publishedAt ?? i.createdAt)}）`;
   const due = i.seeBy ? `；最晚 ${localTime(i.seeBy)} 要被看到${!i.seenAt && now.getTime() >= new Date(i.seeBy).getTime() ? '，已过，身体会在下一个空档按第 3 档投' : ''}` : '';
   return `${tier}；${seen}${due}`;
+}
+
+// 一条反应是哪一次投递换来的：每一档何时投的、何时被看到、最后一次投递之后多久反应。
+// 不写这条，心智只知道"发出一分钟就 Y 了"，会把空档里补投的第 3 档的功劳算给发布时的第 1 档（第五轮模拟里它就这么记了一条经验）
+function deliveryTrail(store: Store, i: InboxItem): string {
+  if (i.type === 'status' || !i.reactedAt) return '';
+  const rows = store.listAttention(2000).filter((a) => a.nudgeItemId === i.id && a.nudgeTier && a.ts <= i.reactedAt!).sort((a, b) => a.ts.localeCompare(b.ts));
+  if (!rows.length) return '——没有投递过（第 0 档），是用户自己打开看到的';
+  const state = { focused: '专注', gap: '空档', away: '离开' } as const;
+  const steps = rows.filter((a, k) => !rows.some((b, j) => j !== k && b.ts === a.ts && (b.nudgeTier ?? 0) > (a.nudgeTier ?? 0)));   // 同一刻的只留最高那档
+  const last = steps[steps.length - 1]!;
+  const after = humanMs(new Date(i.reactedAt).getTime() - new Date(last.ts).getTime());
+  return `——投递：${steps.map((a) => `第 ${a.nudgeTier} 档 ${localTime(a.ts).slice(11, 16)}（${state[a.state]}时）`).join('、')}${i.seenAt ? `；${localTime(i.seenAt).slice(11, 16)} 看到` : ''}；反应在最后一次投递（第 ${last.nudgeTier} 档）之后 ${after}`;
 }
 
 function reactionLine(i: InboxItem): string {

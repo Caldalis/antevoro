@@ -141,6 +141,8 @@ export type RebaseResult =
   | { ok: true; moved: true; base: string; was: string; head: string }
   | { ok: false; conflict: boolean; files: string[]; why: string };
 
+export const branchHead = (repo: string, branch: string): string | null => tryGit(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`);
+
 export function rebaseOnto(l: GitMergeRecipe): RebaseResult {
   const was = tryGit(l.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${l.branch}`);
   const base = tryGit(l.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${l.into}`);

@@ -20,7 +20,7 @@ export const dispatchHand: ToolDef = {
       budget_tokens: num('这只手的 token 预算'),
       deadline: str('ISO 时间'),
       fresh_thread: bool('不带这个目标上之前的手的报告。同一件事并行试几种做法时用：各做各的，互不读对方的产出'),
-      verify_cmd: str('这只手完成后由 daemon 在同一个沙箱里跑的验证命令，如 "cd server && ./mvnw -q test"。不填就按仓库根目录的约定探测（package.json、Cargo、pytest、Makefile）；子目录的项目填上才验得到'),
+      verify_cmd: str('这只手完成后由 daemon 在它的 worktree 根目录下、同一个沙箱里跑的验证命令，用相对路径，如 "cd server && ./mvnw -q test"（写仓库的绝对路径会被拒：那样验的是用户的工作树）。不填就按仓库根目录的约定探测（package.json、Cargo、pytest、Makefile）；子目录的项目填上才验得到'),
     }, ['what', 'why', 'isolation']),
   },
   async handle(a, ctx) {

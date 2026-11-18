@@ -223,3 +223,27 @@ test('自省的账：点开菜单栏的次数进通道状态', async () => {
   assert.match(r.channels.find((c) => c.tier === 1)!.note, /用户点开菜单栏 1 次/);
   store.close();
 });
+
+test('摘要：收件箱每条写明想要的档、已投的档、看没看到；反应那一行写明是哪一次投递换来的', async () => {
+  const { dir, store, inbox, state, pub, later } = setup('focused');
+  const a = await pub('安全修复备好了', 3);
+  const b = await pub('只进收件箱的', 0);
+  const held = await pub('压后的那条', 1);
+  inbox.hold(held, later(600).toISOString(), '等他合完分支');
+  state.attention = 'gap';
+  inbox.delivery.settle(later(2));
+  const guard = new Guard(store);
+  const { renderDigest } = await import('../src/daemon/digest.ts');
+  const render = (now: Date) => renderDigest(store, { wakeId: 'w', now, reasons: ['r'], flags: {}, attention: { state: 'focused', idleMinutes: 0 }, guardCtx: guard.context(now, 'focused'), guard: guard.values(), terminalAttached: false, workspace: new Workspace([dir]) });
+  const before = render(later(3));
+  assert.match(before, /published 未反应 2（其中用户还没看到的 2），held 1/);
+  assert.match(before, /安全修复备好了（.*）——第 3 档；用户还没看到（发出 /);
+  assert.match(before, /只进收件箱的（.*）——第 0 档；用户还没看到/);
+  assert.match(before, /- 压后 \[finding\] 压后的那条（.*）——到 .* 身体自动放回收件箱/);
+  assert.ok(b);
+
+  store.updateItem(a, { status: 'reacted', reaction: 'C', reactedAt: later(3).toISOString(), seenAt: later(2.5).toISOString() });
+  const after = render(later(4));
+  assert.match(after, /C 「安全修复备好了」（finding，.*）——投递：第 1 档 \d\d:\d\d（专注时）、第 3 档 \d\d:\d\d（空档时）；\d\d:\d\d 看到；反应在最后一次投递（第 3 档）之后 1 分钟/);
+  store.close();
+});

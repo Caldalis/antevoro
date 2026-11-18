@@ -1,7 +1,7 @@
 import type { Store } from '../store/repo.ts';
 import type { SignalBus } from './bus.ts';
 import type { Hand, HandScale, InboxItem } from '../shared/types.ts';
-import { parseRecipe, rebaseOnto, type GitMergeRecipe } from './landing/index.ts';
+import { parseRecipe, rebaseOnto, branchHead, type GitMergeRecipe } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
 import { localTime } from '../shared/time.ts';
 
@@ -33,6 +33,7 @@ const mergeRecipe = (item: InboxItem): GitMergeRecipe | null => {
 export class Refresher {
   private d: RefreshDeps;
   private inflight = new Map<string, Promise<RefreshOutcome>>();
+  private failedAt = new Map<string, string>();   // 条目 → 上次没跟上时目标分支的位置：基线没再动就不重试
   private sweeping = false;
   constructor(deps: RefreshDeps) { this.d = deps; }
 
@@ -54,6 +55,8 @@ export class Refresher {
       for (const item of this.d.store.listItems({ status: ['published', 'held'] })) {
         const recipe = mergeRecipe(item);
         if (!recipe) continue;
+        const base = branchHead(recipe.repo, recipe.into);
+        if (base && this.failedAt.get(item.id) === base) continue;
         const r = await this.refresh(item);
         if (!r.ok || r.note) n++;
       }
@@ -75,10 +78,13 @@ export class Refresher {
         this.d.store.updateItem(item.id, { detail: `${cur.detail ?? ''}\n\n${tried}（${localTime(now)}）：${r.why}`.trim(), badges: r.conflict ? [...cur.badges.filter((b) => b !== BADGE_CONFLICT), BADGE_CONFLICT] : cur.badges });
         this.stale(item, `${r.why}。在新的 ${recipe.into} 上重派一只手重做并 publish(replaces: ${item.id})，或 drop_item`);
         this.d.onChange?.();
+        this.d.log(`[refresh] ${item.id}: ${r.why}`);
       }
-      this.d.log(`[refresh] ${item.id}: ${r.why}`);
+      const base = branchHead(recipe.repo, recipe.into);
+      if (base) this.failedAt.set(item.id, base);
       return { ok: false, why: r.why };
     }
+    this.failedAt.delete(item.id);
 
     const hand = cur.handId ? this.d.store.getHand(cur.handId) : null;
     let re: Awaited<ReturnType<RefreshDeps['reverify']>> = null;

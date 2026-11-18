@@ -98,6 +98,9 @@ export class HandManager implements HandsPort {
       else if (intent.isolation === 'read_only' && intent.repo && this.d.workspace.contains(intent.repo) && existsSync(intent.repo)) cwd = resolve(intent.repo);
       else if (intent.isolation === 'worktree' || intent.isolation === 'sidecar' || intent.repo) return bad(r.why);
       if (intent.isolation === 'sidecar' && !this.d.sidecars) return bad('旁路手还没接上');
+      // 验证在手自己的 worktree 里跑。命令里 cd 到仓库的绝对路径，跑的就是用户工作树上的旧代码：徽章是机器✓，验的却不是手的改动（第五轮模拟第一只手就是这样）
+      const abs = intent.verifyCmd ? this.d.workspace.repos().find((w) => intent.verifyCmd!.includes(w.path)) : null;
+      if (abs) return bad(`verify_cmd 里有仓库的绝对路径 ${abs.path}：验证是在这只手自己的 worktree 里跑的（它的根就是仓库根），写绝对路径会跑到用户的工作树上，验的不是手的改动。用相对路径，如 "python3 -m unittest discover -q"、"cd server && ./mvnw -q test"`);
     }
     const now = new Date();
     const id = `hand-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
