@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import type { Attention } from '../shared/types.ts';
 import type { Store } from '../store/repo.ts';
 import type { PerceptionSnapshot } from './perception.ts';
@@ -23,11 +24,18 @@ export function hidIdleSeconds(): number | null {
   }
 }
 
+function forcedAttention(): Attention | null {
+  let v = process.env.ANTEVORO_ATTENTION_OVERRIDE;
+  if (v?.startsWith('@')) { try { v = readFileSync(v.slice(1), 'utf8').trim(); } catch { return null; } }
+  return v === 'focused' || v === 'gap' || v === 'away' ? v : null;
+}
+
 // inMeeting：飞书说用户正在开会（阶段 III 第三批）。开会时不碰键鼠会被空闲判成离开，第 3 档就会投到他手机上：开会永远算专注
 export function deriveAttention(store: Store, now: Date, perception: PerceptionSnapshot | null = null, inMeeting = false): { state: Attention; idleMinutes: number | null } {
-  // 模拟实验用：强制一个注意状态，看心智在用户"不在"或"专注"时的行为。产品路径不读它
-  const forced = process.env.ANTEVORO_ATTENTION_OVERRIDE;
-  if (forced === 'focused' || forced === 'gap' || forced === 'away') return { state: forced, idleMinutes: forced === 'away' ? 60 : 0 };
+  // 模拟实验用：强制一个注意状态，看心智在用户"不在"或"专注"时的行为。产品路径不读它。
+  // 写成 @路径 就每次从那个文件读：模拟里不重启 daemon 就能让"用户"回来、离开
+  const forced = forcedAttention();
+  if (forced) return { state: forced, idleMinutes: forced === 'away' ? 60 : 0 };
   const p = perception?.alive && perception.sampleAt && now.getTime() - new Date(perception.sampleAt).getTime() < 60_000 ? perception : null;
   const idle = p ? p.idleSeconds : hidIdleSeconds();
   const idleMinutes = idle === null ? null : Math.floor(idle / 60);
