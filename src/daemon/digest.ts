@@ -43,6 +43,8 @@ export interface DigestInput {
 export function renderDigest(store: Store, d: DigestInput): string {
   const L: string[] = [];
   const last = store.listWakes(2).find((w) => w.id !== d.wakeId) ?? null;
+  // 上次唤醒出错了：那份摘要心智多半没读到。"自上次唤醒"改从最近一次正常结束的唤醒算起，不然两次之间用户的话、反应、信号就没人看见（D74）
+  const anchor = last?.endedWith === 'error' ? store.lastSettledWake(d.wakeId) : last;
   const since = last ? d.now.getTime() - new Date(last.ts).getTime() : null;
   L.push(`# 唤醒 ${d.wakeId}，${localTime(d.now)}${since !== null ? `，距上次 ${humanMs(since)}` : '，这是第一次唤醒'}`);
   L.push(`标志：${['bootstrap', 'consolidation', 'rebuilt', 'heartbeat', 'urgent'].map((k) => `${k}=${!!(d.flags as Record<string, boolean | undefined>)[k]}`).join(' ')} terminalAttached=${d.terminalAttached}`);
@@ -60,7 +62,9 @@ export function renderDigest(store: Store, d: DigestInput): string {
   else {
     const calls = store.listToolCalls(last.id);
     L.push(`${localTime(last.ts)}，${last.endedWith === 'sleep' ? '以 sleep 收尾' : last.endedWith === 'no_sleep' ? '没有调 sleep 就结束了' : last.endedWith === 'error' ? '出错结束' : '还在进行或未记录'}。你调了：${describeToolCalls(calls)}`);
-    if (last.selfNote) L.push(`你留给自己的话：${last.selfNote.slice(0, 600)}`);
+    if (last.endedWith === 'error') L.push(`它出错了：${(last.outcome ?? '').slice(0, 200)}。${anchor ? `再往前一次正常结束的唤醒在 ${localTime(anchor.ts)}` : '在它之前没有正常结束过的唤醒'}：下面"自上次唤醒"的内容都从那时算起，其中一部分你在出错的那次里可能已经看到、处理过。`);
+    const note = last.selfNote ?? anchor?.selfNote ?? null;
+    if (note) L.push(`你留给自己的话${last.selfNote || !anchor ? '' : `（${localTime(anchor.ts)} 那次留的）`}：${note.slice(0, 600)}`);
   }
   L.push('');
 
@@ -101,7 +105,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   L.push(`注意 ${d.attention.state}${d.attention.idleMinutes !== null ? `，空闲 ${d.attention.idleMinutes} 分钟` : '（没有空闲感知）'}，上次看收件箱 ${lastRead ? humanMs(d.now.getTime() - new Date(lastRead).getTime()) + '前' : '未知'}。`);
   for (const l of perceptionLines(d)) L.push(l);
   for (const l of describeLarkForDigest(d.lark ?? null, d.now)) L.push(l);
-  const sinceTs = last?.ts ?? new Date(0).toISOString();
+  const sinceTs = anchor?.ts ?? new Date(0).toISOString();
   const reacted = store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') > sinceTs).slice(0, 12);
   if (reacted.length) {
     L.push('自上次唤醒的反应：');

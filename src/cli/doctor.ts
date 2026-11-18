@@ -2,7 +2,7 @@ import type { Store } from '../store/repo.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import { Workspace } from '../daemon/workspace.ts';
 import { channelStatus } from '../daemon/introspection.ts';
-import { gatewayHostFrom } from '../daemon/reachability.ts';
+import { gatewayFrom } from '../daemon/reachability.ts';
 import { listSecrets, secretsDir } from '../daemon/secrets.ts';
 import { ping } from './client.ts';
 import * as launchd from '../daemon/launchd.ts';
@@ -31,11 +31,11 @@ export async function runDoctor(store: Store, cfg: AntevoroConfig): Promise<stri
   else add(true, '模型密钥', `${secrets.map((s) => s.name).join('、')}（0600）`);
 
   // 网关：一次 TCP 握手，不调模型
-  const host = gatewayHostFrom(join(cfg.home, 'codex', 'config.toml'));
-  if (!host) add(false, '模型网关', 'codex/config.toml 里没有 base_url', '删掉 ~/.antevoro/codex/config.toml 让 daemon 重建（密钥在 secrets/，不会丢）');
+  const gw = gatewayFrom(join(cfg.home, 'codex', 'config.toml'));
+  if (!gw) add(false, '模型网关', 'codex/config.toml 里没有 base_url', '删掉 ~/.antevoro/codex/config.toml 让 daemon 重建（密钥在 secrets/，不会丢）');
   else {
-    const up = await tcp(host);
-    add(up, '模型网关', `${host}:443 ${up ? '握手通' : '连不上'}`, up ? undefined : '先看 VPN；daemon 自己会按 10/20/40/80 分钟退避重试');
+    const up = await tcp(gw.host, gw.port);
+    add(up, '模型网关', `${gw.host}:${gw.port} ${up ? '握手通' : '连不上'}`, up ? undefined : '先看 VPN；daemon 自己会按 10/20/40/80 分钟退避重试，网关一连上排着队的事就补');
   }
 
   // 常驻

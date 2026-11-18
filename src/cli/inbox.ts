@@ -62,6 +62,22 @@ export function showInbox(): void {
   console.log('反应：antevoro react "1Y 2A 3=2 一行时机反馈"    细节：antevoro inbox show <n>    改动：antevoro diff <n>');
 }
 
+// 只列其中几条（tell 的回音用）：序号和 antevoro inbox 的一致，所以接着就能 react "nY"；只把这几条记为看到了
+export function showSome(ids: string[]): void {
+  const store = openStore();
+  const items = store.listItems({ status: ['published', 'held'] })
+    .sort((a, b) => TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.createdAt.localeCompare(b.createdAt));
+  store.close();
+  mkdirSync(join(ANTEVORO_HOME, 'cli'), { recursive: true });
+  writeAtomic(LAST_INBOX, JSON.stringify(items.map((i) => i.id)));
+  const shown = items.map((it, k) => ({ it, n: k + 1 })).filter((x) => ids.includes(x.it.id));
+  if (!shown.length) return;
+  for (const x of shown) printLine(x.n, x.it);
+  for (const t of TYPE_ORDER) if (LEGEND[t] && shown.some((x) => x.it.type === t)) console.log(LEGEND[t]);
+  console.log(`反应：antevoro react "${shown[0]!.n}${shown[0]!.it.type === 'finding' ? 'C' : shown[0]!.it.type === 'question' ? '=1' : 'Y'}"    细节：antevoro inbox show ${shown[0]!.n}`);
+  void tellDaemon(ANTEVORO_HOME, { source: 'user', type: 'inbox.read', key: `ids:${shown.map((x) => x.it.id).join(',')}`, summary: `用户在 tell 的回音里看到了 ${shown.length} 条`, salience: 0 });
+}
+
 function printLine(n: number, it: InboxItem): void {
   const held = it.status === 'held' ? `（以后${it.heldUntil ? `，到 ${localTime(it.heldUntil).slice(5, 16)}` : ''}）` : '';
   const badges = it.badges.length ? ` [${it.badges.join('] [')}]` : '';

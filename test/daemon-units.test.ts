@@ -215,6 +215,12 @@ test('守卫：真实计数、心跳、安静时段、config 覆盖与表优先'
   assert.equal(ctx.wakesThisHour, 1);
   assert.equal(guard.check(ctx, false).kind, 'defer');
   assert.equal(guard.check(ctx, true).kind, 'pass', '紧急越过每小时上限');
+  // 插队的次数每天有上限：用完了不是丢掉，是照普通的唤醒排（之前第 7 句 tell 直接被丢）
+  const spent = { ...ctx, urgentWakesToday: DEFAULT_GUARD.maxUrgentWakesPerDay };
+  assert.equal(guard.canJump(ctx), true); assert.equal(guard.canJump(spent), false);
+  const v = guard.check(spent, true);
+  assert.equal(v.kind, 'defer'); assert.match(v.kind === 'defer' ? v.why : '', /本小时唤醒已达 1（今天插队的 6 次已用完，这次照普通的排）/);
+  assert.equal(guard.check({ ...spent, wakesThisHour: 0 }, true).kind, 'pass', '没到每小时上限就照常叫醒');
   store.insertLedgerEntry(now.toISOString(), 'tokens', null, DEFAULT_GUARD.dailyTokens + 1);
   assert.equal(guard.check(guard.context(now, 'away'), true).kind, 'drop', 'token 预算挡住一切');
   assert.equal(guard.heartbeatDue(now, null), true);

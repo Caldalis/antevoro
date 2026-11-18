@@ -24,10 +24,15 @@ export class Reachability {
   }
 }
 
-// 从产品的 CODEX_HOME 配置里读提供方的 base_url 主机名
-export function gatewayHostFrom(codexConfigPath: string): string | null {
+// 从产品的 CODEX_HOME 配置里读提供方的 base_url：主机名与端口（没写端口按协议取 443 或 80）。
+// 之前只取主机名、一律握 443：网关在别的端口（本地模型、内网代理）时永远"连不上"，出过一次错之后非紧急的唤醒就一直被按住
+export function gatewayFrom(codexConfigPath: string): { host: string; port: number } | null {
   if (!existsSync(codexConfigPath)) return null;
   const m = /^\s*base_url\s*=\s*"([^"]+)"/m.exec(readFileSync(codexConfigPath, 'utf8'));
   if (!m) return null;
-  try { return new URL(m[1]!).hostname || null; } catch { return null; }
+  try {
+    const u = new URL(m[1]!);
+    return u.hostname ? { host: u.hostname, port: u.port ? Number(u.port) : u.protocol === 'http:' ? 80 : 443 } : null;
+  } catch { return null; }
 }
+export const gatewayHostFrom = (codexConfigPath: string): string | null => gatewayFrom(codexConfigPath)?.host ?? null;

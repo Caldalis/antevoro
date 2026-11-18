@@ -1,0 +1,239 @@
+import type { Store } from '../store/repo.ts';
+import type { Guard } from './guard.ts';
+import { startOfLocalDay } from './guard.ts';
+import type { Chief } from './chief.ts';
+import type { WakeFlags } from './digest.ts';
+import type { Reachability } from './reachability.ts';
+import type { HaltState } from './halt.ts';
+import type { Attention } from '../shared/types.ts';
+import { Outage } from './outage.ts';
+import { PendingWakes, URGENT_RETRY_MS, type WakeBatch } from './pending.ts';
+import { Tells, summarizeWake } from './tell.ts';
+import { announceOutage, clearOutage, announceBudgetStop, announceGiveUp } from './announce.ts';
+import { HEARTBEAT, isBuiltin } from './wakes.ts';
+import { BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from './init.ts';
+
+// 把叫醒心智的原因送到心智手里（architecture-v3 §4.3、§4.4）：门禁（停止、守卫、断线退避、网关）、排队、出错补跑、给等回音的人答复。
+// 主循环只管把这一拍到期的原因交过来；这里永不调模型，只决定此刻叫不叫、叫不醒的排到什么时候。
+
+type WakeInput = Parameters<Chief['wake']>[0];
+export type WakeContext = Omit<WakeInput, 'reasons' | 'flags' | 'guardCtx' | 'terminalAttached'>;
+export interface WakerChief { readonly awake: boolean; wake(input: WakeInput): Promise<string> }
+
+export interface WakerDeps {
+  store: Store;
+  guard: Guard;
+  log: (l: string) => void;
+  chief: () => WakerChief;
+  gateway: Reachability | null;
+  halted: () => HaltState | null;
+  attention: () => Attention;
+  sleptAt: () => number;                                    // 机器上次睡醒的时刻
+  context: (flags: WakeFlags, now: Date) => WakeContext;    // 摘要要的事实：仓库快照、活动账、感知、飞书、目标的账、整理时的两本账
+  inboxChanged: () => void;
+  soon: (ms: number) => void;                               // 让主循环早点再转一拍
+}
+
+const PENDING_RECHECK_MS = 30 * 60_000;   // 排着队的原因被守卫挡下（安静时段、预算用完）：隔这么久再看
+const OFFLINE = /连不上，引擎一直在重连/;
+const TELL_WAITING = '用户在终端里等这次唤醒的结果（antevoro tell）：你做的每件事会逐条列给他，sleep 的 why 会原样显示给他。把你听懂了什么、接下来会怎样写在 why 里，写给他看；别让他久等，要花时间的事派手去做';
+const wholeRound = (trigger: string): boolean => trigger === CONSOLIDATION_TRIGGER_ID || trigger === BOOTSTRAP_TRIGGER_ID;
+
+export class Waker {
+  readonly outage = new Outage();
+  readonly pending: PendingWakes;
+  readonly tells = new Tells();
+  private d: WakerDeps;
+  private deferredUntil = 0;       // 新来的非紧急唤醒在这之前一律排队（守卫限流、断线退避的窗口）
+  private gatewayDown = false;     // 上一次问网关时连不上：从连不上变成连得上的那一刻，排着队的不用等退避走完
+  private handling = 0;            // 有几拍正在处理唤醒批次（拍会重叠）：都处理完才做兜底的收尾
+  private haltNotedAt = 0;
+
+  constructor(deps: WakerDeps) { this.d = deps; this.pending = new PendingWakes(deps.store); }
+
+  get waiting(): number { return this.pending.size; }
+
+  // daemon 重启：上次死在唤醒中途时带着的原因放回队里，这一拍就补（D74）
+  recover(worked: boolean, now: Date): void {
+    const r = this.pending.recover('daemon 在这次唤醒中途重启了', worked, now);
+    if (r.requeued.length) this.d.log(`[daemon] requeued ${r.requeued.length} wake reasons carried by the interrupted wake`);
+    if (r.gaveUp.length) announceGiveUp(this.d.store, now, r.gaveUp, 'daemon 在唤醒中途重启');
+    if (this.pending.size) this.d.log(`[daemon] ${this.pending.size} wake reasons waiting from before the restart`);
+  }
+
+  // 机器睡醒：之前的出错多半是它睡着了，退避作废。用户解除停止：停着期间排着的立刻补
+  release(why: 'woke' | 'resumed'): void {
+    if (why === 'woke') { this.outage.reset(); this.deferredUntil = 0; }
+    this.pending.releaseAll();
+  }
+
+  // 引擎一直在重连时问一句网关：确实连不上就返回打断的理由（原因放回队里等网关回来，不用等满看门狗的 8 分钟）
+  async offline(now: Date): Promise<string | null> {
+    if (!this.d.gateway || (await this.d.gateway.check(now.getTime()))) return null;
+    this.gatewayDown = true;
+    return `模型网关 ${this.d.gateway.host}:${this.d.gateway.port} 连不上，引擎一直在重连`;
+  }
+
+  // 出过错或刚睡醒时，先问网关连不连得上（TCP 握手，不调模型）；连不上就再等 5 分钟，不让一次必败的唤醒把退避表从头走一遍
+  private async gatewayHold(now: Date, urgent: boolean): Promise<{ until: Date; why: string } | null> {
+    const g = this.d.gateway;
+    if (!g || urgent) return null;
+    if (!this.outage.errors && now.getTime() - this.d.sleptAt() > 5 * 60_000) return null;
+    if (await g.check(now.getTime())) return null;
+    return { until: new Date(now.getTime() + 5 * 60_000), why: `模型网关 ${g.host}:${g.port} 连不上（VPN？）` };
+  }
+
+  // 断线期间有事在排队：每拍问一句网关（一分钟内不重复问）。从连不上变成连得上，退避作废、排着的这一拍就补
+  private async noteGateway(now: Date): Promise<void> {
+    const g = this.d.gateway;
+    if (!g || !this.outage.errors || !this.pending.size) return;
+    if (!(await g.check(now.getTime()))) { this.gatewayDown = true; return; }
+    if (!this.gatewayDown) return;
+    this.gatewayDown = false;
+    this.outage.until = 0;
+    this.deferredUntil = 0;
+    const n = this.pending.releaseRetries();
+    this.d.log(`[daemon] gateway ${g.host}:${g.port} reachable again; ${n} waiting wake reasons released`);
+  }
+
+  // 今天的每日整理成功过没有（本地日界）：去重用，免得排队和重启各补一次
+  private consolidatedToday(now: Date): boolean {
+    const dayStart = startOfLocalDay(now).getTime();
+    return this.d.store.listWakes(200).some((w) => w.flags?.consolidation && w.endedWith === 'sleep' && new Date(w.ts).getTime() >= dayStart);
+  }
+
+  private markFired(triggerIds: string[], now: Date): void {
+    for (const id of triggerIds) {
+      if (isBuiltin(id)) continue;
+      const t = this.d.store.listTriggers().find((x) => x.id === id);
+      if (t) this.d.store.updateTrigger(id, { fires: t.fires + 1, lastFiredAt: now.toISOString(), failures: 0, ...('state' in t.when || 'script' in t.when ? { latched: true } : {}) });
+    }
+  }
+
+  private defer(batch: WakeBatch, why: string, until: number, now: Date): void {
+    const lost = this.pending.defer(batch, why, until, now);
+    if (lost) this.d.log(`[daemon] pending wake queue full; dropped ${lost} oldest non-urgent reasons`);
+    this.tells.answer(batch.entries?.map((e) => e.reason) ?? batch.reasons, { state: 'deferred', until: new Date(until).toISOString(), why });
+  }
+
+  // 这一拍到期的原因（内建唤醒、触发器、心跳）：过门禁，叫醒心智或排队。排着队到点的在这里合并进来
+  async process(fresh: WakeBatch[], now: Date): Promise<void> {
+    const { store, guard } = this.d;
+    await this.noteGateway(now);
+    const batches = [...fresh];
+    this.handling++;
+    try {
+      const chief = this.d.chief();
+      // 排着队的原因到点了（被推迟的、上次出错要补的）：心智没醒着、也没停着，就合并成一次唤醒
+      if (!chief.awake && !this.d.halted()) {
+        const waiting = this.pending.take(now);
+        if (waiting) batches.unshift(waiting);
+      }
+      for (let batch of batches) {
+        if (batch.deliver !== 'chief') { this.d.log(`[daemon] deliver ${batch.deliver} not supported yet`); continue; }
+        const said = batch.entries?.map((e) => e.reason) ?? batch.reasons;
+        const halt = this.d.halted();
+        if (halt) {
+          // 紧急停止中：什么都不唤醒，触发器也不算触发过（resume 后该响的立刻响）。信号本身已进库，resume 之后的那次唤醒在"其他信号"里看得到
+          if (now.getTime() - this.haltNotedAt > 3_600_000) { this.haltNotedAt = now.getTime(); store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `紧急停止中，挡下唤醒：${batch.reasons.join('；').slice(0, 200)}`, meta: {} }); }
+          this.tells.answer(said, { state: 'halted', why: halt.why });
+          continue;
+        }
+        const guardCtx = guard.context(now, this.d.attention());
+        // 紧急是插队的资格，每天有上限：用完了这批照普通的排（退避、限流都算），不丢
+        const urgent = batch.urgent && guard.canJump(guardCtx);
+        const held = this.outage.holds(now.getTime(), urgent) ?? (await this.gatewayHold(now, urgent));
+        const verdict = chief.awake ? { kind: 'pass' as const }
+          : now.getTime() < this.deferredUntil && !urgent ? { kind: 'defer' as const, until: new Date(this.deferredUntil), why: '仍在推迟窗口内' }
+          : held ? { kind: 'defer' as const, ...held }
+          : guard.check(guardCtx, batch.urgent);
+        if (!batch.alreadyFired) this.markFired(batch.triggers, now);
+        if (verdict.kind === 'drop') {
+          this.d.log(`[daemon] wake dropped: ${verdict.why}`);
+          if (/预算/.test(verdict.why) && announceBudgetStop(store, now, verdict.why)) this.d.inboxChanged();
+          this.tells.answer(said, { state: 'dropped', why: verdict.why });
+          // 已经在排队的原因是要补的：守卫此刻不让醒不等于不要了，过半小时再看。新来的照旧挡下
+          if (batch.entries) { this.pending.defer(batch, verdict.why, now.getTime() + PENDING_RECHECK_MS, now); continue; }
+          store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `守卫挡下一次唤醒：${verdict.why}（${batch.reasons.join('；').slice(0, 200)}）`, meta: {} });
+          continue;
+        }
+        if (verdict.kind === 'defer') {
+          this.deferredUntil = verdict.until.getTime();
+          this.defer(batch, verdict.why, verdict.until.getTime(), now);
+          this.d.log(`[daemon] wake deferred to ${verdict.until.toISOString().slice(11, 16)}: ${verdict.why}`);
+          continue;
+        }
+        const flags = {
+          bootstrap: batch.triggers.includes(BOOTSTRAP_TRIGGER_ID),
+          consolidation: batch.triggers.includes(CONSOLIDATION_TRIGGER_ID),
+          heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
+          urgent,
+        };
+        // 整理去重：今天已经成功整理过一次，排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）。同一批里别的原因照常叫醒
+        if (flags.consolidation && this.consolidatedToday(now)) {
+          store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `今天的每日整理已经成功过，这次触发跳过：${batch.reasons.join('；').slice(0, 200)}`, meta: {} });
+          const rest = this.pending.without(batch, CONSOLIDATION_TRIGGER_ID, now);
+          if (!rest) continue;
+          batch = rest;
+          flags.consolidation = false;
+        }
+        // 整理和冷启动是整轮的事，不能并入醒着的 turn：等这次唤醒结束再起
+        if (chief.awake && (flags.consolidation || flags.bootstrap)) {
+          this.defer(batch, '心智正醒着，整理和冷启动等这次唤醒结束', now.getTime() + 15_000, now);
+          continue;
+        }
+        // 反正要起一次新的唤醒：之前出错在排队的原因一起带上（整理、冷启动除外）
+        if (!chief.awake) batch = this.pending.withRetries(batch, now, (e) => wholeRound(e.trigger));
+        // 有人在终端里等这句话的结果（antevoro tell）：告诉心智，它睡前说的话会原样回给那个人
+        const attached = this.tells.expecting(said);
+        try {
+          this.pending.fly(batch, now);
+          this.tells.carried(said);
+          await chief.wake({ ...this.d.context(flags, now), reasons: attached ? [...batch.reasons, TELL_WAITING] : batch.reasons, flags, guardCtx, terminalAttached: attached });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          this.d.log(`[daemon] wake failed: ${msg}`);
+          // 递进醒着的那次时出的错：这批没送到，放回去一分钟后再试。新唤醒起到一半出的错已经由 ended 收过尾；连唤醒都没起来（线程建不了）的在这里收
+          if (chief.awake) this.defer(batch, `递进心智正在进行的唤醒时出错：${msg.slice(0, 80)}`, now.getTime() + 60_000, now);
+          else if (this.pending.inFlight().length) this.ended(null, 'error', `唤醒没起来：${msg}`, false);
+        }
+      }
+    } finally { this.handling--; }
+    // 兜底：没有唤醒在进行，却还有原因挂在"正被带着"里（某条路径漏了收尾）：放回队里，不让它等到下次重启
+    if (!this.handling && !this.d.chief().awake && this.pending.inFlight().length) {
+      const r = this.pending.recover('身体没给这批原因收尾', false, now);
+      this.d.log(`[daemon] requeued ${r.requeued.length} stranded wake reasons`);
+    }
+  }
+
+  // 一次唤醒结束（D74）：带着的原因正常就算送到；出错就放回队里按退避补，等回音的人当场得到答复。
+  // 整理有自己的补法（把触发器往回拨），用户按停的不补。返回最早什么时候再试
+  ended(wakeId: string | null, endedWith: 'sleep' | 'no_sleep' | 'error', outcome: string, worked: boolean): number | null {
+    const { store } = this.d;
+    const now = new Date();
+    const wait = this.outage.note(endedWith, outcome, now.getTime());
+    if (wait) {
+      this.d.log(`[daemon] wake errored ${this.outage.errors}× in a row; non-urgent wakes backed off ${wait / 60_000} min`);
+      if (this.outage.shouldAnnounce()) { announceOutage(store, now, this.outage.errors, this.outage.lastError, this.pending.inFlight().length + this.pending.size); this.d.inboxChanged(); }
+    } else if (endedWith !== 'error' && this.outage.errors === 0) clearOutage(store);
+    const summary = wakeId ? summarizeWake(store, wakeId) : { did: [], said: null, items: [] };
+    if (endedWith !== 'error' || /用户紧急停止/.test(outcome)) {
+      this.pending.settle({ ok: true }, now);
+      // 这次醒成了，说明模型连得上：之前出错排着队的不用等退避走完，下一拍就补
+      if (endedWith !== 'error' && this.pending.releaseRetries()) this.d.soon(1000);
+      const w = wakeId ? store.getWake(wakeId) : null;
+      this.tells.finished(endedWith === 'error' ? { state: 'failed', wakeId, error: outcome, retryAt: null, did: summary.did } : { state: 'done', wakeId: wakeId ?? '', seconds: Math.round((w?.durationMs ?? 0) / 1000), ...summary });
+      return null;
+    }
+    const quick = /线程 systemError/.test(outcome);
+    const offline = OFFLINE.test(outcome);   // 网关连不上：一分钟后再插队也没用，等身体看到它回来
+    const retryAt = now.getTime() + (quick ? 5_000 : Math.max(wait, URGENT_RETRY_MS));
+    const r = this.pending.settle({ ok: false, why: `${wakeId ?? '唤醒'} 出错：${outcome.slice(0, 120)}`, worked, retryAt, quick, offline }, now, (x) => x.trigger === CONSOLIDATION_TRIGGER_ID);
+    const next = r.requeued.length ? Math.min(...r.requeued.map((x) => x.notBefore)) : null;
+    if (next !== null) this.d.log(`[daemon] wake failed; ${r.requeued.length} reasons requeued, retry at ${new Date(next).toISOString().slice(11, 19)}`);
+    if (quick && next !== null) this.d.soon(5_100);
+    if (r.gaveUp.length) { announceGiveUp(store, now, r.gaveUp, outcome); this.d.inboxChanged(); this.d.log(`[daemon] gave up on ${r.gaveUp.length} wake reasons after ${r.gaveUp[0]!.tries} tries`); }
+    this.tells.finished({ state: 'failed', wakeId, error: outcome, retryAt: next !== null ? new Date(next).toISOString() : null, offline, did: summary.did });
+    return next;
+  }
+}

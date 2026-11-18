@@ -43,7 +43,10 @@ export interface PerceptionGrantRequest { kind: 'perception_grant'; id: string; 
 export interface HaltRequest { kind: 'halt'; id: string; why: string }
 export interface ResumeRequest { kind: 'resume'; id: string }
 
-export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest | PerceptionGrantRequest | HaltRequest | ResumeRequest;
+// 用户说一句并等这次唤醒的结果（D75）；wait 为 false 就只投递
+export interface TellRequest { kind: 'tell'; id: string; text: string; wait: boolean }
+
+export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest | PerceptionGrantRequest | HaltRequest | ResumeRequest | TellRequest;
 
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
@@ -63,7 +66,7 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
   return name;
 }
 
-export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'> | Omit<PerceptionGrantRequest, 'id'> | Omit<HaltRequest, 'id'> | Omit<ResumeRequest, 'id'>): string {
+export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'> | Omit<PerceptionGrantRequest, 'id'> | Omit<HaltRequest, 'id'> | Omit<ResumeRequest, 'id'> | Omit<TellRequest, 'id'>): string {
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -130,6 +133,7 @@ const PARSERS: Record<SpoolRequest['kind'], (r: Record<string, unknown>) => Spoo
   perception_grant: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'perception_grant', id: r.id, what: r.what === 'accessibility' ? 'accessibility' : 'browser' } : null),
   halt: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'halt', id: r.id, why: typeof r.why === 'string' ? r.why.slice(0, 500) : '' } : null),
   resume: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) ? { kind: 'resume', id: r.id } : null),
+  tell: (r) => (typeof r.id === 'string' && /^[\w-]+$/.test(r.id) && typeof r.text === 'string' && r.text.trim() ? { kind: 'tell', id: r.id, text: r.text.trim().slice(0, 2000), wait: r.wait !== false } : null),
 };
 
 function toReactRequest(r: Record<string, unknown>): ReactRequest | null {

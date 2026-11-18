@@ -5,9 +5,10 @@ import { readPerception, describePerception, readLark, describeLark } from './st
 import { SCOPE_HINT } from '../daemon/sources/lark.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
-import { signal as tellDaemon, subscribe } from './client.ts';
+import { subscribe } from './client.ts';
 import { openStore, ask } from './shared.ts';
 import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
+import { tell } from './tell.ts';
 import { EVENT_KINDS } from '../daemon/events.ts';
 import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
@@ -392,10 +393,10 @@ switch (command) {
     break;
   }
   case 'tell': {
-    const text = argText();
-    if (!text) { console.log('用法：antevoro tell <一句话>'); process.exit(1); }
-    const via = await tellDaemon(ANTEVORO_HOME, { source: 'user', type: 'user.told', summary: text, salience: 3 });
-    console.log(via === 'socket' ? '已交给 daemon，这一拍就叫醒心智' : 'daemon 没在跑：留在 spool/ 里，它一起来就叫醒心智');
+    const words = [sub, ...rest].filter((x): x is string => x !== undefined);
+    const text = words.filter((x) => x !== '--no-wait').join(' ').trim();
+    if (!text) { console.log('用法：antevoro tell <一句话> [--no-wait]'); process.exit(1); }
+    await tell(text, !words.includes('--no-wait'));
     break;
   }
   case 'goal':
@@ -454,7 +455,7 @@ switch (command) {
   service install|status|restart|uninstall  常驻：launchd 用户代理，登录即起、崩了重拉，日志在 ~/.antevoro/daemon.log
   secrets / secrets set <环境变量名>  模型 key 放 ~/.antevoro/secrets/<名>（0600，从 stdin 读），只进 app-server 的环境
   guard / guard ceiling <L0-L4|off> [7d|时刻] / guard set <键> <JSON>  看、设守卫；ceiling 是阶段门：所有目标的权威不超过它
-  tell <一句话>            对心智说一句（显著度 3，立刻叫醒）
+  tell <一句话> [--no-wait]  对心智说一句（显著度 3，立刻叫醒），等这次唤醒结束，打印它做了什么、说了什么；--no-wait 说完就走
   goal add <一句话>        立一个总目标；goal 列出目标（含战绩与非默认权威）
   goal authority <id> <能力> <L0-L4>   手动调权威；goal scope <id> <能力> '<JSON>' 设 L4 的范围（glob）；goal drop <id> 归档
   inbox / inbox show <n>  看收件箱 / 看一条的细节（菜单栏图标点开也能看、能直接点头）

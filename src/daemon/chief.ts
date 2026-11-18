@@ -53,8 +53,8 @@ interface ActiveWake {
   sleepWhy: string | null;
   lastActivityAt: number;           // 最近一次工具调用、token 通知或条目完成，判断卡死用
   lastError: string | null;
+  reconnects: number;               // 引擎自上次有进展以来报了几次"连不上、在重试"
   commands: CommandRun[];           // 心智在只读沙箱里自己跑的命令（git log 之类）：回放时对照用
-  reasons: string[];                // 这次唤醒的原因：线程坏了要原样补跑
 }
 
 export interface CommandRun { command: string; cwd: string; exitCode: number | null; output: string | null }
@@ -74,6 +74,15 @@ export class Chief extends EventEmitter {
   }
 
   get awake(): boolean { return this.active !== null; }
+
+  // 引擎崩了重拉之后换上新的引擎与手：正在进行的那次唤醒的工具上下文也要换，不然它派的手还在找死掉的那个进程
+  // （第六轮模拟：杀掉引擎后那次唤醒续上了，它派的手却报 app-server not running，白费一次唤醒重派）
+  swap(appServer: AppServer, hands: HandsPort): void {
+    this.d.appServer = appServer;
+    this.d.hands = hands;
+    if (this.active) this.active.ctx.hands = hands;
+    this.threadId = null;
+  }
   get activeWakeId(): string | null { return this.active?.wakeId ?? null; }
 
   private charter(): string { return readFileSync(this.d.charterPath, 'utf8'); }
@@ -147,7 +156,7 @@ export class Chief extends EventEmitter {
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);
-    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, commands: [], reasons: input.reasons };
+    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [] };
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
@@ -179,11 +188,13 @@ export class Chief extends EventEmitter {
       return;
     }
     if (!this.threadId || params?.threadId !== this.threadId) return;
-    if (this.active && (method === 'item/completed' || method === 'item/started' || method === 'thread/tokenUsage/updated')) this.active.lastActivityAt = Date.now();
+    if (this.active && (method === 'item/completed' || method === 'item/started' || method === 'thread/tokenUsage/updated')) { this.active.lastActivityAt = Date.now(); this.active.reconnects = 0; }
     if (method === 'error' || method === 'warning') {
       const msg = params?.error?.message ?? params?.message ?? JSON.stringify(params).slice(0, 200);
       this.d.log(`[chief] ${method}: ${msg}${params?.willRetry ? '（codex 会重试）' : ''}`);
       if (method === 'error' && this.active) this.active.lastError = String(msg).slice(0, 300);
+      // 引擎连不上模型、自己在重试：第一次告诉等着的人，连着几次由身体判断要不要提前打断
+      if (method === 'error' && params?.willRetry && this.active && ++this.active.reconnects === 1) this.emit('trouble', { wakeId: this.active.wakeId, message: String(msg).slice(0, 200) });
     }
     if (method === 'item/completed' && params.item?.type === 'agentMessage' && this.active) {
       this.active.lastMessage = params.item.text;
@@ -205,18 +216,16 @@ export class Chief extends EventEmitter {
       else this.finish('error', `turn ${status}${err ? `：${err}` : ''}${this.active?.lastError ? `；最后的错误：${this.active.lastError}` : ''}`);
     }
     // 线程坏了（2026-10-30 实测：网关把自己返回过的 content:null 的 reasoning 条目当非法输入，整条线程从此每次 400）：
-    // 线程只是缓存，真相在库里。立刻换新线程；这次唤醒一个工具都没调过就原样补跑一次，摘要标 rebuilt
+    // 线程只是缓存，真相在库里。立刻换新线程，摘要标 rebuilt；这次唤醒按出错收尾，它带着的原因由身体放回队里几秒后补（D74）
     if (method === 'thread/status/changed' && params.status?.type === 'systemError') {
       const a = this.active;
-      const retry = a && a.ctx.toolCallCount === 0 ? { reasons: a.reasons, flags: a.flags } : null;
-      this.d.log(`[chief] thread systemError; rebuilding${retry ? ', will redo this wake' : ''}${a?.lastError ? `: ${a.lastError.slice(0, 160)}` : ''}`);
+      this.d.log(`[chief] thread systemError; rebuilding${a?.lastError ? `: ${a.lastError.slice(0, 160)}` : ''}`);
       this.lostThreadId = this.threadId;
       this.threadId = null;
       this.pendingRebuilt = true;
       this.d.store.setChief('thread_id', null);
       this.d.store.setChief('thread_lost', `${new Date().toISOString()} ${a?.lastError ?? 'systemError'}`.slice(0, 400));
       if (a) this.finish('error', `线程 systemError${a.lastError ? `：${a.lastError.slice(0, 200)}` : ''}`);
-      if (retry) this.emit('rebuild', retry);
     }
   }
 
@@ -276,6 +285,10 @@ export class Chief extends EventEmitter {
     this.active.startedAt += asleepMs;
     this.active.lastActivityAt = Date.now();
   }
+
+  // 引擎此刻是不是在重连模型（有的话是它最后报的那句），连着报了几次
+  get trouble(): string | null { return this.active && this.active.reconnects > 0 ? this.active.lastError : null; }
+  get reconnects(): number { return this.active?.reconnects ?? 0; }
 
   // 唤醒跑太久、或太久没有任何进展（模型没响应、网关挂了），都由 tick 打断
   overrunMs(): number | null { return this.active ? Date.now() - this.active.startedAt : null; }

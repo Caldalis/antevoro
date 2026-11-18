@@ -404,6 +404,12 @@ export class Store {
     return (this.db.prepare('SELECT * FROM wakes WHERE ended_with IS NULL ORDER BY ts DESC').all() as any[]).map((r) => this.rowToWake(r));
   }
 
+  // 最近一次正常结束的唤醒：出错的那次心智多半没读到摘要，"自上次唤醒"要从这里算
+  lastSettledWake(excludeId = ''): WakeRecord | null {
+    const r = this.db.prepare(`SELECT * FROM wakes WHERE ended_with IN ('sleep', 'no_sleep') AND id != ? ORDER BY ts DESC LIMIT 1`).get(excludeId) as any;
+    return r ? this.rowToWake(r) : null;
+  }
+
   lastWakeTs(): string | null {
     const r = this.db.prepare('SELECT ts FROM wakes ORDER BY ts DESC LIMIT 1').get() as { ts: string } | undefined;
     return r?.ts ?? null;

@@ -1,0 +1,196 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
+import { Store } from '../src/store/repo.ts';
+import { Guard } from '../src/daemon/guard.ts';
+import { ensureStoreDefaults, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
+import { Waker } from '../src/daemon/waker.ts';
+import type { WakeBatch } from '../src/daemon/pending.ts';
+import type { TellReply } from '../src/daemon/tell.ts';
+import type { HaltState } from '../src/daemon/halt.ts';
+import type { Reachability } from '../src/daemon/reachability.ts';
+import { toldReason } from '../src/daemon/wakes.ts';
+
+// 门禁、排队、补跑、回音合在一起走一遍（D73 之后的 D74、D75）。心智是假的：wake() 只记下被叫醒时带的原因。
+
+const MIN = 60_000;
+const batch = (reasons: string[], triggers: string[], urgent = false): WakeBatch => ({ deliver: 'chief', triggers, reasons, urgent });
+const told = (text: string) => batch([toldReason(text)], ['builtin:user.told'], true);
+
+function setup(guardOverrides: Record<string, unknown> = {}) {
+  const dir = tmp('waker');
+  const store = new Store(join(dir, 's.sqlite'));
+  const guard = new Guard(store, guardOverrides);
+  ensureStoreDefaults(store, guard, new Date());
+  const woken: Array<{ reasons: string[]; flags: Record<string, boolean | undefined>; terminalAttached: boolean }> = [];
+  const env = { halt: null as HaltState | null, up: true, fail: null as string | null };
+  let n = 0;
+  const chief = {
+    awake: false, current: '',
+    async wake(input: { reasons: string[]; flags: Record<string, boolean | undefined>; terminalAttached: boolean }): Promise<string> {
+      woken.push({ reasons: input.reasons, flags: input.flags, terminalAttached: input.terminalAttached });
+      if (env.fail) throw new Error(env.fail);
+      if (!this.awake) {
+        this.current = `wake-${++n}`;
+        store.insertWake({ id: this.current, ts: new Date().toISOString(), reason: input.reasons, urgent: !!input.flags.urgent, digestHash: '', flags: input.flags });
+        this.awake = true;
+      }
+      return this.current;
+    },
+  };
+  const gateway = { host: 'gw.test', port: 443, check: async () => env.up } as unknown as Reachability;
+  const waker = new Waker({
+    store, guard, log: () => {}, chief: () => chief as never, gateway, halted: () => env.halt, attention: () => 'gap', sleptAt: () => 0,
+    context: () => ({ attention: { state: 'gap' as const, idleMinutes: 1 } }), inboxChanged: () => {}, soon: () => {},
+  });
+  const finish = (endedWith: 'sleep' | 'error', outcome = '') => {
+    store.finishWake(chief.current, { selfNote: null, tokens: 0, durationMs: 4000, outcome, toolCallCount: 0, endedWith, sleepUntil: null });
+    chief.awake = false;
+    return waker.ended(chief.current, endedWith, outcome, false);
+  };
+  const t0 = Date.now();
+  return { store, waker, chief, woken, env, finish, at: (ms: number) => new Date(t0 + ms) };
+}
+
+test('一句话到了：过门禁叫醒心智并告诉它有人在等；正常结束算送到，等回音的人拿到结果', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  const p = waker.tells.wait(toldReason('你好'));
+  await waker.process([told('你好')], at(0));
+  assert.equal(woken.length, 1);
+  assert.equal(woken[0]!.reasons[0], toldReason('你好'));
+  assert.match(woken[0]!.reasons[1]!, /用户在终端里等这次唤醒的结果/);
+  assert.equal(woken[0]!.terminalAttached, true); assert.equal(woken[0]!.flags.urgent, true);
+  assert.equal(waker.pending.inFlight().length, 1);
+  assert.equal(finish('sleep', 'sleep：听到了'), null);
+  const r = await p;
+  assert.equal(r.state, 'done'); assert.equal(r.state === 'done' && r.seconds, 4);
+  assert.equal(waker.waiting, 0); assert.equal(waker.pending.inFlight().length, 0);
+  // 没人等的唤醒不带那句提示
+  await waker.process([batch(['手 hand-1 finished'], ['builtin:hand'])], at(1000));
+  assert.deepEqual(woken[1]!.reasons, ['手 hand-1 finished']); assert.equal(woken[1]!.terminalAttached, false);
+  store.close();
+});
+
+test('心智醒着：新原因递进去，结束时一起算送到；整理是整轮的事，等这次结束再起', async () => {
+  const { store, waker, chief, woken, finish, at } = setup();
+  await waker.process([batch(['手 hand-1 finished'], ['builtin:hand'])], at(0));
+  assert.equal(chief.awake, true);
+  await waker.process([told('顺便看下 CI')], at(1000));
+  assert.equal(woken.length, 2, '递进醒着的那次');
+  assert.equal(waker.pending.inFlight().length, 2);
+  await waker.process([batch(['每日整理（每 1d）'], [CONSOLIDATION_TRIGGER_ID])], at(2000));
+  assert.equal(woken.length, 2); assert.equal(waker.waiting, 1);
+  finish('sleep');
+  assert.equal(waker.pending.inFlight().length, 0);
+  await waker.process([], at(20_000));
+  assert.equal(woken.length, 3); assert.equal(woken[2]!.flags.consolidation, true);
+  assert.match(woken[2]!.reasons[0]!, /被推迟的唤醒原因（心智正醒着/);
+  store.close();
+});
+
+test('唤醒出错：原因放回队里按退避等；下一次不管为什么醒都带上它，写明是补的；只是被推迟的到点才叫', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  await waker.process([batch(['适配表今天截止，看一眼'], ['trg-alarm'])], at(0));
+  const retryAt = finish('error', 'turn interrupted；最后的错误：被打断：8 分钟没有任何进展，模型可能没响应');
+  assert.ok(retryAt !== null && retryAt > Date.now() + 9 * MIN, '非紧急的按断线退避（10 分钟）');
+  assert.equal(waker.waiting, 1); assert.equal(waker.outage.errors, 1);
+  await waker.process([], at(1 * MIN));
+  assert.equal(woken.length, 1, '没到点不叫');
+  await waker.process([batch(['手 hand-2 finished'], ['builtin:hand'])], at(2 * MIN));
+  assert.equal(woken.length, 1, '退避期间新来的非紧急原因也排队');
+  assert.equal(waker.waiting, 2);
+  await waker.process([told('怎么没动静')], at(3 * MIN));
+  assert.equal(woken.length, 2, '用户说话越过退避');
+  assert.equal(woken[1]!.reasons[0], toldReason('怎么没动静'));
+  assert.match(woken[1]!.reasons[1]!, /上次没处理成，现在补上（wake-1 出错：turn interrupted/);
+  assert.equal(woken[1]!.reasons[2], '适配表今天截止，看一眼');
+  assert.equal(woken[1]!.reasons.length, 3, '只是被推迟的那条不搭车');
+  finish('sleep');
+  assert.equal(waker.outage.errors, 0);
+  await waker.process([], at(12 * MIN));
+  assert.equal(woken.length, 3);
+  assert.match(woken[2]!.reasons[0]!, /被推迟的唤醒原因（心智连续 1 次唤醒出错/);
+  assert.match(woken[2]!.reasons[1]!, /^手 hand-2 finished（原定 .*，已晚 10 分钟）$/);
+  assert.equal(waker.waiting, 0);
+  store.close();
+});
+
+test('紧急停止中不叫醒，等回音的人被告知；连唤醒都起不来（线程建不了）也按出错收尾、原因不丢', async () => {
+  const { store, waker, woken, env, at } = setup();
+  env.halt = { at: new Date().toISOString(), why: '我要演示', by: 'user' };
+  const p = waker.tells.wait(toldReason('在吗'));
+  await waker.process([told('在吗')], at(0));
+  assert.equal(woken.length, 0);
+  assert.deepEqual(await p, { state: 'halted', why: '我要演示' });
+  env.halt = null;
+  env.fail = 'thread/start 失败';
+  const p2 = waker.tells.wait(toldReason('现在呢'));
+  await waker.process([told('现在呢')], at(1000));
+  const r = await p2;
+  assert.equal(r.state, 'failed'); assert.match(r.state === 'failed' ? r.error : '', /唤醒没起来：thread\/start 失败/);
+  assert.equal(waker.waiting, 1); assert.equal(waker.pending.inFlight().length, 0);
+  env.fail = null;
+  await waker.process([], at(2 * MIN));
+  assert.match(woken.at(-1)!.reasons.join('\n'), /现在补上[\s\S]*现在呢/);
+  store.close();
+});
+
+test('守卫：每小时上限推迟并当场答复；插队的次数用完照普通的排，不丢；安静时段挡新的、留着排队的', async () => {
+  const { store, waker, woken, finish, at } = setup({ maxChiefWakesPerHour: 1, maxUrgentWakesPerDay: 1 });
+  await waker.process([told('第一句')], at(0));
+  finish('sleep');
+  const p = waker.tells.wait(toldReason('第二句'));
+  await waker.process([told('第二句')], at(1000));
+  assert.equal(woken.length, 1, '今天插队的一次已经用掉，本小时也满了');
+  const r = await p as Extract<TellReply, { state: 'deferred' }>;
+  assert.equal(r.state, 'deferred'); assert.match(r.why, /本小时唤醒已达 1（今天插队的 1 次已用完，这次照普通的排）/);
+  assert.equal(waker.waiting, 1, '排着，没有丢');
+  await waker.process([], at(61 * MIN));
+  assert.equal(woken.length, 2);
+  assert.equal(woken[1]!.flags.urgent, false, '照普通的唤醒叫醒');
+  assert.match(woken[1]!.reasons[1]!, /^用户说了一句话：第二句（原定 .*，已晚 1 小时 1 分）$/);
+  finish('error', 'turn failed：上游 500');
+  // 安静时段：新来的照旧挡下；排着队要补的留着，过了安静时段再叫
+  waker.release('woke');   // 清掉前面留下的退避与推迟窗口，单看守卫
+  const hhmm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  store.setGuard('quietHours', JSON.stringify([{ from: hhmm(new Date(Date.now() - 3_600_000)), to: hhmm(new Date(Date.now() + 3_600_000)) }]));
+  store.setGuard('maxChiefWakesPerHour', '99');
+  const before = woken.length;
+  await waker.process([batch(['CI 红了'], ['trg-ci'])], new Date());
+  assert.equal(woken.length, before);
+  assert.deepEqual(waker.pending.list().map((e) => e.trigger), ['builtin:user.told'], '新的被挡下不排队，要补的还在');
+  waker.release('resumed');
+  await waker.process([], new Date());
+  assert.equal(woken.length, before, '安静时段里到点的补跑也不叫');
+  assert.equal(waker.waiting, 1, '但留在队里');
+  store.setGuard('quietHours', '[]');
+  waker.release('resumed');
+  await waker.process([], new Date(Date.now() + 1000));
+  assert.equal(woken.length, before + 1);
+  assert.match(woken.at(-1)!.reasons.join('\n'), /现在补上[\s\S]*第二句/);
+  store.close();
+});
+
+test('引擎一直重连、网关确实连不上：给出打断的理由；这种错不白插队，网关一回来那一拍就补', async () => {
+  const { store, waker, woken, env, finish, at } = setup();
+  env.up = false;
+  await waker.process([told('演示前提醒我')], at(0));
+  assert.equal(woken.length, 1, '用户说话不看网关，先试');
+  const why = await waker.offline(at(100_000));
+  assert.equal(why, '模型网关 gw.test:443 连不上，引擎一直在重连');
+  const retryAt = finish('error', `turn interrupted；最后的错误：被打断：${why}`);
+  assert.ok(retryAt !== null && retryAt > Date.now() + 9 * MIN, '不在一分钟后白试一次');
+  assert.equal(waker.pending.list()[0]!.urgent, true, '没真的试成过：还是紧急的');
+  await waker.process([], at(3 * MIN));
+  assert.equal(woken.length, 1);
+  env.up = true;
+  assert.equal(await waker.offline(at(4 * MIN)), null);
+  await waker.process([], at(4 * MIN));
+  assert.equal(woken.length, 2, '网关回来的那一拍就补，不等退避走完');
+  assert.match(woken[1]!.reasons[0]!, /现在补上（wake-1 出错：turn interrupted；最后的错误：被打断：模型网关 gw\.test:443 连不上/);
+  assert.match(woken[1]!.reasons[1]!, /演示前提醒我/);
+  finish('sleep');
+  assert.equal(waker.waiting, 0);
+  store.close();
+});

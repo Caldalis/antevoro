@@ -3,11 +3,12 @@ import { Guard } from '../daemon/guard.ts';
 import { deriveAttention } from '../daemon/attention.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import { describeCeiling } from '../daemon/record.ts';
-import { localTime } from '../shared/time.ts';
+import { localTime, humanMs } from '../shared/time.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { stateFile, type PerceptionSnapshot } from '../daemon/perception.ts';
 import { larkStateFile, LANE_LABEL, type LarkSnapshot } from '../daemon/sources/lark.ts';
 import { readHalt } from '../daemon/halt.ts';
+import { readPending } from '../daemon/pending.ts';
 
 // antevoro status（architecture §11）：手的状态、预算、守卫值、注意状态、心智线程、下次会醒的时刻
 
@@ -26,6 +27,12 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   const lastWake = store.listWakes(1)[0];
   const started = store.getChief('thread_started_at');
   L.push(`心智线程 ${store.getChief('thread_id')?.slice(0, 8) ?? '（无）'}，${started ? `起于 ${localTime(started)}` : ''}，换新 ${store.getChief('rotations') ?? 0} 次；上次唤醒 ${lastWake ? `${localTime(lastWake.ts)} ${lastWake.endedWith ?? '进行中'}` : '（无）'}`);
+  // 等着叫醒心智的事：被守卫推迟的、上次唤醒出错要补的（D74）
+  const pending = readPending(store).queue;
+  if (pending.length) {
+    const next = Math.min(...pending.map((e) => e.notBefore));
+    L.push(`排队等心智的 ${pending.length} 件事（${next <= now.getTime() ? '这一拍就补' : `${humanMs(next - now.getTime())}后再试`}）：${pending.slice(0, 4).map((e) => `${e.reason.slice(0, 50)}${e.tries ? `（出错 ${e.tries} 次：${e.why.slice(0, 40)}）` : `（${e.why || '守卫限流'}）`}`).join('；')}${pending.length > 4 ? ' …' : ''}`);
+  }
   L.push(`注意 ${attention.state}${attention.idleMinutes !== null ? `，空闲 ${attention.idleMinutes} 分钟` : ''}；当前最高投递档 ${v.maxNudgeTierByAttention[attention.state]}，最多 ${v.maxHandsByAttention[attention.state]} 只手`);
   L.push(describePerception(perception));
   L.push(describeLark(lark, false));

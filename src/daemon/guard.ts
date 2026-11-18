@@ -67,18 +67,21 @@ export class Guard {
     if (this.inQuietHours(ctx.now, v)) return { kind: 'drop', why: '安静时段' };
     if (ctx.dayTokensUsed >= v.dailyTokens) return { kind: 'drop', why: `今日 token 预算用完（${ctx.dayTokensUsed} / ${v.dailyTokens}）` };
     if (ctx.monthTokensUsed >= v.monthlyTokens) return { kind: 'drop', why: `本月 token 预算用完（${ctx.monthTokensUsed} / ${v.monthlyTokens}）` };
-    if (urgent) {
-      if (ctx.urgentWakesToday >= v.maxUrgentWakesPerDay) return { kind: 'drop', why: `今日紧急唤醒已达 ${v.maxUrgentWakesPerDay}` };
-      return { kind: 'pass' };
-    }
+    // 紧急是插队的资格（越过每小时上限与退避），每天有上限。用完了不是不叫：照普通的唤醒排队。
+    // 之前是直接丢掉：一天里第 7 句 tell 没有任何人听到（第六轮模拟撞上）
+    const spent = urgent && ctx.urgentWakesToday >= v.maxUrgentWakesPerDay;
+    if (urgent && !spent) return { kind: 'pass' };
     if (ctx.wakesThisHour >= v.maxChiefWakesPerHour) {
       const until = new Date(ctx.now.getTime() + 15 * 60_000);
-      return { kind: 'defer', until, why: `本小时唤醒已达 ${v.maxChiefWakesPerHour}` };
+      return { kind: 'defer', until, why: `本小时唤醒已达 ${v.maxChiefWakesPerHour}${spent ? `（今天插队的 ${v.maxUrgentWakesPerDay} 次已用完，这次照普通的排）` : ''}` };
     }
     return { kind: 'pass' };
   }
 
   // 守卫兜底心跳：太久没醒就叫一次（§4.7）
+  // 这批还有没有插队的资格
+  canJump(ctx: GuardContext): boolean { return ctx.urgentWakesToday < this.values().maxUrgentWakesPerDay; }
+
   heartbeatDue(now: Date, lastWakeTs: string | null): boolean {
     const v = this.values();
     if (!lastWakeTs) return true;

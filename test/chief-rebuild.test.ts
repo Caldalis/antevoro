@@ -12,7 +12,7 @@ import { Outage } from '../src/daemon/outage.ts';
 import { ensureStoreDefaults } from '../src/daemon/init.ts';
 
 // 2026-10-30 阶段 II 第一天：网关把自己返回过的 content:null 的 reasoning 条目当非法输入，心智线程从此每次 400（thread systemError）。
-// 线程只是缓存：坏了立刻换新线程，没调过工具的那次唤醒原样补跑，摘要标 rebuilt；这不是断网，不进退避。
+// 线程只是缓存：坏了立刻换新线程，那次唤醒按出错收尾（它带着的原因由身体放回队里补，见 pending.test.ts），摘要标 rebuilt；这不是断网，不进退避。
 
 function setup() {
   const dir = tmp('chief');
@@ -39,12 +39,12 @@ function setup() {
   return { store, chief, calls, wakeInput };
 }
 
-test('线程 systemError：立刻换新线程，没调过工具的唤醒原样补跑，下一份摘要标 rebuilt，不计入断线退避', async () => {
+test('线程 systemError：立刻换新线程，那次唤醒按出错收尾，下一份摘要标 rebuilt，不计入断线退避', async () => {
   const { store, chief, calls, wakeInput } = setup();
   await chief.ensureThread();
   assert.equal(store.getChief('thread_id'), 'thr-1');
-  const rebuilt: Array<{ reasons: string[] }> = [];
-  chief.on('rebuild', (e: { reasons: string[] }) => rebuilt.push(e));
+  const ended: string[] = [];
+  chief.on('finished', (e: { endedWith: string }) => ended.push(e.endedWith));
   const wakeId = await chief.wake(wakeInput(['daemon 重启了']));
   // 真实顺序（2026-10-30 12:33）：先 systemError，再 error，再 turn/completed failed
   chief.onNotification('thread/status/changed', { threadId: 'thr-1', status: { type: 'systemError' } });
@@ -54,7 +54,7 @@ test('线程 systemError：立刻换新线程，没调过工具的唤醒原样�
   const w = store.getWake(wakeId)!;
   assert.equal(w.endedWith, 'error');
   assert.match(w.outcome ?? '', /线程 systemError/);
-  assert.deepEqual(rebuilt.map((r) => r.reasons), [['daemon 重启了']], '一个工具都没调过的唤醒要补跑');
+  assert.deepEqual(ended, ['error'], '只收一次尾：身体据此把原因放回队里');
   assert.equal(store.getChief('thread_id'), null);
   assert.match(store.getChief('thread_lost') ?? '', /untagged enum/);
   assert.equal(new Outage().note('error', w.outcome ?? '', Date.now()), 0, '线程坏了不是断网');
@@ -72,16 +72,14 @@ test('线程 systemError：立刻换新线程，没调过工具的唤醒原样�
   store.close();
 });
 
-test('线程 systemError 发生在已经调过工具的唤醒里：不补跑，只换线程', async () => {
+test('线程 systemError 发生在已经调过工具的唤醒里：一样换线程、按出错收尾', async () => {
   const { store, chief, wakeInput } = setup();
   await chief.ensureThread();
-  const rebuilt: unknown[] = [];
-  chief.on('rebuild', (e) => rebuilt.push(e));
   const wakeId = await chief.wake(wakeInput(['用户说了一句话']));
   await chief.onToolCall({ threadId: 'thr-1', turnId: 't', callId: 'c', namespace: null, tool: 'recall', arguments: { query: 'x' } });
   chief.onNotification('thread/status/changed', { threadId: 'thr-1', status: { type: 'systemError' } });
-  assert.equal(rebuilt.length, 0);
   assert.equal(store.getWake(wakeId)?.endedWith, 'error');
+  assert.equal(store.getWake(wakeId)?.toolCallCount, 1, '调过的工具记在这次唤醒上：补跑时摘要里看得到');
   assert.equal(store.getChief('thread_id'), null);
   store.close();
 });
