@@ -14,6 +14,7 @@ import { applyGoalPatch } from '../src/daemon/reactions.ts';
 import { dispatchToolCall } from '../src/daemon/tools/index.ts';
 import { Memory } from '../src/daemon/memory.ts';
 import { DEFAULT_GUARD, type InboxItem } from '../src/shared/types.ts';
+import { getTextContent } from './support/tool-response.ts';
 import type { ToolContext } from '../src/daemon/tools/types.ts';
 
 // 测试用执行器：shell 直接本机跑
@@ -66,7 +67,7 @@ test('点头就是授权：等级不够的 Y 照样落地、等级跟着升；E 
   const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
   store.updateGoal(g.id, { authority: Object.fromEntries(Object.keys(g.authority).map((k) => [k, 'L0'])) as typeof g.authority });
   assert.equal(observeOnly(store, null), true);
-  assert.equal(JSON.parse((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' })).contentItems[0]!.text).ok, true);
+  assert.equal(JSON.parse(getTextContent((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' })).contentItems)).ok, true);
   const f = await inbox.publish({ type: 'finding', title: 'f', detail: null, whyNow: 'w', nudge: 0, goalId: null, handId: null, source: 'chief', memoryIds: [] });
   assert.ok(f.ok);
   // 从 L4 降下来是收回"不问就做"：这一条要让用户知道，并给出恢复命令
@@ -143,7 +144,8 @@ test('L2、L3 不用申请：update_goal(authority) 只收 L4，要战绩、要�
   const now = new Date().toISOString();
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox };
-  const call = async (tool: string, args: unknown) => JSON.parse((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx)).contentItems[0]!.text);
+  const getText = async (p: Promise<any>) => (await p).contentItems.find((item: any): item is { type: 'inputText'; text: string } => item.type === 'inputText')!.text;
+  const call = async (tool: string, args: unknown) => JSON.parse(await getText(dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx)));
   for (const lvl of ['L2', 'L3']) {
     const r = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { authority: { git: lvl } }, why: '用户点名要推送' });
     assert.equal(r.ok, false); assert.match(r.rejected, /不用申请.*直接 publish 成 decide/);
@@ -173,13 +175,13 @@ test('daemon 自己的配方能发 decide：改总目标状态、申请改守卫
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox };
   const call = (tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx);
-  const g = JSON.parse((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { state: 'archived' }, why: 'x' })).contentItems[0]!.text);
+  const g = JSON.parse(getTextContent((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { state: 'archived' }, why: 'x' })).contentItems));
   assert.equal(g.ok, true, g.rejected);
   assert.equal(JSON.parse(store.getItem(g.item_id)!.landing!).kind, 'goal.patch');
-  const k = JSON.parse((await call('request_guard_change', { key: 'maxChiefWakesPerHour', value: '6', why: 'x' })).contentItems[0]!.text);
+  const k = JSON.parse(getTextContent((await call('request_guard_change', { key: 'maxChiefWakesPerHour', value: '6', why: 'x' })).contentItems));
   assert.equal(k.ok, true, k.rejected);
   assert.equal(JSON.parse(store.getItem(k.item_id)!.landing!).kind, 'guard.set');
-  const bad = JSON.parse((await call('publish', { type: 'decide', title: 't', why_now: 'w', nudge: 0, landing: '{"kind":"guard.set"}' })).contentItems[0]!.text);
+  const bad = JSON.parse(getTextContent((await call('publish', { type: 'decide', title: 't', why_now: 'w', nudge: 0, landing: '{"kind":"guard.set"}' })).contentItems));
   assert.equal(bad.ok, false, 'publish 的 schema 不接受 landing');
   store.close();
 });

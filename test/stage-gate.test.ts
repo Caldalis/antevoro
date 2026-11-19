@@ -18,6 +18,7 @@ import { loadSecrets, writeSecret, listSecrets } from '../src/daemon/secrets.ts'
 import { fileLogger } from '../src/daemon/logfile.ts';
 import { renderPlist, LABEL } from '../src/daemon/launchd.ts';
 import { DEFAULT_GUARD, type InboxItem } from '../src/shared/types.ts';
+import { getTextContent } from './support/tool-response.ts';
 import type { ToolContext } from '../src/daemon/tools/types.ts';
 
 const EXEC = { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }) };
@@ -74,7 +75,8 @@ test('上限之下：派手与端决定照做（准备不问），落地时按�
   applyGuardSet({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'guard_set', id: 'g', values: { authorityCeiling: 'L1' }, note: '' });
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: guard.values(), wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox, hands: { dispatch: async () => ({ ok: true, handId: 'h' }), steer: async () => ({ ok: true }), stop: async () => ({ ok: true }), status: () => ({}), workingCount: () => 0, discard: () => {} } };
-  const call = async (tool: string, args: unknown) => JSON.parse((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx)).contentItems[0]!.text);
+  const getText = async (p: Promise<any>) => (await p).contentItems.find((item: any): item is { type: 'inputText'; text: string } => item.type === 'inputText')!.text;
+  const call = async (tool: string, args: unknown) => JSON.parse(await getText(dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx)));
   const d = await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'worktree' });
   assert.equal(d.ok, true, '准备不问：上限 L1 也能派 worktree 手');
   assert.equal((await call('dispatch_hand', { what: 'w', why: 'y', isolation: 'read_only' })).ok, true);

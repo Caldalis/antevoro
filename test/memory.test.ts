@@ -9,6 +9,7 @@ import { dispatchToolCall, CHIEF_TOOL_SPECS } from '../src/daemon/tools/index.ts
 import type { ToolContext } from '../src/daemon/tools/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { DEFAULT_GUARD } from '../src/shared/types.ts';
+import { getTextContent } from './support/tool-response.ts';
 
 function setup() {
   const dir = tmp('mem');
@@ -21,7 +22,7 @@ function setup() {
   return { dir, store, memory, ctx };
 }
 const call = (ctx: ToolContext, tool: string, args: unknown) => dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as any }, ctx);
-const parse = async (p: Promise<{ contentItems: Array<{ text: string }> }>) => JSON.parse((await p).contentItems[0]!.text);
+const parse = async (p: ReturnType<typeof call>) => JSON.parse(getTextContent((await p).contentItems));
 
 test('remember：缺来源按推断、可信度封顶 0.7；越界可信度不拒但离群字段忽略；取代不覆盖；recall 中文全文能命中', async () => {
   const { memory, store } = setup();
@@ -96,7 +97,7 @@ test('视图：渲染、用户改动被检测并记为经历、未收下前不�
 
 test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、审计', async () => {
   const { ctx, store } = setup();
-  assert.equal(CHIEF_TOOL_SPECS.length, 20);
+  assert.equal(CHIEF_TOOL_SPECS.length, 21);
   let r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', source: { type: 'web' } }));
   assert.equal(r.ok, true, '缺 confidence 不拒：按 0.6 记');
   assert.equal(store.getMemory((r as { id: string }).id)!.confidence, 0.6);

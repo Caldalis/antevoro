@@ -21,6 +21,7 @@ import { deriveAttention } from '../src/daemon/attention.ts';
 import { LarkSources, parseEvents, parseMeetings, isoLocal, describeLarkForDigest, type LarkQuery } from '../src/daemon/sources/lark.ts';
 import { renderDigest } from '../src/daemon/digest.ts';
 import { DEFAULT_GUARD, type Hand, type InboxItem, type Signal } from '../src/shared/types.ts';
+import { getTextContent } from './support/tool-response.ts';
 import type { ToolContext } from '../src/daemon/tools/types.ts';
 import type { LarkConfig } from '../src/shared/config.ts';
 
@@ -77,7 +78,8 @@ test('L4 提议必须带机器能核对的范围；用户 Y 后范围进目标�
   const { dir, store, guard, bus } = fresh();
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {} });
   const ctx: ToolContext = { store, memory: new Memory(store, dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox };
-  const call = async (args: unknown) => JSON.parse((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool: 'update_goal', arguments: args as never }, ctx)).contentItems[0]!.text);
+  const getText = async (p: Promise<any>) => (await p).contentItems.find((item: any): item is { type: 'inputText'; text: string } => item.type === 'inputText')!.text;
+  const call = async (args: unknown) => JSON.parse(await getText(dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool: 'update_goal', arguments: args as never }, ctx)));
   // 先到 L3 并攒 5 次 Y
   applyGoalPatch({ store, bus, guard, executors: EXEC }, { kind: 'goal_patch', id: 'p', goalId: DEFAULT_GOAL_ID, authority: { files_code: 'L3' }, state: null, note: '' });
   const now = new Date().toISOString();

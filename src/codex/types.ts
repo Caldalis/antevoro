@@ -113,8 +113,10 @@ export interface ErrorNotification { threadId: string; turnId: string; error: Tu
 export interface DynamicToolCallParams {
   threadId: string; turnId: string; callId: string; namespace: string | null; tool: string; arguments: JsonValue;
 }
+import type { DynamicToolCallOutputContentItem } from './protocol/v2/DynamicToolCallOutputContentItem.ts';
+
 export interface DynamicToolCallResponse {
-  contentItems: Array<{ type: 'inputText'; text: string }>;
+  contentItems: Array<DynamicToolCallOutputContentItem>;
   success: boolean;
 }
 export interface ToolRequestUserInputParams {

@@ -13,6 +13,7 @@ import { computeMetrics } from '../src/daemon/metrics.ts';
 import { renderDigest } from '../src/daemon/digest.ts';
 import { dispatchToolCall } from '../src/daemon/tools/index.ts';
 import type { ToolContext } from '../src/daemon/tools/types.ts';
+import { getTextContent } from './support/tool-response.ts';
 import { DEFAULT_GUARD, type InboxItem, type MemoryEntry, type WakeRecord } from '../src/shared/types.ts';
 
 // 阶段 III 第二批：记忆的账与自省的账。身体只算事实，判断归心智。
@@ -156,7 +157,8 @@ test('introspect 工具：只读，两本账可分开看，窗口有上限；整
   const { dir, store, memory } = fresh();
   mem(store, 'mem-a', { confidence: 0.5, createdAt: ago(40 * D) });
   const ctx: ToolContext = { store, memory, guard: { ...DEFAULT_GUARD, maxToolCallsPerWake: 10 }, wakeId: 'wake-t', now: () => NOW, workspace: new Workspace([dir]), terminalAttached: false, toolCallCount: 0, asleep: false };
-  const call = async (args: unknown) => JSON.parse((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool: 'introspect', arguments: args as never }, ctx)).contentItems[0]!.text);
+  const getText = async (p: Promise<any>) => (await p).contentItems.find((item: any): item is { type: 'inputText'; text: string } => item.type === 'inputText')!.text;
+  const call = async (args: unknown) => JSON.parse(await getText(dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool: 'introspect', arguments: args as never }, ctx)));
   let r = await call({});
   assert.equal(r.ok, true); assert.equal(r.memory.stale.length, 1); assert.equal(r.self.window_days, 7); assert.ok(Array.isArray(r.self.lines));
   r = await call({ what: 'memory' }); assert.ok(r.memory && !r.self);

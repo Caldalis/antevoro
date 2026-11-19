@@ -9,8 +9,9 @@ import { dispatchHand, steerHand, stopHand, discardHand, handStatus } from './ha
 import { publish, askUser, holdItem, dropItem, nudgeItem } from './inbox.ts';
 import { requestGuardChange } from './guard.ts';
 import { introspect } from './introspect.ts';
+import { screenshot } from './screenshot.ts';
 
-// 心智的二十个工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
+// 心智的工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
 export const CHIEF_TOOLS: ToolDef[] = [
   recall, remember, forget,
   proposeGoal, updateGoal,
@@ -19,6 +20,7 @@ export const CHIEF_TOOLS: ToolDef[] = [
   publish, askUser, holdItem, dropItem, nudgeItem,
   requestGuardChange,
   introspect,
+  screenshot,
 ];
 
 export const CHIEF_TOOL_SPECS: DynamicToolSpec[] = CHIEF_TOOLS.map((t) => t.spec);
@@ -46,6 +48,7 @@ export function validateToolArgs(tool: string, args: Record<string, unknown>): s
 
 // 一次工具调用：门禁、按 inputSchema 校验、执行、审计、回给模型。
 // 被拒绝也回 success:true 加 {ok:false, rejected}：模型要读到原因再调整；success:false 留给 daemon 自己出错。
+// 工具返回的 path 字段如果是图片，作为 vision content item 返回。
 export async function dispatchToolCall(params: DynamicToolCallParams, ctx: ToolContext): Promise<DynamicToolCallResponse> {
   const t0 = Date.now();
   const args = (params.arguments ?? {}) as Record<string, unknown>;
@@ -72,7 +75,14 @@ export async function dispatchToolCall(params: DynamicToolCallParams, ctx: ToolC
     wakeId: ctx.wakeId, ts: ctx.now().toISOString(), tool: params.tool, args, outcome,
     result: trimForAudit(result), whyRejected: result.ok ? null : result.rejected, durationMs: Date.now() - t0,
   });
-  return { contentItems: [{ type: 'inputText', text: JSON.stringify(result) }], success };
+
+  // vision：工具返回里有 path 且是图片文件，作为 inputImage 返回；文字结果也一起带上
+  const contentItems: Array<{ type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string }> = [];
+  if (result.ok && typeof result.path === 'string' && /\.(png|jpe?g|gif|webp)$/i.test(result.path)) {
+    contentItems.push({ type: 'inputImage', imageUrl: `file://${result.path}` });
+  }
+  contentItems.push({ type: 'inputText', text: JSON.stringify(result) });
+  return { contentItems, success };
 }
 
 function trimForAudit(r: ToolResult): unknown {
