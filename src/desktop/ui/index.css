@@ -1,0 +1,106 @@
+@import 'tailwindcss';
+
+/* 两套配色只是一组变量；组件只用语义名（纸、墨、线、强调、三种状态色），不直接写颜色 */
+:root {
+  color-scheme: light;
+  --paper: #ffffff;
+  --panel: #f7f7f8;
+  --sunken: #f1f1f3;
+  --line: #e6e6ea;
+  --line-strong: #d3d3da;
+  --ink: #17171a;
+  --ink-soft: #4b4b55;
+  --mute: #7d7d89;
+  --accent: #17171a;
+  --accent-ink: #ffffff;
+  --ok: #1f8f55;
+  --ok-soft: #e8f5ee;
+  --warn: #a8660a;
+  --warn-soft: #fbf1df;
+  --bad: #c2362f;
+  --bad-soft: #fbecea;
+  --info: #2c5fd4;
+  --info-soft: #eaf0fd;
+  --add: #e6f4ea;
+  --del: #fbe9e7;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #141416;
+  --panel: #1a1a1d;
+  --sunken: #202024;
+  --line: #2a2a2f;
+  --line-strong: #3a3a41;
+  --ink: #ededf0;
+  --ink-soft: #b9b9c2;
+  --mute: #86868f;
+  --accent: #ededf0;
+  --accent-ink: #141416;
+  --ok: #5cc98c;
+  --ok-soft: #16281f;
+  --warn: #e0a84a;
+  --warn-soft: #2b2314;
+  --bad: #ef7a72;
+  --bad-soft: #2e1a19;
+  --info: #7ea6ff;
+  --info-soft: #18223a;
+  --add: #15291c;
+  --del: #311b19;
+}
+
+@theme inline {
+  --color-paper: var(--paper);
+  --color-panel: var(--panel);
+  --color-sunken: var(--sunken);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-mute: var(--mute);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-add: var(--add);
+  --color-del: var(--del);
+  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
+}
+
+html, body, #root { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  cursor: default;
+  user-select: none;
+  overflow: hidden;
+}
+
+/* 正文、代码、输入框里的字可以选；界面上的标签和按钮不行，和原生应用一致 */
+.selectable, pre, code, input, textarea { user-select: text; cursor: auto; }
+
+.drag { -webkit-app-region: drag; }
+.no-drag { -webkit-app-region: no-drag; }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-track { background: transparent; }
+
+:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
+
+/* 时间输入框自带的小钟表不要 */
+input[type='time']::-webkit-calendar-picker-indicator,
+input[type='datetime-local']::-webkit-calendar-picker-indicator { display: none; }

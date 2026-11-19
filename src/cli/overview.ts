@@ -99,7 +99,7 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
   return L.join('\n');
 }
 
-function nextWake(store: Store, now: Date): { at: number; why: string } | null {
+export function nextWake(store: Store, now: Date): { at: number; why: string } | null {
   const out: Array<{ at: number; why: string }> = [];
   for (const t of store.listTriggers({ state: 'active' })) {
     if (!isLive(t, now.getTime())) continue;

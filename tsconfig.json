@@ -19,6 +19,8 @@
     "src/store/**/*.ts",
     "src/daemon/**/*.ts",
     "src/cli/**/*.ts",
+    "src/desktop/api.ts",
+    "src/desktop/bridge/**/*.ts",
     "test/**/*.ts"
   ]
 }

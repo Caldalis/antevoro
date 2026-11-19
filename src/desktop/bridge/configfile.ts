@@ -1,0 +1,152 @@
+import { copyFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseToml, stripComment, type TomlValue } from '../../shared/toml.ts';
+import { loadConfig } from '../../shared/config.ts';
+import { writeAtomic } from '../../daemon/sources/spool.ts';
+import type { ConfigChange, ConfigData, ConfigValue, ModelRoleView } from '../api.ts';
+
+// config.toml 的读与就地改：只换被改的那个值，注释、顺序、界面不认识的键都原样留着。
+// 界面能改的键在 FIELDS 里列死，值按类型核对；写之前重新解析一遍确认改对了，写之前留一份 .bak。
+
+type Kind = 'string' | 'bool' | 'int' | 'strings' | { oneOf: readonly string[] };
+interface Field { kind: Kind; optional?: boolean; min?: number; max?: number }
+
+const ROLE: Record<string, Field> = { model: { kind: 'string' }, provider: { kind: 'string' }, effort: { kind: { oneOf: ['low', 'medium', 'high', 'xhigh'] }, optional: true } };
+export const FIELDS: Record<string, Record<string, Field>> = {
+  'models.chief': ROLE,
+  'models.hand': ROLE,
+  'models.adversary': ROLE,
+  workspaces: { roots: { kind: 'strings' } },
+  chief: { rotate: { kind: { oneOf: ['daily', 'never'] } } },
+  perception: { enabled: { kind: 'bool' }, browser: { kind: 'bool' }, titles: { kind: 'bool' }, excluded_apps: { kind: 'strings' }, excluded_hosts: { kind: 'strings' }, retention_days: { kind: 'int', min: 1, max: 3650 } },
+  lark: { enabled: { kind: 'bool' }, calendar: { kind: 'bool' }, meetings: { kind: 'bool' }, mentions: { kind: 'bool' }, calendar_lookahead_hours: { kind: 'int', min: 1, max: 720 } },
+  nudge: { tier3: { kind: { oneOf: ['notification', 'lark'] } }, lark_chat_id: { kind: 'string', optional: true }, lark_user_id: { kind: 'string', optional: true } },
+  hands: { network_proxy: { kind: 'bool' }, allow_unix_sockets: { kind: 'strings' } },
+  landing: { allowed_hosts: { kind: 'strings' }, allowed_apps: { kind: 'strings' }, takeover_after_min: { kind: 'int', min: 0, max: 120 } },
+};
+
+export function validateChange(c: ConfigChange): string | null {
+  const f = FIELDS[c.section]?.[c.key];
+  if (!f) return `[${c.section}] ${c.key} 不是界面能改的配置项`;
+  const v = c.value;
+  if (v === null) return f.optional ? null : `[${c.section}] ${c.key} 不能留空`;
+  if (f.kind === 'string') return typeof v === 'string' && v.trim() && !/[\n\r]/.test(v) ? null : `${c.key} 要是一行非空文字`;
+  if (f.kind === 'bool') return typeof v === 'boolean' ? null : `${c.key} 要是开或关`;
+  if (f.kind === 'int') return typeof v === 'number' && Number.isInteger(v) && v >= (f.min ?? -Infinity) && v <= (f.max ?? Infinity) ? null : `${c.key} 要是 ${f.min ?? ''} 到 ${f.max ?? ''} 之间的整数`;
+  if (f.kind === 'strings') return Array.isArray(v) && v.every((s) => typeof s === 'string' && s.trim() && !/[\n\r]/.test(s)) ? null : `${c.key} 要是一组非空文字`;
+  return typeof v === 'string' && f.kind.oneOf.includes(v) ? null : `${c.key} 只能是 ${f.kind.oneOf.join('、')}`;
+}
+
+export function formatValue(v: ConfigValue): string {
+  if (typeof v === 'string') return JSON.stringify(v);
+  if (typeof v === 'boolean') return String(v);
+  if (typeof v === 'number') return Number.isInteger(v) && Math.abs(v) >= 10_000 ? String(v).replace(/\B(?=(\d{3})+(?!\d))/g, '_') : String(v);
+  return `[${v.map((s) => JSON.stringify(s)).join(', ')}]`;
+}
+
+const headerOf = (line: string): string | null => {
+  const m = /^\[([^\]]+)\]$/.exec(stripComment(line).trim());
+  return m ? m[1]!.split('.').map((s) => s.trim().replace(/^"|"$/g, '')).join('.') : null;
+};
+
+// 一节的范围：表头那一行到下一个表头之前
+function sectionSpan(lines: string[], section: string): [number, number] | null {
+  const start = lines.findIndex((l) => headerOf(l) === section);
+  if (start < 0) return null;
+  let end = start + 1;
+  while (end < lines.length && headerOf(lines[end]!) === null) end++;
+  return [start, end];
+}
+
+// 一节里每个 key = value 占哪几行（多行数组占多行）
+function keyLines(lines: string[], [start, end]: [number, number]): Array<{ key: string; from: number; to: number }> {
+  const out: Array<{ key: string; from: number; to: number }> = [];
+  for (let i = start + 1; i < end; i++) {
+    const line = stripComment(lines[i]!).trim();
+    const eq = line.indexOf('=');
+    if (!line || eq < 0) continue;
+    const from = i;
+    let raw = line.slice(eq + 1).trim();
+    if (raw.startsWith('[')) while (!raw.endsWith(']') && i + 1 < end) raw += ' ' + stripComment(lines[++i]!).trim();
+    out.push({ key: line.slice(0, eq).trim().replace(/^"|"$/g, ''), from, to: i });
+  }
+  return out;
+}
+
+export function applyChanges(text: string, changes: ConfigChange[]): string {
+  let lines = text.split('\n');
+  for (const c of changes) {
+    const span = sectionSpan(lines, c.section);
+    if (!span) {
+      if (c.value === null) continue;
+      while (lines.length && lines.at(-1)!.trim() === '') lines.pop();
+      lines.push('', `[${c.section}]`, `${c.key} = ${formatValue(c.value)}`, '');
+      continue;
+    }
+    const keys = keyLines(lines, span);
+    const hit = keys.find((k) => k.key === c.key);
+    if (hit) {
+      if (c.value === null) { lines = [...lines.slice(0, hit.from), ...lines.slice(hit.to + 1)]; continue; }
+      // 行尾注释只在原来是单行时留着
+      const tail = hit.from === hit.to ? lines[hit.from]!.slice(stripComment(lines[hit.from]!).length) : '';
+      lines = [...lines.slice(0, hit.from), `${c.key} = ${formatValue(c.value)}${tail ? `  ${tail.trim()}` : ''}`, ...lines.slice(hit.to + 1)];
+      continue;
+    }
+    if (c.value === null) continue;
+    // 新键放在这一节最后一个键后面：节尾的注释多半是下一节的说明，不插到它们后面
+    const at = (keys.at(-1)?.to ?? span[0]) + 1;
+    lines = [...lines.slice(0, at), `${c.key} = ${formatValue(c.value)}`, ...lines.slice(at)];
+  }
+  return lines.join('\n');
+}
+
+const lookup = (root: Record<string, TomlValue>, section: string, key: string): TomlValue | undefined => {
+  let t: TomlValue | undefined = root;
+  for (const part of [...section.split('.'), key]) t = t && typeof t === 'object' && !Array.isArray(t) ? t[part] : undefined;
+  return t;
+};
+
+// 改完重新解析：每一处都确实变成了想要的值才算数
+export function editConfig(text: string, changes: ConfigChange[]): string {
+  for (const c of changes) { const bad = validateChange(c); if (bad) throw new Error(bad); }
+  const next = applyChanges(text, changes);
+  const parsed = parseToml(next);
+  for (const c of changes) {
+    const got = lookup(parsed, c.section, c.key);
+    if (c.value === null ? got !== undefined : JSON.stringify(got) !== JSON.stringify(c.value)) throw new Error(`[${c.section}] ${c.key} 没有改成功，配置文件没有动`);
+  }
+  return next;
+}
+
+export const configPath = (home: string): string => join(home, 'config.toml');
+
+export function readConfig(home: string): ConfigData {
+  const path = configPath(home);
+  const exists = existsSync(path);
+  let error: string | null = null;
+  let cfg;
+  try { cfg = loadConfig(home); } catch (e) { error = (e as Error).message; cfg = loadConfig(join(home, '.no-such-dir')); }
+  const raw = exists && !error ? parseToml(readFileSync(path, 'utf8')) : {};
+  const role = (r: { model: string; provider: string; effort?: string }): ModelRoleView => ({ model: r.model, provider: r.provider, effort: (r.effort as ModelRoleView['effort']) ?? null });
+  const own = (section: string, key: string): string[] => { const v = lookup(raw, section, key); return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []; };
+  return {
+    path, exists, error,
+    models: { chief: role(cfg.models.chief), hand: role(cfg.models.hand), adversary: role(cfg.models.adversary) },
+    workspaces: { roots: own('workspaces', 'roots') },
+    chief: { rotate: cfg.chief.rotate },
+    // excluded_apps 给的是文件里写的那份；默认名单（密码管理器这类）不管写没写都生效
+    perception: { enabled: cfg.perception.enabled, browser: cfg.perception.browser, titles: cfg.perception.titles, excluded_apps: exists ? own('perception', 'excluded_apps') : cfg.perception.excludedApps, excluded_hosts: cfg.perception.excludedHosts, retention_days: cfg.perception.retentionDays },
+    lark: { enabled: cfg.lark.enabled, calendar: cfg.lark.calendar, meetings: cfg.lark.meetings, mentions: cfg.lark.mentions, calendar_lookahead_hours: cfg.lark.calendarLookaheadHours },
+    nudge: { tier3: cfg.nudge.tier3, lark_chat_id: cfg.nudge.larkChatId ?? '', lark_user_id: cfg.nudge.larkUserId ?? '' },
+    hands: { network_proxy: cfg.hands.networkProxy, allow_unix_sockets: own('hands', 'allow_unix_sockets') },
+    landing: { allowed_hosts: cfg.landing.allowedHosts, allowed_apps: cfg.landing.allowedApps, takeover_after_min: cfg.landing.takeoverAfterMin },
+  };
+}
+
+export function writeConfig(home: string, changes: ConfigChange[]): void {
+  const path = configPath(home);
+  if (!existsSync(path)) throw new Error(`${path} 不存在：先启动一次 antevoro`);
+  const next = editConfig(readFileSync(path, 'utf8'), changes);
+  copyFileSync(path, `${path}.bak`);
+  writeAtomic(path, next);
+}

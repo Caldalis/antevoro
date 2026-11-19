@@ -30,7 +30,7 @@ export function parseToml(text: string): Record<string, TomlValue> {
   return root;
 }
 
-function stripComment(line: string): string {
+export function stripComment(line: string): string {
   let inStr = false;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];

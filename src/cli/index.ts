@@ -9,6 +9,7 @@ import { subscribe } from './client.ts';
 import { openStore, ask } from './shared.ts';
 import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
 import { tell } from './tell.ts';
+import { launchDesktop } from './desktop.ts';
 import { EVENT_KINDS } from '../daemon/events.ts';
 import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
@@ -433,6 +434,7 @@ switch (command) {
   case 'status': status(); break;
   case 'overview': overview(); break;
   case 'doctor': await doctor(); break;
+  case 'desktop': launchDesktop(); break;
   case 'hook':
     if (sub !== 'zsh') { console.log('用法：eval "$(antevoro hook zsh)"'); process.exit(1); }
     process.stdout.write(zshHook(ANTEVORO_HOME));
@@ -451,6 +453,7 @@ switch (command) {
   default:
     console.log(`antevoro
 
+  desktop                 打开桌面端：收件箱、总览、目标、活动、记忆、指标、设置，下面这些命令能做的界面上都能做
   daemon start [--log 路径]  前台启动 daemon（在仓库根目录）
   service install|status|restart|uninstall  常驻：launchd 用户代理，登录即起、崩了重拉，日志在 ~/.antevoro/daemon.log
   secrets / secrets set <环境变量名>  模型 key 放 ~/.antevoro/secrets/<名>（0600，从 stdin 读），只进 app-server 的环境

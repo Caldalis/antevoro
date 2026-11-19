@@ -14,7 +14,9 @@
   "scripts": {
     "build": "echo 'Node 24+ 支持 --experimental-strip-types，无需编译'",
     "dev": "node --experimental-strip-types --watch src/cli/index.ts daemon start",
-    "typecheck": "tsc -p tsconfig.json",
+    "desktop": "vite build -c src/desktop/ui/vite.config.ts && electron src/desktop/shell/main.cjs",
+    "desktop:build": "vite build -c src/desktop/ui/vite.config.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p src/desktop/ui/tsconfig.json",
     "test": "node --test test/",
     "step0:dataset": "node experiments/step0/dataset/build.ts",
     "step0:run": "experiments/step0/run.sh",
@@ -27,6 +29,15 @@
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.3",
-    "typescript": "^5.7.3"
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.3.0",
+    "electron": "~45.3.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.7.3",
+    "vite": "^8.3.8"
   }
 }

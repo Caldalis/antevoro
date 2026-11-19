@@ -17,9 +17,17 @@ import { join } from 'node:path';
 // 菜单栏没装、钩子没 source、scope 没授、PATH 里没有命令。status 说现状，doctor 说哪一段断了、怎么接。
 // 只读：不装、不授权、不改配置，把 fix 打出来让人决定。
 
-interface Check { ok: boolean | null; name: string; note: string; fix?: string }
+export interface Check { ok: boolean | null; name: string; note: string; fix?: string }
 
 export async function runDoctor(store: Store, cfg: AntevoroConfig): Promise<string[]> {
+  const checks = await collectChecks(store, cfg);
+  const broken = checks.filter((c) => c.ok === false).length;
+  const lines = checks.map((c) => `${c.ok === true ? '✓' : c.ok === false ? '✗' : '·'} ${c.name}：${c.note}${c.ok === false && c.fix ? `\n    接上：${c.fix}` : ''}`);
+  return [broken ? `体检：${broken} 处没接上` : '体检：全部接上了', ...lines];
+}
+
+// 结构化的体检结果：CLI 渲染成行，桌面端直接画
+export async function collectChecks(store: Store, cfg: AntevoroConfig): Promise<Check[]> {
   const checks: Check[] = [];
   const add = (ok: boolean | null, name: string, note: string, fix?: string) => checks.push({ ok, name, note, fix });
 
@@ -78,10 +86,7 @@ export async function runDoctor(store: Store, cfg: AntevoroConfig): Promise<stri
 
   const halt = readHalt(store);
   if (halt) add(false, '紧急停止', halt.why, 'antevoro resume');
-
-  const broken = checks.filter((c) => c.ok === false).length;
-  const lines = checks.map((c) => `${c.ok === true ? '✓' : c.ok === false ? '✗' : '·'} ${c.name}：${c.note}${c.ok === false && c.fix ? `\n    接上：${c.fix}` : ''}`);
-  return [broken ? `体检：${broken} 处没接上` : '体检：全部接上了', ...lines];
+  return checks;
 }
 
 function fixForChannel(name: string): string | undefined {
