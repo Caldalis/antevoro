@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
@@ -203,4 +204,15 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   const made = await createHandlers(fresh)['config.set']({ changes: [{ section: 'workspaces', key: 'roots', value: ['~/code'] }] });
   assert.deepEqual(made.workspaces.roots, ['~/code']); assert.equal(made.models.chief.model, 'deepseek-v4.1-flash-mb');
   assert.match(readFileSync(join(fresh, 'config.toml'), 'utf8'), /^# antevoro 配置/, '默认配置连同注释都在');
+});
+
+test('桌面端外观偏好：不认识的键丢掉，不在可选范围里的值退回默认', () => {
+  const { clean } = createRequire(import.meta.url)('../src/desktop/shell/prefs.cjs') as { clean(raw: unknown): Record<string, unknown> };
+  const defaults = { theme: 'system', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+  assert.deepEqual(clean(null), defaults);
+  assert.deepEqual(clean('dark'), defaults);
+  const all = { theme: 'dark', accent: 'blue', fontSize: 18, font: 'serif', motion: false };
+  assert.deepEqual(clean(all), all, '可选范围里的值原样留下');
+  assert.deepEqual(clean({ theme: 'neon', accent: '#ff0000', fontSize: '18', font: 'Comic Sans', motion: 'yes' }), defaults, '范围外的值、类型不对的值都退回默认');
+  assert.deepEqual(clean({ theme: 'light', path: '/etc/passwd', fontSize: 17 }), { ...defaults, theme: 'light' }, '不认识的键不进文件');
 });

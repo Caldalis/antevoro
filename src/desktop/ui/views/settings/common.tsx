@@ -1,7 +1,8 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { call } from '../../bridge.ts';
-import { useQuery } from '../../hooks.ts';
-import { Button, Notice, useToast } from '../../components.tsx';
+import { useQuery, useUnsaved } from '../../hooks.ts';
+import { Button, Notice } from '../../components.tsx';
+import { useToast } from '../../overlays.tsx';
 import type { ConfigChange, ConfigData, ConfigValue, GuardValues } from '../../../api.ts';
 
 // 设置页共用的三样：配置文件的草稿、守卫值的草稿、"重启后生效"的提示
@@ -60,6 +61,7 @@ export function useConfigDraft(): ConfigDraft {
   const [changes, setChanges] = useState<Record<string, ConfigChange>>({});
   const [saving, setSaving] = useState(false);
   const data = q.data;
+  useUnsaved(Object.keys(changes).length > 0);
   const get = useCallback(<T extends ConfigValue | null>(section: string, key: string): T => {
     const c = changes[`${section}\n${key}`];
     return (c ? c.value : data ? pick(data, section, key) : null) as T;
@@ -108,6 +110,7 @@ export function useGuardDraft(): GuardDraft {
   const [draft, setDraft] = useState<Partial<GuardValues>>({});
   const [saving, setSaving] = useState(false);
   const values = q.data?.values ?? null;
+  useUnsaved(Object.keys(draft).length > 0);
   const get = <K extends keyof GuardValues>(key: K): GuardValues[K] => (key in draft ? draft[key] : values?.[key]) as GuardValues[K];
   const set = <K extends keyof GuardValues>(key: K, value: GuardValues[K]) => {
     setDraft((cur) => { const next = { ...cur }; if (values && same(values[key], value)) delete next[key]; else next[key] = value; return next; });
@@ -125,11 +128,12 @@ export function useGuardDraft(): GuardDraft {
   return { values, defaults: q.data?.defaults ?? null, loading: q.loading && !values, get, set, dirty: Object.keys(draft).length, saving, save, discard: () => setDraft({}), reload: q.reload };
 }
 
+// 有改动时浮在页面底部的一条：改了几项，保存还是放弃
 export function SaveBar({ dirty, saving, onSave, onDiscard, hint }: { dirty: number; saving: boolean; onSave: () => void; onDiscard: () => void; hint?: string }) {
   if (!dirty) return null;
   return (
-    <div className="sticky bottom-0 -mx-6 flex items-center gap-2 border-t border-line bg-panel px-6 py-3">
-      <span className="mr-auto text-[12.5px] text-ink-soft">改了 {dirty} 项，还没保存{hint ? `。${hint}` : ''}</span>
+    <div className="sticky bottom-5 z-10 flex animate-rise items-center gap-2 rounded-2xl border border-line bg-raise py-2.5 pl-4 pr-2.5 shadow-float">
+      <span className="mr-auto text-sm text-ink-soft">改了 {dirty} 项，还没保存{hint ? `。${hint}` : ''}</span>
       <Button onClick={onDiscard}>放弃</Button>
       <Button variant="primary" busy={saving} onClick={onSave}>保存</Button>
     </div>

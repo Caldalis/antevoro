@@ -1,65 +1,81 @@
 @import 'tailwindcss';
 
-/* 两套配色只是一组变量；组件只用语义名（纸、墨、线、强调、三种状态色），不直接写颜色 */
+/* 配色只有一份：每个颜色用 light-dark() 同时写出浅色和深色的值，由根元素的 color-scheme 决定用哪个。
+   脚本还没跑的第一帧跟着壳设好的系统主题；之后 appearance.ts 在根元素上写明 data-theme。
+   界面是单色的：字是墨色的几个深浅，面是墨色的几档透明度。带颜色的只有品牌的琥珀点、三种状态色和你选的强调色。 */
 :root {
-  color-scheme: light;
-  --paper: #ffffff;
-  --panel: #f7f7f8;
-  --sunken: #f1f1f3;
-  --line: #e6e6ea;
-  --line-strong: #d3d3da;
-  --ink: #17171a;
-  --ink-soft: #4b4b55;
-  --mute: #7d7d89;
-  --accent: #17171a;
-  --accent-ink: #ffffff;
-  --ok: #1f8f55;
-  --ok-soft: #e8f5ee;
-  --warn: #a8660a;
-  --warn-soft: #fbf1df;
-  --bad: #c2362f;
-  --bad-soft: #fbecea;
-  --info: #2c5fd4;
-  --info-soft: #eaf0fd;
-  --add: #e6f4ea;
-  --del: #fbe9e7;
+  color-scheme: light dark;
+  --paper: light-dark(#fafafa, #131313);
+  --panel: light-dark(#f2f2f3, #0d0d0d);
+  --raise: light-dark(#ffffff, #1c1c1d);
+  --ink: light-dark(#1d1f21, #f2f2f2);
+  --ink-soft: light-dark(#3d4348, #c6c7c9);
+  --mute: light-dark(#666a72, #9a9b9e);
+  --faint: light-dark(#9da5ab, #646568);
+  --brand: light-dark(#e58a00, #f5a524);
+  --cursor: light-dark(#18181a, #e9e9e4);
+  --ok: light-dark(#3f7d2f, #7aae66);
+  --warn: light-dark(#94690a, #d4b545);
+  --bad: light-dark(#c4382f, #ef7a72);
+  --info: light-dark(#2f6fdb, #7ea6ff);
+  --add: light-dark(#e3f2e6, #16291c);
+  --del: light-dark(#fae7e5, #321b19);
+  --shade: light-dark(rgb(0 0 0 / 0.26), rgb(0 0 0 / 0.58));
+  --thumb: light-dark(#ffffff, #3a3a3c);
+  --danger: #c4382f;
+
+  --line: color-mix(in srgb, var(--ink) 9%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 17%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --fill: color-mix(in srgb, var(--ink) 7%, transparent);
+  --press: color-mix(in srgb, var(--ink) 11%, transparent);
+  --ok-soft: color-mix(in srgb, var(--ok) 13%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
+  --bad-soft: color-mix(in srgb, var(--bad) 12%, transparent);
+  --info-soft: color-mix(in srgb, var(--info) 12%, transparent);
+
+  --accent: var(--ink);
+  --accent-ink: var(--paper);
+  --ring: color-mix(in srgb, var(--accent) 42%, transparent);
+
+  --ui-font: system-ui, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --ease-swift: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-:root[data-theme='dark'] {
-  color-scheme: dark;
-  --paper: #141416;
-  --panel: #1a1a1d;
-  --sunken: #202024;
-  --line: #2a2a2f;
-  --line-strong: #3a3a41;
-  --ink: #ededf0;
-  --ink-soft: #b9b9c2;
-  --mute: #86868f;
-  --accent: #ededf0;
-  --accent-ink: #141416;
-  --ok: #5cc98c;
-  --ok-soft: #16281f;
-  --warn: #e0a84a;
-  --warn-soft: #2b2314;
-  --bad: #ef7a72;
-  --bad-soft: #2e1a19;
-  --info: #7ea6ff;
-  --info-soft: #18223a;
-  --add: #15291c;
-  --del: #311b19;
-}
+:root[data-theme='light'] { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
 
+/* 强调色。不只对根元素生效：设置页的色块自己带一个 data-accent，颜色就在这里取，不用另抄一份 */
+[data-accent='graphite'] { --accent: var(--ink); --accent-ink: var(--paper); }
+[data-accent='amber'] { --accent: #f5a524; --accent-ink: #1c1200; }
+[data-accent='blue'] { --accent: #2f6fdb; --accent-ink: #ffffff; }
+[data-accent='green'] { --accent: #2a7d4f; --accent-ink: #ffffff; }
+[data-accent='violet'] { --accent: #6a55d6; --accent-ink: #ffffff; }
+[data-accent='rose'] { --accent: #c63d66; --accent-ink: #ffffff; }
+
+:root[data-font='serif'] { --ui-font: Charter, 'Iowan Old Style', 'Songti SC', Georgia, serif; }
+
+/* 字号都按 rem 写：正文 14px 对应根字号 16px。设置里调字号就是调根字号，文字、控件、间距一起按比例变 */
 @theme inline {
   --color-paper: var(--paper);
   --color-panel: var(--panel);
-  --color-sunken: var(--sunken);
-  --color-line: var(--line);
-  --color-line-strong: var(--line-strong);
+  --color-raise: var(--raise);
   --color-ink: var(--ink);
   --color-ink-soft: var(--ink-soft);
   --color-mute: var(--mute);
+  --color-faint: var(--faint);
+  --color-brand: var(--brand);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-hover: var(--hover);
+  --color-fill: var(--fill);
+  --color-press: var(--press);
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
+  --color-ring: var(--ring);
+  --color-shade: var(--shade);
+  --color-thumb: var(--thumb);
+  --color-danger: var(--danger);
   --color-ok: var(--ok);
   --color-ok-soft: var(--ok-soft);
   --color-warn: var(--warn);
@@ -70,8 +86,45 @@
   --color-info-soft: var(--info-soft);
   --color-add: var(--add);
   --color-del: var(--del);
-  --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
-  --font-mono: 'SF Mono', ui-monospace, Menlo, monospace;
+
+  --font-sans: var(--ui-font);
+  --font-mono: ui-monospace, 'SF Mono', Menlo, monospace;
+
+  --text-2xs: 0.6875rem;
+  --text-2xs--line-height: 1rem;
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.3125rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.4375rem;
+  --text-md: 0.9375rem;
+  --text-md--line-height: 1.5rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.625rem;
+  --text-xl: 1.25rem;
+  --text-xl--line-height: 1.75rem;
+  --text-2xl: 1.5rem;
+  --text-2xl--line-height: 2rem;
+
+  --shadow-float: 0 1px 2px rgb(0 0 0 / 0.06), 0 8px 24px -6px rgb(0 0 0 / 0.16);
+  --shadow-dialog: 0 2px 6px rgb(0 0 0 / 0.08), 0 24px 60px -12px rgb(0 0 0 / 0.36);
+
+  --ease-swift: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-rise: rise 0.32s var(--ease-swift) both;
+  --animate-fade: fade 0.18s ease-out both;
+  --animate-pop: pop 0.22s var(--ease-swift) both;
+  --animate-slide: slide 0.26s var(--ease-swift) both;
+  --animate-ring: ring 2.4s var(--ease-swift) infinite;
+  --animate-turn: turn 0.7s linear infinite;
+
+  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes fade { from { opacity: 0; } }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
+  @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
+  @keyframes ring { 0% { transform: scale(1); opacity: 0.5; } 70%, 100% { transform: scale(2.8); opacity: 0; } }
+  @keyframes turn { to { transform: rotate(360deg); } }
 }
 
 html, body, #root { height: 100%; }
@@ -80,10 +133,11 @@ body {
   margin: 0;
   background: var(--paper);
   color: var(--ink);
-  font-family: var(--font-sans);
-  font-size: 13px;
-  line-height: 1.55;
+  font-family: var(--ui-font);
+  font-size: 0.875rem;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
   cursor: default;
   user-select: none;
   overflow: hidden;
@@ -91,16 +145,77 @@ body {
 
 /* 正文、代码、输入框里的字可以选；界面上的标签和按钮不行，和原生应用一致 */
 .selectable, pre, code, input, textarea { user-select: text; cursor: auto; }
+::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 
 .drag { -webkit-app-region: drag; }
 .no-drag { -webkit-app-region: no-drag; }
 
+* { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--ink) 20%, transparent) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 10px; border: 3px solid transparent; background-clip: content-box; }
+::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink) 18%, transparent); border: 3px solid transparent; background-clip: padding-box; border-radius: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 
-:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 
+input[type='checkbox'] { accent-color: var(--accent); }
 /* 时间输入框自带的小钟表不要 */
 input[type='time']::-webkit-calendar-picker-indicator,
 input[type='datetime-local']::-webkit-calendar-picker-indicator { display: none; }
+
+/* 下拉框右边的小箭头：两条边画出来的，跟着文字颜色走 */
+.chevron::after {
+  content: ''; position: absolute; right: 0.7rem; top: 50%; width: 0.4rem; height: 0.4rem; margin-top: -0.32rem;
+  border-right: 1.5px solid var(--mute); border-bottom: 1.5px solid var(--mute); transform: rotate(45deg); pointer-events: none;
+}
+
+/* 读取中的占位条 */
+.skeleton {
+  border-radius: 0.375rem;
+  background: linear-gradient(110deg, var(--fill) 25%, var(--press) 40%, var(--fill) 55%);
+  background-size: 200% 100%;
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+
+/* 换主题、换字号时整页淡过去 */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.24s; }
+
+/* 启动画面：标志的琥珀点先亮起来、荡开一圈，光标跟着落位、开始呼吸。界面准备好了它淡出去，界面升上来。
+   写在静态页面里，脚本加载之前的第一帧就是它。 */
+#boot {
+  position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
+  background: var(--paper); -webkit-app-region: drag;
+  transition: opacity 0.36s ease, visibility 0s linear 0.36s;
+}
+#boot.boot-out { opacity: 0; visibility: hidden; }
+.boot-mark { position: relative; width: 150px; height: 150px; transition: transform 0.36s var(--ease-swift); }
+#boot.boot-out .boot-mark { transform: scale(1.08); }
+.boot-dot {
+  position: absolute; left: 28.2%; top: 27.6%; width: 16%; height: 16%; border-radius: 50%; background: var(--brand);
+  animation: boot-dot 0.62s var(--ease-swift) both;
+}
+.boot-dot::after {
+  content: ''; position: absolute; inset: 0; border-radius: 50%; background: inherit;
+  animation: boot-ring 1.15s var(--ease-swift) 0.22s both;
+}
+.boot-cursor {
+  position: absolute; left: 53%; top: 48.2%; width: 11.9%; height: 26.3%; background: var(--cursor);
+  animation: boot-cursor 0.5s var(--ease-swift) 0.26s both, boot-breathe 1.3s ease-in-out 0.95s infinite;
+}
+@keyframes boot-dot { from { opacity: 0; transform: scale(0.3); } }
+@keyframes boot-ring { from { opacity: 0.42; transform: scale(1); } to { opacity: 0; transform: scale(3.4); } }
+@keyframes boot-cursor { from { opacity: 0; transform: translateY(32%); } }
+@keyframes boot-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.22; } }
+
+/* 启动画面还在的时候界面先不露面；它一走，侧栏和内容一起升上来 */
+:root:not([data-boot='done']) #root { opacity: 0; }
+:root[data-boot='done'] #root { animation: rise 0.5s var(--ease-swift) backwards; }
+
+/* 系统开了"减弱动态效果"，或在设置里关了动效：所有动画和过渡直接到位 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }
+}
+:root[data-motion='off'] *, :root[data-motion='off'] *::before, :root[data-motion='off'] *::after {
+  animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important;
+}

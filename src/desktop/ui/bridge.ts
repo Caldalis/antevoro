@@ -1,6 +1,7 @@
 import type { BridgeEvent, MethodName, Methods } from '../api.ts';
+import type { Appearance, Prefs } from './appearance.ts';
 
-// 界面眼里的全部外部世界：壳在 preload 里挂上来的这四个函数
+// 界面眼里的全部外部世界：壳在 preload 里挂上来的这几样
 
 type Envelope = { ok: true; result: unknown } | { ok: false; error: string };
 
@@ -9,7 +10,8 @@ declare global {
     antevoro: {
       call(method: string, params: unknown): Promise<Envelope>;
       onEvent(fn: (e: BridgeEvent) => void): () => void;
-      setTheme(mode: 'system' | 'light' | 'dark'): Promise<void>;
+      appearance: Appearance;
+      setPrefs(patch: Partial<Prefs>): Promise<Appearance>;
       open(what: 'config' | 'log' | 'home'): Promise<string>;
     };
   }

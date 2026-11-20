@@ -1,0 +1,57 @@
+// @ts-check
+const { mkdirSync, readFileSync, renameSync, writeFileSync } = require('node:fs');
+const path = require('node:path');
+
+// 外观偏好：主题、强调色、字号、字体、动效。存在这个应用自己的用户数据目录里，不进 ~/.antevoro。
+// 放在壳这边是因为开窗口之前就要知道主题，否则深色用户每次启动先看到一下白底。
+// 可选的值在界面那边（ui/appearance.ts）也有一份，带着给人看的名字；两边要一致。
+
+/** @typedef {{ theme: 'system' | 'light' | 'dark', accent: string, fontSize: number, font: string, motion: boolean }} Prefs */
+
+/** @type {Prefs} */
+const DEFAULTS = { theme: 'system', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+
+/** @type {Record<keyof Prefs, unknown[]>} */
+const ALLOWED = {
+  theme: ['system', 'light', 'dark'],
+  accent: ['graphite', 'amber', 'blue', 'green', 'violet', 'rose'],
+  fontSize: [13, 14, 15, 16, 18],
+  font: ['system', 'serif'],
+  motion: [true, false],
+};
+
+// 窗口底色要和界面的 --paper 一致：界面画出第一帧之前，窗口露出来的就是它
+const PAPER = { light: '#fafafa', dark: '#131313' };
+
+// electron 用到时才取：核对偏好的那部分（clean）不依赖它，测试里能直接跑
+const file = () => path.join(require('electron').app.getPath('userData'), 'appearance.json');
+
+/** 不认识的键丢掉，不在可选范围里的值退回默认 @param {unknown} raw @returns {Prefs} */
+function clean(raw) {
+  /** @type {any} */
+  const out = { ...DEFAULTS };
+  if (raw && typeof raw === 'object') {
+    for (const key of /** @type {Array<keyof Prefs>} */ (Object.keys(DEFAULTS))) {
+      const v = /** @type {any} */ (raw)[key];
+      if (ALLOWED[key].includes(v)) out[key] = v;
+    }
+  }
+  return out;
+}
+
+/** @returns {Prefs} */
+function load() {
+  try { return clean(JSON.parse(readFileSync(file(), 'utf8'))); } catch { return { ...DEFAULTS }; }
+}
+
+/** @param {unknown} raw @returns {Prefs} */
+function save(raw) {
+  const prefs = clean(raw);
+  const target = file();
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(`${target}.tmp`, `${JSON.stringify(prefs, null, 2)}\n`);
+  renameSync(`${target}.tmp`, target);
+  return prefs;
+}
+
+module.exports = { load, save, clean, PAPER };

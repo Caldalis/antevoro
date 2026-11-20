@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { call } from '../bridge.ts';
-import { useQuery } from '../hooks.ts';
-import { Badge, Button, Dialog, Empty, ListInput, Loading, Notice, Page, Section, Select, TextInput, useToast } from '../components.tsx';
+import { useQuery, useUnsaved } from '../hooks.ts';
+import { Badge, Button, Empty, Label, ListInput, Loading, Notice, Page, Section, Select, TextInput } from '../components.tsx';
+import { Dialog, useToast } from '../overlays.tsx';
 import { CAPABILITIES, CAPABILITY_LABEL, GOAL_STATE_LABEL, LEVELS, LEVEL_HELP, LEVEL_LABEL, clock, cx, plainDetail } from '../format.ts';
 import type { ActionResult, Capability, CeilingView, Goal, Level } from '../../api.ts';
 
 // 目标：你立的总目标、它拆出来的小目标，以及每个目标在每类动作上被信任到哪一步。
 
 const rank = (l: Level): number => LEVELS.indexOf(l);
+type Draft = Partial<Record<Capability, Level>>;
+type Report = (r: ActionResult, okTitle: string) => void;
 
 export function GoalsView() {
   const q = useQuery('goals.list', null, ['inbox', 'wake']);
@@ -15,7 +18,7 @@ export function GoalsView() {
   const [statement, setStatement] = useState('');
   const [adding, setAdding] = useState(false);
   const [showOld, setShowOld] = useState(false);
-  const report = (r: ActionResult, okTitle: string) => { toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? okTitle : r.queued ? '已排队' : '没有成功', detail: plainDetail(r.detail) }); q.reload(); };
+  const report: Report = (r, okTitle) => { toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? okTitle : r.queued ? '已排队' : '没有成功', detail: plainDetail(r.detail) }); q.reload(); };
   const add = async () => {
     if (!statement.trim()) return;
     setAdding(true);
@@ -40,84 +43,96 @@ export function GoalsView() {
       </Section>
 
       {!live.length && <Empty title="还没有目标">立一个总目标，它才知道该为你做什么。</Empty>}
-      {tops.map((t) => <GoalCard key={t.id} goal={t} kids={smalls.filter((s) => s.serves.includes(t.id))} ceiling={q.data?.ceiling ?? null} report={report} />)}
-      {orphans.map((s) => <GoalCard key={s.id} goal={s} kids={[]} ceiling={q.data?.ceiling ?? null} report={report} />)}
+      {(tops.length > 0 || orphans.length > 0) && (
+        <div className="space-y-3">
+          {tops.map((t) => <GoalCard key={t.id} goal={t} kids={smalls.filter((s) => s.serves.includes(t.id))} ceiling={q.data?.ceiling ?? null} report={report} />)}
+          {orphans.map((s) => <GoalCard key={s.id} goal={s} kids={[]} ceiling={q.data?.ceiling ?? null} report={report} />)}
+        </div>
+      )}
 
       {old.length > 0 && (
-        <Section title={`已结束的目标（${old.length}）`} actions={<Button small variant="ghost" onClick={() => setShowOld(!showOld)}>{showOld ? '收起' : '展开'}</Button>} flush>
-          {showOld && old.map((g) => <div key={g.id} className="flex items-center gap-3 border-b border-line px-4 py-2.5 last:border-b-0"><Badge>{GOAL_STATE_LABEL[g.state] ?? g.state}</Badge><span className="selectable min-w-0 flex-1 truncate text-[12.5px] text-ink-soft">{g.statement}</span><Record goal={g} /></div>)}
+        <Section title={`已结束的目标 ${old.length}`} actions={<Button small variant="ghost" onClick={() => setShowOld(!showOld)}>{showOld ? '收起' : '展开'}</Button>} flush>
+          {showOld
+            ? old.map((g) => <div key={g.id} className="flex items-center gap-3 border-b border-line px-4 py-2.5 last:border-b-0"><Badge>{GOAL_STATE_LABEL[g.state] ?? g.state}</Badge><span className="selectable min-w-0 flex-1 truncate text-sm text-ink-soft">{g.statement}</span><Tally goal={g} /></div>)
+            : <div className="px-4 py-2.5 text-sm text-mute">归档和完成的目标收在这里，记录和战绩都留着。</div>}
         </Section>
       )}
     </Page>
   );
 }
 
-function Record({ goal }: { goal: Goal }) {
+function Tally({ goal }: { goal: Goal }) {
   const r = goal.record;
-  return <span className="shrink-0 text-[12px] tabular-nums text-mute">同意 {r.Y} · 不要 {r.N} · 接手 {r.E}{r.undo ? ` · 撤销 ${r.undo}` : ''}</span>;
+  return <span className="shrink-0 text-xs tabular-nums text-mute">同意 {r.Y} · 不要 {r.N} · 接手 {r.E}{r.undo ? ` · 撤销 ${r.undo}` : ''}</span>;
 }
 
-function GoalCard({ goal, kids, ceiling, report }: { goal: Goal; kids: Goal[]; ceiling: CeilingView | null; report: (r: ActionResult, okTitle: string) => void }) {
+function GoalCard({ goal, kids, ceiling, report }: { goal: Goal; kids: Goal[]; ceiling: CeilingView | null; report: Report }) {
   const [panel, setPanel] = useState<'authority' | 'history' | null>(null);
   const [archive, setArchive] = useState<Goal | null>(null);
+  // 权限的草稿放在卡片上：切去看变更记录再切回来，改到一半的东西还在
+  const [draft, setDraft] = useState<Draft>({});
+  const dirty = Object.keys(draft).length > 0;
+  useUnsaved(dirty);
+  const tab = (id: 'authority' | 'history', label: string) => (
+    <button type="button" onClick={() => setPanel(panel === id ? null : id)} aria-expanded={panel === id} className={cx('no-drag h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150', panel === id ? 'bg-fill text-ink' : 'text-mute hover:bg-hover hover:text-ink')}>{label}</button>
+  );
   return (
-    <Section flush>
-      <div className="px-4 py-3.5">
-        <div className="flex items-center gap-2">
-          <Badge tone={goal.kind === 'top' ? 'info' : 'neutral'}>{goal.kind === 'top' ? '总目标' : '小目标'}</Badge>
-          <Badge tone={goal.state === 'paused' ? 'warn' : 'neutral'}>{GOAL_STATE_LABEL[goal.state] ?? goal.state}</Badge>
-          {goal.by === 'system' && <Badge>默认</Badge>}
-          <span className="ml-auto"><Record goal={goal} /></span>
+    <section className="overflow-hidden rounded-xl border border-line bg-raise">
+      <div className="px-5 pb-3 pt-4">
+        <div className="flex items-center gap-2 text-xs text-mute">
+          <span className="font-medium text-ink-soft">{goal.kind === 'top' ? '总目标' : '小目标'}</span>
+          <span>· {GOAL_STATE_LABEL[goal.state] ?? goal.state}</span>
+          {goal.by === 'system' && <span>· 默认</span>}
+          <span className="ml-auto"><Tally goal={goal} /></span>
         </div>
-        <div className="selectable mt-2 text-[14px] font-medium leading-snug text-ink">{goal.statement}</div>
-        <div className="mt-3 flex items-center gap-2">
-          <Button small variant={panel === 'authority' ? 'secondary' : 'ghost'} onClick={() => setPanel(panel === 'authority' ? null : 'authority')}>权限</Button>
-          <Button small variant={panel === 'history' ? 'secondary' : 'ghost'} onClick={() => setPanel(panel === 'history' ? null : 'history')}>变更记录 {goal.history.length}</Button>
-          {goal.by !== 'system' && <Button small variant="ghost" className="ml-auto" onClick={() => setArchive(goal)}>归档</Button>}
+        <div className="selectable mt-1.5 text-lg font-semibold leading-snug tracking-tight text-ink">{goal.statement}</div>
+        <div className="-ml-2.5 mt-3 flex items-center gap-1">
+          {tab('authority', dirty ? '权限（没保存）' : '权限')}
+          {tab('history', `变更记录 ${goal.history.length}`)}
+          {goal.by !== 'system' && <Button small variant="ghost" className="-mr-2.5 ml-auto" onClick={() => setArchive(goal)}>归档</Button>}
         </div>
       </div>
-      {panel === 'authority' && <Authority goal={goal} ceiling={ceiling} report={report} />}
+      {panel === 'authority' && <Authority goal={goal} ceiling={ceiling} report={report} draft={draft} setDraft={setDraft} />}
       {panel === 'history' && (
-        <div className="border-t border-line px-4 py-3">
-          {!goal.history.length && <div className="text-[12.5px] text-mute">还没有变更。</div>}
-          {[...goal.history].reverse().slice(0, 12).map((h, k) => <div key={k} className="selectable border-b border-line py-1.5 text-[12.5px] leading-relaxed text-ink-soft last:border-b-0"><span className="text-mute">{clock(h.ts)} · {h.by === 'user' ? '你' : h.by === 'chief' ? '它' : '系统'}</span>　{h.why || JSON.stringify(h.patch)}</div>)}
+        <div className="animate-fade border-t border-line px-5 py-3">
+          {!goal.history.length && <div className="text-sm text-mute">还没有变更。</div>}
+          {[...goal.history].reverse().slice(0, 12).map((h, k) => <div key={k} className="selectable border-b border-line py-2 text-sm leading-relaxed text-ink-soft last:border-b-0"><span className="text-mute">{clock(h.ts)} · {h.by === 'user' ? '你' : h.by === 'chief' ? '它' : '系统'}</span>　{h.why || JSON.stringify(h.patch)}</div>)}
         </div>
       )}
       {kids.length > 0 && (
-        <div className="border-t border-line bg-panel">
+        <div className="border-t border-line bg-hover">
           {kids.map((k) => (
-            <div key={k.id} className="flex items-start gap-3 border-b border-line px-4 py-2.5 last:border-b-0">
-              <Badge tone={k.state === 'trial' ? 'warn' : 'neutral'}>{GOAL_STATE_LABEL[k.state] ?? k.state}</Badge>
+            <div key={k.id} className="flex items-start gap-3 border-b border-line px-5 py-3 last:border-b-0">
+              <span className="mt-0.5"><Badge tone={k.state === 'trial' ? 'warn' : 'neutral'}>{GOAL_STATE_LABEL[k.state] ?? k.state}</Badge></span>
               <div className="min-w-0 flex-1">
-                <div className="selectable text-[13px] text-ink">{k.statement}</div>
-                {k.hypothesis && <div className="selectable mt-0.5 text-[12px] text-mute">它的理由：{k.hypothesis}{k.state === 'trial' && k.trialUntil ? ` · 试用到 ${clock(k.trialUntil)}` : ''}</div>}
+                <div className="selectable text-base text-ink">{k.statement}</div>
+                {k.hypothesis && <div className="selectable mt-0.5 text-xs leading-relaxed text-mute">它的理由：{k.hypothesis}{k.state === 'trial' && k.trialUntil ? ` · 试用到 ${clock(k.trialUntil)}` : ''}</div>}
               </div>
-              <Record goal={k} />
-              <Button small variant="ghost" onClick={() => setArchive(k)}>归档</Button>
+              <span className="mt-0.5"><Tally goal={k} /></span>
+              <Button small variant="ghost" className="-mr-2" onClick={() => setArchive(k)}>归档</Button>
             </div>
           ))}
         </div>
       )}
       {archive && <ArchiveDialog goal={archive} onClose={() => setArchive(null)} report={report} />}
-    </Section>
+    </section>
   );
 }
 
-function Authority({ goal, ceiling, report }: { goal: Goal; ceiling: CeilingView | null; report: (r: ActionResult, okTitle: string) => void }) {
-  const [draft, setDraft] = useState<Partial<Record<Capability, Level>>>({});
+function Authority({ goal, ceiling, report, draft, setDraft }: { goal: Goal; ceiling: CeilingView | null; report: Report; draft: Draft; setDraft: (fn: (d: Draft) => Draft) => void }) {
   const [saving, setSaving] = useState(false);
   const [scopeOf, setScopeOf] = useState<Capability | null>(null);
   const toast = useToast();
   const dirty = Object.keys(draft).length > 0;
   const save = async () => {
     setSaving(true);
-    try { report(await call('goals.patch', { goalId: goal.id, authority: draft, note: '在桌面端调整' }), '权限已更新'); setDraft({}); } catch (e) { toast({ tone: 'bad', title: '没有保存', detail: (e as Error).message }); }
+    try { report(await call('goals.patch', { goalId: goal.id, authority: draft, note: '在桌面端调整' }), '权限已更新'); setDraft(() => ({})); } catch (e) { toast({ tone: 'bad', title: '没有保存', detail: (e as Error).message }); }
     setSaving(false);
   };
   return (
-    <div className="border-t border-line px-4 py-3">
-      <p className="text-[12px] leading-relaxed text-mute">等级记的是你在这类动作上点过头的最高一档。你平时不用手动调：对一条具体的动作点了同意，等级会自己跟上去；出过事（撤销、复核不过）会自己降一级。</p>
-      {ceiling && <div className="mt-2"><Notice tone="warn">现在有权限上限 {ceiling.level}：高于它的等级暂时按 {ceiling.level} 算。</Notice></div>}
+    <div className="animate-fade border-t border-line px-5 py-4">
+      <p className="text-xs leading-relaxed text-mute">等级记的是你在这类动作上点过头的最高一档。你平时不用手动调：对一条具体的动作点了同意，等级会自己跟上去；出过事（撤销、复核不过）会自己降一级。</p>
+      {ceiling && <div className="mt-3"><Notice tone="warn">现在有权限上限 {ceiling.level}：高于它的等级暂时按 {ceiling.level} 算。</Notice></div>}
       <div className="mt-2">
         {CAPABILITIES.map((cap) => {
           const own = goal.authority[cap] ?? 'L0';
@@ -126,18 +141,18 @@ function Authority({ goal, ceiling, report }: { goal: Goal; ceiling: CeilingView
           const options = LEVELS.filter((l) => cap !== 'payments_publishing' || l !== 'L4').map((l) => ({ value: l, label: `${l}　${LEVEL_LABEL[l]}` }));
           return (
             <div key={cap} className="flex items-center gap-4 border-b border-line py-2 last:border-b-0">
-              <div className="w-[92px] shrink-0 text-[13px] text-ink">{CAPABILITY_LABEL[cap]}</div>
-              <Select value={value} options={options} className="w-[190px]" onChange={(l) => setDraft((d) => { const n = { ...d }; if (l === own) delete n[cap]; else n[cap] = l; return n; })} />
-              <div className={cx('min-w-0 flex-1 text-[12px] leading-relaxed', capped ? 'text-warn' : 'text-mute')}>{capped ? `被上限压到 ${ceiling.level}` : LEVEL_HELP[value]}</div>
+              <div className="w-24 shrink-0 text-sm text-ink">{CAPABILITY_LABEL[cap]}</div>
+              <Select value={value} options={options} className="w-48 shrink-0" onChange={(l) => setDraft((d) => { const n = { ...d }; if (l === own) delete n[cap]; else n[cap] = l; return n; })} />
+              <div className={cx('min-w-0 flex-1 text-xs leading-relaxed', capped ? 'text-warn' : 'text-mute')}>{capped ? `被上限压到 ${ceiling.level}` : LEVEL_HELP[value]}</div>
               {own === 'L4' && <Button small variant="ghost" onClick={() => setScopeOf(cap)}>{goal.scopes?.[cap] ? '范围' : '还没设范围'}</Button>}
             </div>
           );
         })}
       </div>
       {dirty && (
-        <div className="mt-3 flex items-center gap-2">
-          {Object.values(draft).includes('L4') && <span className="mr-auto text-[12px] text-warn">调到"不问就做"之后要再设一个范围，没有范围它什么都不会自动做。</span>}
-          <Button className="ml-auto" onClick={() => setDraft({})}>放弃</Button>
+        <div className="mt-3 flex animate-rise items-center gap-2">
+          <span className="mr-auto text-xs text-warn">{Object.values(draft).includes('L4') ? '调到"不问就做"之后要再设一个范围，没有范围它什么都不会自动做。' : ''}</span>
+          <Button onClick={() => setDraft(() => ({}))}>放弃</Button>
           <Button variant="primary" busy={saving} onClick={() => void save()}>保存权限</Button>
         </div>
       )}
@@ -147,7 +162,7 @@ function Authority({ goal, ceiling, report }: { goal: Goal; ceiling: CeilingView
 }
 
 // "不问就做"的范围：机器按这里的通配符核对，范围外的照常问你
-function ScopeDialog({ goal, capability, onClose, report }: { goal: Goal; capability: Capability; onClose: () => void; report: (r: ActionResult, okTitle: string) => void }) {
+function ScopeDialog({ goal, capability, onClose, report }: { goal: Goal; capability: Capability; onClose: () => void; report: Report }) {
   const cur = goal.scopes?.[capability];
   const [paths, setPaths] = useState(cur?.paths ?? []);
   const [branches, setBranches] = useState(cur?.branches ?? []);
@@ -162,22 +177,22 @@ function ScopeDialog({ goal, capability, onClose, report }: { goal: Goal; capabi
     setBusy(false);
   };
   const field = (label: string, hint: string, value: string[], set: (v: string[]) => void, placeholder: string) => (
-    <div className="mb-4"><div className="text-[13px] text-ink">{label}</div><div className="mb-1.5 text-[12px] text-mute">{hint}</div><ListInput value={value} onChange={set} placeholder={placeholder} mono /></div>
+    <div className="mb-5"><div className="text-sm font-medium text-ink">{label}</div><div className="mb-2 text-xs text-mute">{hint}</div><ListInput value={value} onChange={set} placeholder={placeholder} mono /></div>
   );
   return (
     <Dialog title={`${CAPABILITY_LABEL[capability]}：不问就做的范围`} onClose={onClose} footer={<><Button onClick={onClose}>取消</Button><Button variant="primary" busy={busy} onClick={() => void save()}>保存范围</Button></>}>
-      <p className="mb-4 text-[12.5px] leading-relaxed text-ink-soft">只有落在范围里的可撤销动作才会不问就做，做完在收件箱留一条带撤销的记录。范围外的照常端给你。通配符：* 匹配一段，** 可以跨目录。</p>
+      <p className="mb-5 text-sm leading-relaxed text-ink-soft">只有落在范围里的可撤销动作才会不问就做，做完在收件箱留一条带撤销的记录。范围外的照常端给你。通配符：* 匹配一段，** 可以跨目录。</p>
       {field('文件路径', '相对仓库根目录', paths, setPaths, 'docs/**')}
       {field('分支', '只在这些分支上', branches, setBranches, 'work/*')}
       {field('命令', '只有这些命令', commands, setCommands, 'pnpm test')}
       {field('仓库', '留空就是工作区里的任意仓库', repos, setRepos, '仓库名')}
-      <div className="text-[13px] text-ink">备注</div>
-      <TextInput value={note} onChange={setNote} className="mt-1.5 w-full" placeholder="比如：文档类改动" />
+      <div className="text-sm font-medium text-ink">备注</div>
+      <TextInput value={note} onChange={setNote} className="mt-2 w-full" placeholder="比如：文档类改动" />
     </Dialog>
   );
 }
 
-function ArchiveDialog({ goal, onClose, report }: { goal: Goal; onClose: () => void; report: (r: ActionResult, okTitle: string) => void }) {
+function ArchiveDialog({ goal, onClose, report }: { goal: Goal; onClose: () => void; report: Report }) {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const toast = useToast();
@@ -188,10 +203,10 @@ function ArchiveDialog({ goal, onClose, report }: { goal: Goal; onClose: () => v
   };
   return (
     <Dialog title="归档这个目标" onClose={onClose} footer={<><Button onClick={onClose}>取消</Button><Button variant="danger" busy={busy} onClick={() => void run()}>归档</Button></>}>
-      <p className="selectable text-[13px] leading-relaxed text-ink">{goal.statement}</p>
-      <p className="mt-2 text-[12.5px] leading-relaxed text-ink-soft">归档后它不再为这个目标做事。记录和战绩都留着。</p>
-      <div className="mt-3 text-[12px] text-mute">为什么（可以不写）</div>
-      <TextInput value={note} onChange={setNote} onEnter={() => void run()} className="mt-1 w-full" autoFocus />
+      <p className="selectable text-base font-medium leading-relaxed text-ink">{goal.statement}</p>
+      <p className="mt-2 text-sm leading-relaxed text-ink-soft">归档后它不再为这个目标做事。记录和战绩都留着。</p>
+      <Label className="mt-4">为什么（可以不写）</Label>
+      <TextInput value={note} onChange={setNote} onEnter={() => void run()} className="mt-1.5 w-full" autoFocus />
     </Dialog>
   );
 }

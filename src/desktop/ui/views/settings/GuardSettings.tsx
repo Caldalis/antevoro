@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { call } from '../../bridge.ts';
-import { Button, Loading, Notice, NumberInput, Row, Section, Select, TextInput, useToast } from '../../components.tsx';
-import { CEILING_HELP, clock } from '../../format.ts';
+import { Button, FIELD, Loading, Notice, NumberInput, Row, Section, Select, TextInput } from '../../components.tsx';
+import { useToast } from '../../overlays.tsx';
+import { CEILING_HELP, clock, cx } from '../../format.ts';
 import { SaveBar, useConfigDraft, useGuardDraft, RestartHint, type GuardDraft } from './common.tsx';
 import type { GuardValues, Level } from '../../../api.ts';
 
@@ -11,7 +12,7 @@ type Attention = 'focused' | 'gap' | 'away';
 const ATTENTION: Array<{ key: Attention; label: string }> = [{ key: 'focused', label: '你专注时' }, { key: 'gap', label: '你有空档时' }, { key: 'away', label: '你不在时' }];
 
 const TimeInput = ({ value, onChange }: { value: string; onChange: (v: string) => void }) => (
-  <input type="time" value={value} onChange={(e) => { if (e.target.value) onChange(e.target.value); }} className="no-drag h-[30px] rounded-md border border-line-strong bg-paper px-2 text-[13px] tabular-nums text-ink focus:border-ink focus:outline-none" />
+  <input type="time" value={value} onChange={(e) => { if (e.target.value) onChange(e.target.value); }} className={cx(FIELD, 'tabular-nums')} />
 );
 
 function Triple({ g, field, min, max }: { g: GuardDraft; field: 'maxHandsByAttention' | 'maxNudgeTierByAttention'; min: number; max: number }) {
@@ -19,7 +20,7 @@ function Triple({ g, field, min, max }: { g: GuardDraft; field: 'maxHandsByAtten
   return (
     <div className="flex gap-4">
       {ATTENTION.map((a) => (
-        <label key={a.key} className="flex items-center gap-2 text-[12.5px] text-ink-soft">{a.label}
+        <label key={a.key} className="flex items-center gap-2 text-sm text-ink-soft">{a.label}
           <NumberInput value={v[a.key]} min={min} max={max} className="w-14" onChange={(n) => g.set(field, { ...v, [a.key]: Math.round(n) } as GuardValues[typeof field])} />
         </label>
       ))}
@@ -66,7 +67,7 @@ export function CeilingSettings() {
             <Select value={level} onChange={setLevel} className="w-44" options={(['L0', 'L1', 'L2', 'L3'] as Level[]).map((l) => ({ value: l, label: l }))} />
           </Row>
           <Row label="持续多久">
-            {duration === 'at' && <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} className="no-drag h-[30px] rounded-md border border-line-strong bg-paper px-2 text-[13px] text-ink focus:border-ink focus:outline-none" />}
+            {duration === 'at' && <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} className={cx(FIELD, 'tabular-nums')} />}
             <Select value={duration} onChange={setDuration} className="w-44" options={DURATIONS} />
           </Row>
           <Row label="为什么（可以不写）" hint="会记进它的经历，它醒来能看到">
@@ -90,7 +91,7 @@ export function RhythmSettings() {
         <Row stack label="安静时段" hint="这段时间里一律不叫醒它，你对它说话也一样：话会记下，但要等它之后醒来才看到。已经在排队的事留到时段结束。">
           <div className="space-y-2">
             {quiet.map((q, k) => (
-              <div key={k} className="flex items-center gap-2 text-[12.5px] text-ink-soft">
+              <div key={k} className="flex items-center gap-2 text-sm text-ink-soft">
                 从 <TimeInput value={q.from} onChange={(v) => g.set('quietHours', quiet.map((x, i) => (i === k ? { ...x, from: v } : x)))} />
                 到 <TimeInput value={q.to} onChange={(v) => g.set('quietHours', quiet.map((x, i) => (i === k ? { ...x, to: v } : x)))} />
                 <Button small variant="ghost" onClick={() => g.set('quietHours', quiet.filter((_, i) => i !== k))}>移除</Button>
@@ -106,8 +107,8 @@ export function RhythmSettings() {
       </Section>
 
       <Section title="预算">
-        <Row label="每天 token 上限" hint={`用完后这一天不再醒来。现在 ${g.get('dailyTokens').toLocaleString()}`}><NumberInput value={g.get('dailyTokens') / 1_000_000} min={0.1} max={100_000} className="w-24" onChange={(v) => g.set('dailyTokens', Math.round(v * 1_000_000))} /><span className="text-[12.5px] text-mute">百万</span></Row>
-        <Row label="每月 token 上限" hint={`用完后这个月不再醒来。现在 ${g.get('monthlyTokens').toLocaleString()}`}><NumberInput value={g.get('monthlyTokens') / 1_000_000} min={0.1} max={1_000_000} className="w-24" onChange={(v) => g.set('monthlyTokens', Math.round(v * 1_000_000))} /><span className="text-[12.5px] text-mute">百万</span></Row>
+        <Row label="每天 token 上限" hint={`用完后这一天不再醒来。现在 ${g.get('dailyTokens').toLocaleString()}`}><NumberInput value={g.get('dailyTokens') / 1_000_000} min={0.1} max={100_000} className="w-24" onChange={(v) => g.set('dailyTokens', Math.round(v * 1_000_000))} /><span className="text-sm text-mute">百万</span></Row>
+        <Row label="每月 token 上限" hint={`用完后这个月不再醒来。现在 ${g.get('monthlyTokens').toLocaleString()}`}><NumberInput value={g.get('monthlyTokens') / 1_000_000} min={0.1} max={1_000_000} className="w-24" onChange={(v) => g.set('monthlyTokens', Math.round(v * 1_000_000))} /><span className="text-sm text-mute">百万</span></Row>
         <Row label="每次醒来最多调用几次工具" hint="防止一次想太久">{n('maxToolCallsPerWake', 5, 1000)}</Row>
       </Section>
 
@@ -121,7 +122,7 @@ export function RhythmSettings() {
         <Row label="每天最多提几个候选目标" hint="它觉得值得做的新方向，要你点头才立">{n('maxCandidatesPerDay', 0, 50)}</Row>
         <Row label="新的小目标试用几天" hint="试用期过后它会回头看这个方向值不值">{n('minTrialDays', 1, 90)}</Row>
         <Row label="有代价的动作抽检比例" hint="撤销有代价的动作端给你之前，按这个比例先过一遍复核。不可撤销的一定复核">
-          <NumberInput value={Math.round(g.get('adversaryR2Rate') * 100)} min={0} max={100} className="w-20" onChange={(v) => g.set('adversaryR2Rate', Math.round(v) / 100)} /><span className="text-[12.5px] text-mute">%</span>
+          <NumberInput value={Math.round(g.get('adversaryR2Rate') * 100)} min={0} max={100} className="w-20" onChange={(v) => g.set('adversaryR2Rate', Math.round(v) / 100)} /><span className="text-sm text-mute">%</span>
         </Row>
       </Section>
       <SaveBar dirty={g.dirty} saving={g.saving} onSave={() => void g.save()} onDiscard={g.discard} hint="保存后立刻生效" />
@@ -139,7 +140,7 @@ export function NudgeSettings() {
     <>
       <RestartHint />
       <Section title="它怎么提醒你" hint="按打扰程度分四档，它会挑最轻的那一档。">
-        <div className="space-y-1.5 text-[12.5px] leading-relaxed text-ink-soft">
+        <div className="space-y-1.5 text-sm leading-relaxed text-ink-soft">
           <div><span className="font-medium text-ink">第 1 档</span>　只更新收件箱里的条数，不打断你</div>
           <div><span className="font-medium text-ink">第 2 档</span>　在终端里提示一行（要装终端钩子，见 运行 → 体检）</div>
           <div><span className="font-medium text-ink">第 3 档</span>　一条静默通知，或一条飞书私聊</div>

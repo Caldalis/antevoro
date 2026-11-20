@@ -1,7 +1,17 @@
 // @ts-check
 const { contextBridge, ipcRenderer } = require('electron');
 
-// 界面能碰到的全部能力：调桥接进程的方法、听它转来的事件、换主题、让系统打开三个固定位置。没有文件系统，没有 node。
+// 界面能碰到的全部能力：调桥接进程的方法、听它转来的事件、读写外观偏好、让系统打开三个固定位置。没有文件系统，没有 node。
+
+/** @type {{ prefs: { motion: boolean }, dark: boolean }} */
+const appearance = ipcRenderer.sendSync('antevoro:prefs:get');
+
+// 启动画面在页面脚本加载之前就画出来了：关了动效的话，得赶在第一帧之前告诉页面
+if (appearance.prefs.motion === false) {
+  const mark = () => { if (!document.documentElement) return false; document.documentElement.dataset.motion = 'off'; return true; };
+  if (!mark()) { const watch = new MutationObserver(() => { if (mark()) watch.disconnect(); }); watch.observe(document, { childList: true }); }
+}
+
 contextBridge.exposeInMainWorld('antevoro', {
   call: (/** @type {string} */ method, /** @type {unknown} */ params) => ipcRenderer.invoke('antevoro:call', method, params ?? null),
   onEvent: (/** @type {(e: unknown) => void} */ fn) => {
@@ -9,6 +19,7 @@ contextBridge.exposeInMainWorld('antevoro', {
     ipcRenderer.on('antevoro:event', handler);
     return () => { ipcRenderer.removeListener('antevoro:event', handler); };
   },
-  setTheme: (/** @type {string} */ mode) => ipcRenderer.invoke('antevoro:theme', mode),
+  appearance,
+  setPrefs: (/** @type {unknown} */ patch) => ipcRenderer.invoke('antevoro:prefs:set', patch),
   open: (/** @type {string} */ what) => ipcRenderer.invoke('antevoro:open', what),
 });

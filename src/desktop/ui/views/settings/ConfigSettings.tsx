@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { call } from '../../bridge.ts';
 import { useQuery } from '../../hooks.ts';
-import { Badge, Button, ListInput, Loading, Notice, NumberInput, Row, Section, Select, TextInput, Toggle, useToast } from '../../components.tsx';
+import { Badge, Button, ListInput, Loading, Notice, NumberInput, Row, Section, Select, TextInput, Toggle } from '../../components.tsx';
+import { useToast } from '../../overlays.tsx';
 import { RestartHint, SaveBar, useConfigDraft, type ConfigDraft } from './common.tsx';
 
 // 写在配置文件里的设置：模型、工作区、感知、飞书、执行范围。保存只换被改的那几行，重启后生效。
@@ -58,7 +59,7 @@ export function WorkspaceSettings() {
         <List c={c} section="workspaces" name="roots" placeholder="~/work" />
       </Section>
       <Section title={`现在找到的仓库（${repos.length}）`} hint="按已保存的工作区扫出来的">
-        {repos.length ? <div className="flex flex-wrap gap-1.5">{repos.map((r) => <Badge key={r}>{r}</Badge>)}</div> : <div className="text-[12.5px] text-mute">工作区里还没有 Git 仓库。</div>}
+        {repos.length ? <div className="flex flex-wrap gap-1.5">{repos.map((r) => <Badge key={r}>{r}</Badge>)}</div> : <div className="text-sm text-mute">工作区里还没有 Git 仓库。</div>}
       </Section>
     </Frame>
   );
@@ -81,7 +82,7 @@ export function PerceptionSettings() {
   return (
     <Frame c={c}>
       <Section title="现在的状态">
-        <div className="selectable text-[12.5px] leading-relaxed text-ink-soft">{p.data?.describe ?? '读取中…'}</div>
+        <div className="selectable text-sm leading-relaxed text-ink-soft">{p.data?.describe ?? '读取中…'}</div>
       </Section>
       <Section title="它能感觉到什么" hint="用来判断你在不在、忙不忙，好挑合适的时候提醒你。记的是哪个应用、哪个站点、窗口标题，不读窗口里的内容。">
         <Row label="感知" hint="前台是哪个应用、有没有锁屏、键鼠空闲了多久"><Bool c={c} section="perception" name="enabled" /></Row>
@@ -119,7 +120,7 @@ export function LarkSettings() {
   return (
     <Frame c={c}>
       <Section title="现在的状态" actions={<Button onClick={() => void grant()}>{missing.length ? '去授权' : '重新授权'}</Button>}>
-        <div className="selectable space-y-1 text-[12.5px] leading-relaxed text-ink-soft">{(l.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
+        <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft">{(l.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
         {missing.length > 0 && <div className="mt-2"><Notice tone="warn" title="缺授权的那一路现在不跑">点"去授权"会打开终端，按提示在飞书里点一次同意。授权完半小时内自动接上。</Notice></div>}
       </Section>
       <Section title="从飞书读什么" hint="只读，用你自己的身份。要先装好并登录 lark-cli。">

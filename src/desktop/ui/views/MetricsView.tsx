@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useQuery } from '../hooks.ts';
-import { Empty, Loading, Page, Section, Segmented, Stat } from '../components.tsx';
+import { Button, Empty, Loading, Page, Section, Segmented, Stat } from '../components.tsx';
 import { REACTION_LABEL, clock, num, percent, tokens } from '../format.ts';
 
 // 指标：全是从库里数出来的，不估计。它每天整理时读的是同一份。
@@ -17,7 +17,7 @@ export function MetricsView() {
   const totalTokens = m ? m.tokens.chief + m.tokens.hands + m.tokens.adversary + m.tokens.replay : 0;
   return (
     <Page title="指标" hint={m ? `从 ${clock(m.since)} 起` : undefined} actions={<Segmented value={range} onChange={setRange} options={RANGES} />}>
-      {q.loading && !m ? <Loading /> : !m ? <Empty title="算不出来">{q.error}</Empty> : (
+      {q.loading && !m ? <Loading /> : !m ? <Empty title="算不出来" action={<Button onClick={q.reload}>再试一次</Button>}>{q.error}</Empty> : (
         <>
           <div className="grid grid-cols-4 gap-3">
             <Stat label="每个有用决定背后的唤醒数" value={num(m.wakesPerUsefulDecision)} sub="它醒几次才换来你一次认可，越小越好" />
@@ -26,40 +26,30 @@ export function MetricsView() {
             <Stat label="点头 / 完成的事" value={num(m.nodsPerCompleted)} sub="你点几次头才完成一件事" />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-2 gap-5">
             <Section title="收件箱" hint={`放进 ${m.items.published} 条，你反应了 ${m.items.reacted} 条，${m.items.ignoredOrDropped} 条被撤掉或没人理`}>
-              {!reactions.length && <div className="py-1 text-[12.5px] text-mute">这段时间你还没反应过。</div>}
-              {reactions.map(([k, n]) => (
-                <div key={k} className="flex items-center gap-3 py-1">
-                  <div className="w-[92px] shrink-0 text-[12.5px] text-ink-soft">{k === '=k' ? '回答了问题' : REACTION_LABEL[k] ?? k}</div>
-                  <div className="h-[6px] flex-1 overflow-hidden rounded-full bg-sunken"><div className="h-full rounded-full bg-ink-soft" style={{ width: `${(n / maxReaction) * 100}%` }} /></div>
-                  <div className="w-8 shrink-0 text-right text-[12.5px] tabular-nums text-ink">{n}</div>
-                </div>
-              ))}
+              {!reactions.length && <div className="py-1 text-sm text-mute">这段时间你还没反应过。</div>}
+              {reactions.map(([k, n]) => <Bar key={k} label={k === '=k' ? '回答了问题' : REACTION_LABEL[k] ?? k} ratio={n / maxReaction} value={String(n)} />)}
             </Section>
 
             <Section title="token" hint={`合计 ${tokens(totalTokens)}`}>
-              {[['思考（心智）', m.tokens.chief], ['干活（手）', m.tokens.hands], ['复核（对手）', m.tokens.adversary], ['回放', m.tokens.replay]].map(([label, n]) => (
-                <div key={label as string} className="flex items-center gap-3 py-1">
-                  <div className="w-[92px] shrink-0 text-[12.5px] text-ink-soft">{label}</div>
-                  <div className="h-[6px] flex-1 overflow-hidden rounded-full bg-sunken"><div className="h-full rounded-full bg-ink-soft" style={{ width: `${totalTokens ? ((n as number) / totalTokens) * 100 : 0}%` }} /></div>
-                  <div className="w-12 shrink-0 text-right text-[12.5px] tabular-nums text-ink">{tokens(n as number)}</div>
-                </div>
+              {([['思考（心智）', m.tokens.chief], ['干活（手）', m.tokens.hands], ['复核（对手）', m.tokens.adversary], ['回放', m.tokens.replay]] as const).map(([label, n]) => (
+                <Bar key={label} label={label} ratio={totalTokens ? n / totalTokens : 0} value={tokens(n)} />
               ))}
             </Section>
           </div>
 
           <Section title="提醒送到了吗" hint="它按打扰程度分四档提醒你。送出去多少、你在看到后反应了多少" flush>
-            <table className="w-full text-[12.5px]">
-              <thead><tr className="border-b border-line text-left text-mute"><th className="px-4 py-2 font-normal">档位</th><th className="px-4 py-2 text-right font-normal">送出</th><th className="px-4 py-2 text-right font-normal">有反应</th><th className="px-4 py-2 text-right font-normal">反应率</th><th className="px-4 py-2 text-right font-normal">多久反应（中位数）</th></tr></thead>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-line text-left text-xs text-mute"><th className="px-4 py-2.5 font-normal">档位</th><th className="px-4 py-2.5 text-right font-normal">送出</th><th className="px-4 py-2.5 text-right font-normal">有反应</th><th className="px-4 py-2.5 text-right font-normal">反应率</th><th className="px-4 py-2.5 text-right font-normal">多久反应（中位数）</th></tr></thead>
               <tbody>
                 {m.tiers.map((t) => (
                   <tr key={t.tier} className="border-b border-line last:border-b-0">
-                    <td className="px-4 py-2 text-ink-soft">{TIER_LABEL[t.tier] ?? `第 ${t.tier} 档`}</td>
-                    <td className="px-4 py-2 text-right tabular-nums text-ink">{t.delivered}</td>
-                    <td className="px-4 py-2 text-right tabular-nums text-ink">{t.reacted}</td>
-                    <td className="px-4 py-2 text-right tabular-nums text-ink">{t.delivered ? percent(t.reacted / t.delivered) : '—'}</td>
-                    <td className="px-4 py-2 text-right tabular-nums text-ink">{t.medianDelayMin === null ? '—' : `${t.medianDelayMin} 分钟`}</td>
+                    <td className="px-4 py-2.5 text-ink-soft">{TIER_LABEL[t.tier] ?? `第 ${t.tier} 档`}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-ink">{t.delivered}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-ink">{t.reacted}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-ink">{t.delivered ? percent(t.reacted / t.delivered) : '—'}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-ink">{t.medianDelayMin === null ? '—' : `${t.medianDelayMin} 分钟`}</td>
                   </tr>
                 ))}
               </tbody>
@@ -77,5 +67,15 @@ export function MetricsView() {
         </>
       )}
     </Page>
+  );
+}
+
+function Bar({ label, ratio, value }: { label: string; ratio: number; value: string }) {
+  return (
+    <div className="flex items-center gap-3 py-1.5">
+      <div className="w-24 shrink-0 text-sm text-ink-soft">{label}</div>
+      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-fill"><div className="h-full rounded-full bg-ink-soft transition-[width] duration-500 ease-swift" style={{ width: `${ratio * 100}%` }} /></div>
+      <div className="w-12 shrink-0 text-right text-sm tabular-nums text-ink">{value}</div>
+    </div>
   );
 }
