@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import type { InboxItem } from '../shared/types.ts';
 import { parseRecipe, describeRecipe } from './landing/index.ts';
 import { localTime } from '../shared/time.ts';
@@ -11,6 +13,9 @@ export interface MenubarInput { items: InboxItem[]; more: number; held: InboxIte
 
 const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
 
+// 菜单栏上的标志（点加光标）：模板图，颜色跟着菜单栏走。插件里旧 daemon 的那一段读的是同一个文件
+const MARK = readFileSync(fileURLToPath(new URL('../../assets/menubar.png', import.meta.url))).toString('base64');
+
 // SwiftBar 一行的格式是 "标题 | 参数"：标题里不能有竖线和换行，开头不能是横线（会被当成子菜单层级）
 const clean = (s: string, max = 90): string => {
   const t = s.replace(/\s+/g, ' ').replace(/\|/g, '｜').trim().replace(/^-+/, '');
@@ -23,8 +28,8 @@ export function renderMenubar(m: MenubarInput): string {
   const act = (label: string, args: string[], terminal = false) => `--${label} | bash=${q(m.cli)} ${args.map((a, k) => `param${k + 1}=${q(a)}`).join(' ')} terminal=${terminal} refresh=true`;
   const react = (label: string, id: string, letter: string) => act(label, ['react', '--id', id, letter, '--notify']);
   if (m.halted) L.push('停 | sfimage=pause.circle.fill sfcolor=red');
-  else if (m.ambient > 0) L.push(`${m.ambient} | sfimage=tray.full.fill`);
-  else L.push('✓ | sfimage=tray sfcolor=gray');
+  else if (m.ambient > 0) L.push(`${m.ambient} | templateImage=${MARK}`);
+  else L.push(`| templateImage=${MARK}`);
   L.push('---');
   if (m.halted) L.push('紧急停止中：不唤醒、不派手、不落地 | color=red');
   if (!m.items.length) L.push('收件箱空，没什么等你');

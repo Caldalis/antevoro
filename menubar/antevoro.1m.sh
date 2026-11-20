@@ -19,9 +19,10 @@ if [[ ! -r "$menu" ]]; then
   if [[ "$line" == *"收件箱："* ]]; then
     while read -r n; do count=$((count + n)); done < <(printf '%s' "$line" | sed 's/.*收件箱：//' | grep -oE '[0-9]+')
   fi
+  mark="$(/usr/bin/base64 -i "$root/assets/menubar.png")"
   if [[ "$line" == *"紧急停止"* ]]; then echo "停 | sfimage=pause.circle.fill sfcolor=red"
-  elif (( count > 0 )); then echo "$count | sfimage=tray.full.fill"
-  else echo "✓ | sfimage=tray sfcolor=gray"; fi
+  elif (( count > 0 )); then echo "$count | templateImage=$mark"
+  else echo "| templateImage=$mark"; fi
   echo "---"
   echo "${line:-收件箱空，没什么等你}"
   echo "---"

@@ -65,12 +65,12 @@ test('投递：四档各有各的出口——0 不亮菜单栏，1 进菜单栏�
   await pub('只进收件箱的', 0);
   assert.equal(file('badge.txt'), '', '第 0 档不进菜单栏的数');
   assert.equal(file('line.txt'), '');
-  assert.match(file('menubar.txt'), /^✓ \| sfimage=tray sfcolor=gray\n---\n· \[发现\] 只进收件箱的/, '但点开菜单能看到它，带一个点表示没亮过');
+  assert.match(file('menubar.txt'), /^\| templateImage=\S+\n---\n· \[发现\] 只进收件箱的/, '但点开菜单能看到它，带一个点表示没亮过');
 
   await pub('菜单栏那档的', 1);
   assert.equal(file('badge.txt'), 'antevoro 收件箱：1 发现（antevoro inbox）\n');
   assert.equal(file('line.txt'), '', '第 1 档不进终端那一行');
-  assert.match(file('menubar.txt'), /^1 \| sfimage=tray\.full\.fill/);
+  assert.match(file('menubar.txt'), /^1 \| templateImage=\S+\n/);
 
   await pub('空档一行的', 2);
   assert.equal(file('line.txt'), '', '专注时第 2 档先到 1');
@@ -195,7 +195,7 @@ test('菜单栏：每类条目带能点的反应；R3 走终端 confirm；标题
     ],
   });
   const lines = out.split('\n');
-  assert.equal(lines[0], '4 | sfimage=tray.full.fill');
+  assert.equal(lines[0], `4 | templateImage=${readFileSync(new URL('../assets/menubar.png', import.meta.url)).toString('base64')}`, '标题行带的是 assets 里那张标志');
   assert.ok(lines.includes('[要你决定] 合并 ｜ 限流 改动'), out);
   assert.ok(lines.includes('--为什么现在：你刚提交了相关的文件 | color=gray'));
   assert.ok(lines.includes('--R1 · 机器✓ | color=gray'));

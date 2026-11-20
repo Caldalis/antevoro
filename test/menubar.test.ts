@@ -10,7 +10,7 @@ import { tmp } from './support/tmp.ts';
 
 const PLUGIN = fileURLToPath(new URL('../menubar/antevoro.1m.sh', import.meta.url));
 const MENU = [
-  '2 | sfimage=tray.full.fill', '---',
+  '2 | templateImage=iVBORw0KGgo=', '---',
   '[要你决定] 合并限流改动',
   '--同意 | bash="/x/antevoro" param1="react" param2="--id" param3="item-a" param4="Y" param5="--notify" terminal=false refresh=true',
   '--确认执行 | bash="/x/antevoro" param1="confirm" param2="item-b" terminal=true refresh=true',
@@ -56,6 +56,9 @@ test('菜单栏插件：旧 daemon 没有渲染菜单时退回只读 badge.txt',
   const h = home();
   writeFileSync(join(h, 'state', 'badge.txt'), 'antevoro 收件箱：1 要你决定，2 发现（antevoro inbox）\n');
   const out = run(h);
-  assert.match(out, /^3 \| sfimage=tray\.full\.fill\n---\nantevoro 收件箱：1 要你决定，2 发现/);
+  const mark = readFileSync(new URL('../assets/menubar.png', import.meta.url)).toString('base64');
+  assert.ok(out.startsWith(`3 | templateImage=${mark}\n---\nantevoro 收件箱：1 要你决定，2 发现`), out.slice(0, 120));
   assert.match(out, /打开收件箱 \| bash=".*bin\/antevoro" param1=inbox terminal=true/);
+  writeFileSync(join(h, 'state', 'badge.txt'), '');
+  assert.ok(run(h).startsWith(`| templateImage=${mark}\n---\n收件箱空，没什么等你`), '没东西等的时候只有标志，不带数');
 });

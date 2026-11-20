@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/cover-dark.svg">
+  <img src="assets/cover-light.svg" alt="antevoro">
+</picture>
+
 # Antevoro
 
 常驻在 Mac 上的主动助手。它盯着你的项目，把能做的事先准备好，放进收件箱等你点头；你同意了才动手，动了手还能撤销。

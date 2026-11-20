@@ -8,6 +8,7 @@ const { startBridge, ROOT } = require('./bridge.cjs');
 // 所有数据经桥接进程（bridge/main.ts）来，壳只转发。
 
 const UI = path.join(ROOT, 'dist', 'desktop', 'index.html');
+const ICON = path.join(ROOT, 'assets', 'icon.png');
 
 /** @type {BrowserWindow | null} */
 let win = null;
@@ -51,6 +52,8 @@ ipcMain.handle('antevoro:open', async (_e, what) => {
 app.setName('Antevoro');
 app.whenReady().then(() => {
   if (!existsSync(UI)) { console.error(`界面还没构建：先运行 pnpm desktop:build（找不到 ${UI}）`); app.exit(1); return; }
+  // 没打包成 .app，Dock 里默认是 Electron 的图标，换成自己的
+  if (app.dock && existsSync(ICON)) app.dock.setIcon(ICON);
   createWindow();
   app.on('activate', () => { if (!win) createWindow(); });
 });
