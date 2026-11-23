@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { localTime } from '../shared/time.ts';
 import { resolve } from 'node:path';
 import type { AppServer } from '../codex/appserver.ts';
-import type { ToolRequestUserInputParams, ToolRequestUserInputResponse } from '../codex/types.ts';
+import type { ToolRequestUserInputParams, ToolRequestUserInputResponse, DynamicToolCallParams, DynamicToolCallResponse } from '../codex/types.ts';
 import { permissionConfig } from '../codex/permissions.ts';
 import type { Store } from '../store/repo.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
@@ -22,6 +22,9 @@ import { TokenMeter } from './tokens.ts';
 import { detectVerifyCommand, runVerification, describeVerification } from './verify.ts';
 import { HALT_DENIAL } from './halt.ts';
 import type { Events } from './events.ts';
+import type { WebPort } from './web/index.ts';
+import type { ToolResult } from './tools/types.ts';
+import { SEARCH_SPEC, FETCH_SPEC } from './tools/web.ts';
 
 // 手（architecture-v3 §6）：心智下发的目标，不是步骤。每只手一条 app-server 线程、一个 worktree，异步，完成即信号。
 // 同一目标之前的手的报告写进任务提示，所以它记得试过什么（fresh_thread 的手不带：投机的几种做法互不读对方）；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
@@ -44,6 +47,7 @@ export interface HandsDeps {
   halted?: () => boolean;      // 紧急停止中不派手
   log: (line: string) => void;
   events?: Events;             // 手的状态变化推给订阅的壳
+  web?: WebPort;               // 手的 web_search、web_fetch（D76）：和心智同一套，记账写手的 id
 }
 
 const LAUNCH_TIMEOUT_MS = 10 * 60_000;      // 派出之后起线程、装依赖的上限。跑起来之后按"没进展"判超时（守卫 handStallMinutes），不再按总时长
@@ -149,6 +153,7 @@ export class HandManager implements HandsPort {
       cwd, approvalPolicy: 'never', ephemeral: false,
       permissions: 'hand', config: { ...permissionConfig(perms), 'shell_environment_policy.set': handEnv() },
       developerInstructions: readFileSync(this.d.charterPath, 'utf8'),
+      ...(this.d.web ? { dynamicTools: [SEARCH_SPEC, FETCH_SPEC] } : {}),
     });
     const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote, fresh);
     const r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
@@ -210,6 +215,23 @@ export class HandManager implements HandsPort {
   }
 
   // 手问人：没有人在场。让它按假设继续，问题写进报告（§6.4）。
+  // 手的联网工具：派的时候关了网的手不给（它多半在处理不可信内容，查询词也是一条往外的路）
+  async onToolCall(p: DynamicToolCallParams): Promise<DynamicToolCallResponse | null> {
+    const hand = this.d.store.findHandByThread(p.threadId);
+    if (!hand) return null;
+    this.lastActivity.set(hand.id, Date.now());
+    const a = (p.arguments ?? {}) as Record<string, unknown>;
+    const s = (v: unknown) => (typeof v === 'string' ? v : null);
+    const n = (v: unknown) => (typeof v === 'number' ? v : null);
+    let r: ToolResult;
+    if (!this.d.web) r = { ok: false, rejected: '联网没有接上' };
+    else if (!hand.network) r = { ok: false, rejected: '这只手派出来时关了网，联网工具不可用' };
+    else if (p.tool === 'web_search') r = await this.d.web.search({ query: s(a.query) ?? '', want: s(a.want) }, { kind: 'hand', ref: hand.id });
+    else if (p.tool === 'web_fetch') r = await this.d.web.fetch({ url: s(a.url) ?? '', max_chars: n(a.max_chars), offset: n(a.offset), links: a.links === true }, { kind: 'hand', ref: hand.id });
+    else r = { ok: false, rejected: `没有叫 ${p.tool} 的工具` };
+    return { contentItems: [{ type: 'inputText', text: JSON.stringify(r) }], success: true };
+  }
+
   onUserInputRequest(params: ToolRequestUserInputParams): ToolRequestUserInputResponse {
     const answers: ToolRequestUserInputResponse['answers'] = {};
     for (const q of params.questions) {

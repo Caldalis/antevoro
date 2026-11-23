@@ -7,7 +7,9 @@ import type {
   ToolCallRecord, Hand, WakeRecord,
 } from '../shared/types.ts';
 
-const SCHEMA_VERSION = 13;
+export interface WebCallRow { id: string; ts: string; byKind: 'chief' | 'hand'; byRef: string | null; kind: 'search' | 'fetch'; input: string; status: 'ok' | 'error' | 'rejected'; cached: boolean; detail: Record<string, unknown>; content: string | null; tokens: number; ms: number }
+
+const SCHEMA_VERSION = 14;   // v14：web_calls（联网的账，新表，无需迁移）
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -650,6 +652,46 @@ export class Store {
 
   pruneActivity(beforeMinute: string): number {
     return this.db.prepare('DELETE FROM activity WHERE minute < ?').run(beforeMinute).changes;
+  }
+
+  // ---- 联网的账（D76）----
+  insertWebCall(r: WebCallRow): void {
+    this.db.prepare('INSERT INTO web_calls (id, ts, by_kind, by_ref, kind, input, status, cached, detail, content, tokens, ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(r.id, r.ts, r.byKind, r.byRef, r.kind, r.input, r.status, r.cached ? 1 : 0, JSON.stringify(r.detail), r.content, r.tokens, r.ms);
+  }
+
+  // 只看元数据时不带全文：一页正文可能几十万字
+  listWebCalls(o: { limit?: number; since?: string; byRef?: string; withContent?: boolean } = {}): WebCallRow[] {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (o.since) { where.push('ts >= ?'); args.push(o.since); }
+    if (o.byRef) { where.push('by_ref = ?'); args.push(o.byRef); }
+    const cols = o.withContent ? '*' : 'id, ts, by_kind, by_ref, kind, input, status, cached, detail, NULL AS content, tokens, ms';
+    return (this.db.prepare(`SELECT ${cols} FROM web_calls ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ts DESC, rowid DESC LIMIT ?`).all(...args, o.limit ?? 50) as any[]).map((r) => this.rowToWebCall(r));
+  }
+
+  getWebCall(id: string): WebCallRow | null {
+    const r = this.db.prepare('SELECT * FROM web_calls WHERE id = ?').get(id) as any;
+    return r ? this.rowToWebCall(r) : null;
+  }
+
+  // 回放：原唤醒里同一次查询（同一个查询词或网址）那一条
+  findWebCall(byRef: string, kind: 'search' | 'fetch', input: string): WebCallRow | null {
+    const r = this.db.prepare(`SELECT * FROM web_calls WHERE by_ref = ? AND kind = ? AND input = ? AND status = 'ok' ORDER BY ts LIMIT 1`).get(byRef, kind, input) as any;
+    return r ? this.rowToWebCall(r) : null;
+  }
+
+  // 占当天上限的：真的发出去了的（被拒的、命中缓存的不算）
+  countWebCallsSince(ts: string): number {
+    return (this.db.prepare(`SELECT COUNT(*) c FROM web_calls WHERE ts >= ? AND status != 'rejected' AND cached = 0`).get(ts) as { c: number }).c;
+  }
+
+  pruneWebCalls(before: string): number {
+    return this.db.prepare('DELETE FROM web_calls WHERE ts < ?').run(before).changes;
+  }
+
+  private rowToWebCall(r: any): WebCallRow {
+    return { id: r.id, ts: r.ts, byKind: r.by_kind, byRef: r.by_ref, kind: r.kind, input: r.input, status: r.status, cached: !!r.cached, detail: JSON.parse(r.detail || '{}'), content: r.content ?? null, tokens: r.tokens, ms: r.ms };
   }
 
   listAttention(limit: number): AttentionEntry[] {

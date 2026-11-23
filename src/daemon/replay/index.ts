@@ -8,7 +8,7 @@ import type { Guard } from '../guard.ts';
 import type { AntevoroConfig } from '../../shared/config.ts';
 import type { ToolCallRecord } from '../../shared/types.ts';
 import { commandRun, type CommandRun } from '../chief.ts';
-import { CHIEF_TOOL_SPECS, chiefToolsHash, gateToolCall, validateToolArgs } from '../tools/index.ts';
+import { CHIEF_TOOL_SPECS, chiefToolsHash, gateToolCall, validateToolArgs, countsTowardCap } from '../tools/index.ts';
 import { TokenMeter } from '../tokens.ts';
 import { readOnlyThread } from '../worktree.ts';
 import { DryRun, type AnswerFrom } from './dryrun.ts';
@@ -204,7 +204,7 @@ export class Replay {
       result = ans.result; from = ans.from;
       if (p.tool === 'sleep' && (ans.result as { ok: boolean }).ok) a.ctx.asleep = true;
     }
-    a.ctx.toolCallCount++;
+    if (countsTowardCap(p.tool)) a.ctx.toolCallCount++;
     const ok = (result as { ok?: boolean }).ok !== false;
     a.calls.push({ ts: new Date().toISOString(), tool: p.tool, args, outcome: ok ? 'accepted' : 'rejected', from, result });
     return { contentItems: [{ type: 'inputText', text: JSON.stringify(result) }], success: true };

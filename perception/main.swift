@@ -7,6 +7,7 @@ import AppKit
 import Foundation
 import CoreGraphics
 import ApplicationServices
+import PDFKit
 
 struct Options {
   var sampleMs = 5000
@@ -16,6 +17,7 @@ struct Options {
   var grantBrowser = false
   var grantAccessibility = false
   var desktop: String? = nil
+  var pdfText: String? = nil
 }
 var opts = Options()
 var args = Array(CommandLine.arguments.dropFirst())
@@ -29,6 +31,7 @@ while !args.isEmpty {
   case "--no-titles": opts.titles = false
   case "--grant-accessibility": opts.grantAccessibility = true
   case "--desktop": if let v = args.first { opts.desktop = v; args.removeFirst() }
+  case "--pdf-text": if let v = args.first { opts.pdfText = v; args.removeFirst() }
   default: break
   }
 }
@@ -140,6 +143,12 @@ func grantBrowsers() {
   var states: [String: String] = [:]
   for b in browsers.keys where NSWorkspace.shared.urlForApplication(withBundleIdentifier: b) != nil { states[b] = permissionCache[b] ?? "unknown" }
   emit("browsers", ["browsers": states])
+}
+// web_fetch 抓到的 PDF：PDFKit 取文字，打印到 stdout。不碰任何权限
+if let p = opts.pdfText {
+  guard let doc = PDFDocument(url: URL(fileURLWithPath: p)) else { FileHandle.standardError.write("not a pdf\n".data(using: .utf8)!); exit(2) }
+  out.write((doc.string ?? "").data(using: .utf8)!)
+  exit(0)
 }
 if opts.grantBrowser { grantBrowsers(); exit(0) }
 if opts.grantAccessibility { let r = axPrompt(); emit("grant", ["what": "accessibility", "result": r ? "granted" : "prompted"]); exit(0) }

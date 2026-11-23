@@ -127,7 +127,12 @@ export interface ConfigData {
   nudge: { tier3: 'lark' | 'notification'; lark_chat_id: string; lark_user_id: string };
   hands: { network_proxy: boolean; allow_unix_sockets: string[] };
   landing: { allowed_hosts: string[]; allowed_apps: string[]; takeover_after_min: number };
+  web: { enabled: boolean; blocked_domains: string[]; max_calls_per_day: number };
 }
+
+// 联网的账（D76）：心智与手查过什么、读过哪些网页
+export interface WebCallView { id: string; ts: string; by: 'chief' | 'hand'; ref: string | null; kind: 'search' | 'fetch'; input: string; status: 'ok' | 'error' | 'rejected'; cached: boolean; why: string | null; title: string | null; sources: number; via: string | null; ms: number }
+export interface WebData { enabled: boolean; usedToday: number; cap: number; calls: WebCallView[] }
 
 export type ConfigValue = string | number | boolean | string[];
 export interface ConfigChange { section: string; key: string; value: ConfigValue | null }   // null：删掉这一行，回到默认
@@ -170,6 +175,8 @@ export interface Methods {
   'halt': { params: { why: string }; result: ActionResult };
   'resume': { params: null; result: ActionResult };
   'config.get': { params: null; result: ConfigData };
+  'web.get': { params: null; result: WebData };
+  'web.show': { params: { id: string }; result: { text: string } | null };
   'config.set': { params: { changes: ConfigChange[] }; result: ConfigData };
   'secrets.list': { params: null; result: SecretRow[] };
   'secrets.set': { params: { name: string; value: string }; result: SecretRow[] };

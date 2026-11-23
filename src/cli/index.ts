@@ -7,6 +7,7 @@ import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
 import { subscribe } from './client.ts';
 import { openStore, ask } from './shared.ts';
+import { webCmd } from './web.ts';
 import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
 import { tell } from './tell.ts';
 import { launchDesktop } from './desktop.ts';
@@ -450,6 +451,7 @@ switch (command) {
   case 'tools': tools(); break;
   case 'replay': await replay([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'triggers': triggers(); break;
+  case 'web': webCmd(sub, rest); break;
   default:
     console.log(`antevoro
 
@@ -471,6 +473,7 @@ switch (command) {
   perception [grant-browser|grant-accessibility]  感知助手的状态；grant-browser 给浏览器标签授权，grant-accessibility 给窗口标题与 agent 配方授辅助功能权限（会弹系统框的两个时刻）
   lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
   stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume
+  web [n] / web show <id>  心智与手查过什么、读过哪些网页（查询词与网址逐条记账）；show 看结果全文
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）
   overview                总览一页：目标与战绩、手、收件箱、下次会醒、近 7 天的账、工作区
   doctor                  体检：密钥、网关、常驻、socket、梯子每一档的接线、钩子挂载、菜单栏读者、工作区，断了的给出接上的命令

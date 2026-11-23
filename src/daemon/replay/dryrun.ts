@@ -12,6 +12,7 @@ import { parseRecipe, type Recipe } from '../landing/index.ts';
 import { reviewMemory } from '../memory-review.ts';
 import { introspect } from '../introspection.ts';
 import { DEFAULT_GUARD } from '../../shared/types.ts';
+import { searchResult, fetchResult, pageFromRow } from '../web/index.ts';
 
 // 回放的 dry-run 应答（architecture-v3 §11）：daemon 从记录应答，不执行。
 // 同名工具按原顺序取下一条记录：accepted 且完整就原样回；rejected 只有参数一模一样才回同样的拒绝（拒绝理由跟参数绑着）。
@@ -24,6 +25,7 @@ export type AnswerFrom = 'record' | 'live' | 'synth';
 export interface Answer { result: ToolResult; from: AnswerFrom }
 
 const READ_TOOLS = new Set(['recall', 'hand_status', 'introspect']);
+const WEB_TOOLS = new Set(['web_search', 'web_fetch']);
 
 export class DryRun {
   private recorded: ToolCallRecord[];
@@ -48,8 +50,9 @@ export class DryRun {
     const same = rec ? JSON.stringify(rec.args) === JSON.stringify(args) : false;
     const intact = rec ? !isTruncated(rec.result) : false;
     let a: Answer;
-    const constrained = READ_TOOLS.has(tool) ? null : this.constraints(tool, args);
-    if (constrained) a = { result: constrained, from: 'synth' };
+    const constrained = READ_TOOLS.has(tool) || WEB_TOOLS.has(tool) ? null : this.constraints(tool, args);
+    if (WEB_TOOLS.has(tool)) a = rec && intact && same ? { result: rec.result as ToolResult, from: 'record' } : this.web(tool, args);
+    else if (constrained) a = { result: constrained, from: 'synth' };
     else if (rec && intact && rec.outcome === 'accepted' && (same || !READ_TOOLS.has(tool))) a = { result: rec.result as ToolResult, from: 'record' };
     else if (rec && intact && rec.outcome !== 'accepted' && same) a = { result: rec.result as ToolResult, from: 'record' };
     else if (READ_TOOLS.has(tool)) a = { result: this.live(tool, args), from: 'live' };
@@ -124,6 +127,18 @@ export class DryRun {
     }
     const hands = [...this.synthHands.values(), ...this.store.listHands({ limit: 50 }).filter((h) => !h.startedAt || h.startedAt <= at || h.wakeId === this.wakeId).map((h) => this.asThen(h))].slice(0, 10);
     return { ok: true, hands: hands.map((h) => ({ id: h.id, goalId: h.goalId, repo: h.repo, state: h.state, what: h.what, startedAt: h.startedAt, finishedAt: h.finishedAt, changes: summarizeChanges(h.changes as never), risk: (h.risk as { level?: string } | null)?.level ?? null, verified: h.verification ? (h.verification as { ok: boolean }).ok : null, tokensUsed: h.tokensUsed, disposed: h.disposed })) };
+  }
+
+  // 联网不重跑：原唤醒里查过同一个词、抓过同一个网址，就把当时记下的全文原样给（翻页、要链接按这次的参数切）；没查过的不联网
+  private web(tool: string, a: Record<string, unknown>): Answer {
+    const kind = tool === 'web_search' ? 'search' : 'fetch';
+    let input = String((kind === 'search' ? a.query : a.url) ?? '').trim();
+    if (kind === 'fetch') { try { const u = new URL(input); u.hash = ''; input = u.toString(); } catch { /* 原样找 */ } }
+    const row = this.store.findWebCall(this.wakeId, kind, input);
+    const page = row ? pageFromRow(row) : null;
+    if (row && kind === 'search') return { result: searchResult(row), from: 'record' };
+    if (page) return { result: fetchResult(page, a as { url: string }), from: 'record' };
+    return { result: { ok: false, rejected: '回放不联网：原唤醒没有查过这个，拿不到结果' }, from: 'synth' };
   }
 
   // 原唤醒结束之后才停的手，当时还在跑

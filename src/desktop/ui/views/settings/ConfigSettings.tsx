@@ -2,10 +2,11 @@ import { useState } from 'react';
 import { call } from '../../bridge.ts';
 import { useQuery } from '../../hooks.ts';
 import { Badge, Button, ListInput, Loading, Notice, NumberInput, Row, Section, Select, TextInput, Toggle } from '../../components.tsx';
-import { useToast } from '../../overlays.tsx';
+import { Dialog, useToast } from '../../overlays.tsx';
+import { clock } from '../../format.ts';
 import { RestartHint, SaveBar, useConfigDraft, type ConfigDraft } from './common.tsx';
 
-// 写在配置文件里的设置：模型、工作区、感知、飞书、执行范围。保存只换被改的那几行，重启后生效。
+// 写在配置文件里的设置：模型、工作区、感知、飞书、联网、执行范围。保存只换被改的那几行，重启后生效。
 
 const EFFORT = [{ value: '', label: '默认' }, { value: 'low', label: '低' }, { value: 'medium', label: '中' }, { value: 'high', label: '高' }, { value: 'xhigh', label: '最高' }];
 const ROLES: Array<{ key: 'chief' | 'hand' | 'adversary'; label: string; hint: string }> = [
@@ -155,6 +156,51 @@ export function ReachSettings() {
           <List c={c} section="hands" name="allow_unix_sockets" placeholder="~/.docker/run" />
         </Row>
       </Section>
+    </Frame>
+  );
+}
+
+const WEB_STATUS: Record<string, string> = { error: '失败', rejected: '被拒' };
+
+// 联网：心智与手的 web_search、web_fetch。查询词与网址都记着，下面能逐条看
+export function WebSettings() {
+  const c = useConfigDraft();
+  const w = useQuery('web.get', null, ['wake', 'hands']);
+  const [open, setOpen] = useState<string | null>(null);
+  const shown = useQuery('web.show', { id: open ?? '' });
+  const on = !!c.get<boolean>('web', 'enabled');
+  const calls = w.data?.calls ?? [];
+  return (
+    <Frame c={c}>
+      <Section title="联网" hint="它想事情和派出去干活时都能上网查：搜索经模型服务自带的搜索，读网页在这台电脑上做。只读网页，不登录、不带你的任何账号；本机和内网地址不连。">
+        <Row label="允许联网"><Bool c={c} section="web" name="enabled" /></Row>
+        <Row label="每天最多查几次" hint="思考和干活加起来，真发出去的才算">
+          <NumberInput value={c.get<number>('web', 'max_calls_per_day') ?? 400} min={1} max={5000} onChange={(v) => c.set('web', 'max_calls_per_day', Math.round(v))} />
+        </Row>
+      </Section>
+      <Section title="不去的网站" hint="按域名挡，example.com 也挡它的子域名。搜索结果里这些网站的来源会被去掉。">
+        <List c={c} section="web" name="blocked_domains" placeholder="example.com" />
+      </Section>
+      <Section title={`查过什么${w.data ? `（今天 ${w.data.usedToday} / ${w.data.cap}）` : ''}`} hint="搜索词和网址由它自己生成，会离开这台电脑，全部记在这里。点一条看结果原文。">
+        {!on && <div className="mb-2 text-sm text-mute">联网关着：它查不了，下面是以前的记录。</div>}
+        {calls.length ? (
+          <div className="selectable -mx-2 max-h-96 overflow-auto">
+            {calls.map((r) => (
+              <button key={r.id} type="button" onClick={() => setOpen(r.id)} className="no-drag flex w-full items-baseline gap-3 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-150 hover:bg-hover">
+                <span className="w-24 shrink-0 tabular-nums text-faint">{clock(r.ts)}</span>
+                <span className="w-10 shrink-0 text-mute">{r.by === 'chief' ? '思考' : '干活'}</span>
+                <span className="min-w-0 flex-1 truncate text-ink-soft">{r.kind === 'search' ? `搜「${r.input}」` : `读 ${r.input}`}</span>
+                <span className="shrink-0 text-xs text-faint">{r.status !== 'ok' ? `${WEB_STATUS[r.status]}${r.why ? `：${r.why.slice(0, 24)}` : ''}` : r.kind === 'search' ? `${r.sources} 个来源` : r.cached ? '缓存' : r.via === 'provider' ? '经服务' : ''}</span>
+              </button>
+            ))}
+          </div>
+        ) : <div className="text-sm text-mute">还没有联网记录。</div>}
+      </Section>
+      {open && (
+        <Dialog title="联网记录" wide onClose={() => setOpen(null)}>
+          {shown.loading ? <Loading /> : <pre className="selectable max-h-[60vh] overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-ink-soft">{shown.data?.text ?? '找不到这一条'}</pre>}
+        </Dialog>
+      )}
     </Frame>
   );
 }

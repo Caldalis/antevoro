@@ -10,6 +10,7 @@ import { publish, askUser, holdItem, dropItem, nudgeItem } from './inbox.ts';
 import { requestGuardChange } from './guard.ts';
 import { introspect } from './introspect.ts';
 import { screenshot } from './screenshot.ts';
+import { webSearch, webFetch } from './web.ts';
 
 // 心智的工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
 export const CHIEF_TOOLS: ToolDef[] = [
@@ -21,6 +22,7 @@ export const CHIEF_TOOLS: ToolDef[] = [
   requestGuardChange,
   introspect,
   screenshot,
+  webSearch, webFetch,
 ];
 
 export const CHIEF_TOOL_SPECS: DynamicToolSpec[] = CHIEF_TOOLS.map((t) => t.spec);
@@ -32,11 +34,14 @@ const ajv = new Ajv({ allErrors: true, strict: false, coerceTypes: false });
 const validators = new Map(CHIEF_TOOLS.map((t) => [t.spec.name, ajv.compile(t.spec.inputSchema as object)]));
 const byName = new Map(CHIEF_TOOLS.map((t) => [t.spec.name, t]));
 
+// 联网另有每天的次数上限（[web] max_calls_per_day），不占一次唤醒的工具调用上限：查一个问题读二三十页是常事，不该把它截在半路
+export const countsTowardCap = (tool: string): boolean => tool !== 'web_search' && tool !== 'web_fetch';
+
 // 门禁：工具存在、sleep 之后不再执行、一次唤醒的调用上限。回放的 dry-run 也走这一套
 export function gateToolCall(tool: string, ctx: { asleep: boolean; toolCallCount: number; guard: Pick<ToolContext['guard'], 'maxToolCallsPerWake'> }): string | null {
   if (!byName.has(tool)) return `没有叫 ${tool} 的工具`;
   if (ctx.asleep && tool !== 'sleep') return '你已经调过 sleep，这次唤醒结束了；不再执行工具';
-  if (ctx.toolCallCount >= ctx.guard.maxToolCallsPerWake && tool !== 'sleep') return `这次唤醒的工具调用已到上限 ${ctx.guard.maxToolCallsPerWake}（守卫 maxToolCallsPerWake）。请调 sleep 收尾，说明你本来还想做什么`;
+  if (ctx.toolCallCount >= ctx.guard.maxToolCallsPerWake && tool !== 'sleep' && countsTowardCap(tool)) return `这次唤醒的工具调用已到上限 ${ctx.guard.maxToolCallsPerWake}（守卫 maxToolCallsPerWake）。请调 sleep 收尾，说明你本来还想做什么`;
   return null;
 }
 
@@ -69,7 +74,7 @@ export async function dispatchToolCall(params: DynamicToolCallParams, ctx: ToolC
     }
   }
   if (result.ok === false && outcome !== 'failed') outcome = 'rejected';
-  ctx.toolCallCount++;
+  if (countsTowardCap(params.tool)) ctx.toolCallCount++;
   ctx.store.insertToolCall({
     id: `tc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
     wakeId: ctx.wakeId, ts: ctx.now().toISOString(), tool: params.tool, args, outcome,

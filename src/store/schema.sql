@@ -265,3 +265,21 @@ CREATE TABLE IF NOT EXISTS activity (
 );
 CREATE INDEX IF NOT EXISTS idx_activity_minute ON activity(minute);
 
+
+-- 联网的账（D76）：心智与手的每一次搜索、抓取，查询词与网址全部可查；结果全文留着给回放，保留 [web] retention_days
+CREATE TABLE IF NOT EXISTS web_calls (
+  id TEXT PRIMARY KEY,
+  ts TEXT NOT NULL,
+  by_kind TEXT NOT NULL CHECK(by_kind IN ('chief', 'hand')),
+  by_ref TEXT,
+  kind TEXT NOT NULL CHECK(kind IN ('search', 'fetch')),
+  input TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('ok', 'error', 'rejected')),
+  cached INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '{}',
+  content TEXT,
+  tokens INTEGER NOT NULL DEFAULT 0,
+  ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_web_calls_ts ON web_calls(ts DESC);
+CREATE INDEX IF NOT EXISTS idx_web_calls_ref ON web_calls(by_ref);

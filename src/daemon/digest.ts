@@ -38,6 +38,7 @@ export interface DigestInput {
   memoryReview?: MemoryReview | null;       // 整理时：记忆的账（memory-review.ts）
   introspection?: Introspection | null;     // 整理时：自省的账（introspection.ts）
   lark?: LarkSnapshot | null;               // 飞书：日程、正在开的会、@ 信号的状态
+  web?: { enabled: boolean; used: number; cap: number } | null;   // 联网今天用了多少（心智与手合计）
 }
 
 export function renderDigest(store: Store, d: DigestInput): string {
@@ -162,6 +163,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   L.push('');
 
   L.push('## 预算与守卫');
+  if (d.web) L.push(d.web.enabled ? `联网今天用了 ${d.web.used} / ${d.web.cap} 次（心智与手合计）。` : '联网被用户关掉了：web_search、web_fetch 会被拒。');
   L.push(`今日 token ${fmt(d.guardCtx.dayTokensUsed)} / ${fmt(d.guard.dailyTokens)}；本月 ${fmt(d.guardCtx.monthTokensUsed)} / ${fmt(d.guard.monthlyTokens)}；本小时唤醒 ${d.guardCtx.wakesThisHour} / ${d.guard.maxChiefWakesPerHour}；这次唤醒最多 ${d.guard.maxToolCallsPerWake} 次工具调用。`);
   const triggers = store.listTriggers({ state: 'active' });
   const mine = triggers.filter((t) => t.by === 'chief' && isLive(t, d.now.getTime()));

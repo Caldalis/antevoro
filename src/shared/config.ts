@@ -15,6 +15,10 @@ export const DEFAULT_EXCLUDED_APPS = ['1Password', 'Bitwarden', 'Passwords', 'Ke
 // 飞书信号源（阶段 III 第三批，经 lark-cli 用户身份只读）：日程给结构性预见，会议给注意状态，@ 你给心智订阅。缺 scope 就那一路不跑并在收件箱说明
 export interface LarkConfig { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; calendarLookaheadHours: number; calendarEveryMin: number; meetingsEverySec: number; mentionsEveryMin: number }
 
+// 联网（D76）：心智与手的 web_search、web_fetch。搜索经模型提供方托管的搜索，抓取在本机（只 GET、不带凭据、不连私网）；
+// 黑名单按域名后缀；每天的次数上限算心智与手加起来、真发出去的；search_model 不填用手的模型
+export interface WebConfig { enabled: boolean; blockedDomains: string[]; maxCallsPerDay: number; searchModel: string | null; searchProvider: string | null; retentionDays: number }
+
 export interface AntevoroConfig {
   home: string;
   models: { chief: ModelRole; hand: ModelRole; adversary: ModelRole };
@@ -23,6 +27,7 @@ export interface AntevoroConfig {
   nudge: NudgeConfig;
   perception: PerceptionConfig;
   lark: LarkConfig;
+  web: WebConfig;
   hands: { networkProxy: boolean; allowUnixSockets: string[] };   // 手的网络经沙箱代理（D62）；要给手开 Docker 之类的 unix socket 自己列
   landing: { allowedHosts: string[]; allowedApps: string[]; takeoverAfterMin: number };   // http 配方允许请求的主机、agent 配方允许操作的应用（bundle id），空即一律拒；agent 配方在你离开多少分钟后才动手
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
@@ -52,6 +57,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   const hands = obj(raw.hands);
   const landing = obj(raw.landing);
   const lark = obj(raw.lark);
+  const web = obj(raw.web);
   const num = (v: TomlValue | undefined, min: number, fallback: number): number => (typeof v === 'number' && v >= min ? v : fallback);
   const guard: Record<string, number | string> = {};
   for (const [k, v] of Object.entries(obj(raw.guard))) {
@@ -79,6 +85,10 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
     lark: {
       enabled: lark.enabled !== false, calendar: lark.calendar !== false, meetings: lark.meetings !== false, mentions: lark.mentions !== false,
       calendarLookaheadHours: num(lark.calendar_lookahead_hours, 1, 36), calendarEveryMin: num(lark.calendar_every_min, 1, 15), meetingsEverySec: num(lark.meetings_every_sec, 30, 120), mentionsEveryMin: num(lark.mentions_every_min, 1, 5),
+    },
+    web: {
+      enabled: web.enabled !== false, blockedDomains: strs(web.blocked_domains), maxCallsPerDay: num(web.max_calls_per_day, 1, 400),
+      searchModel: str(web.search_model) ?? null, searchProvider: str(web.search_provider) ?? null, retentionDays: num(web.retention_days, 1, 30),
     },
     hands: { networkProxy: hands.network_proxy !== false, allowUnixSockets: strs(hands.allow_unix_sockets) },
     landing: { allowedHosts: strs(landing.allowed_hosts), allowedApps: strs(landing.allowed_apps), takeoverAfterMin: Math.min(120, num(landing.takeover_after_min, 0, 3)) },

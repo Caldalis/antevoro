@@ -22,7 +22,8 @@ import { buildSnapshot } from './snapshot.ts';
 import { codexShellRunner, larkCliRunner, type Executors } from './landing/index.ts';
 import { Adversary } from './adversary.ts';
 import { Replay } from './replay/index.ts';
-import { Perception } from './perception.ts';
+import { Perception, pdfText } from './perception.ts';
+import { Web } from './web/index.ts';
 import { SidecarManager } from './sidecar.ts';
 import { Reachability, gatewayFrom } from './reachability.ts';
 import { isDarkWake, displayHeldAwake } from './power.ts';
@@ -81,6 +82,7 @@ export class Daemon {
   private copies: CopyManager;
   private sidecars: SidecarManager;
   private perception: Perception;
+  private web: Web;
   private gateway: Reachability | null;
   private lastWakeFromSleep = 0;
   private lastTickAt = Date.now();                  // 上一拍真正跑过的时刻；暗醒的拍不算
@@ -128,6 +130,7 @@ export class Daemon {
     this.copies = new CopyManager(join(this.home, 'copies'), () => this.workspace.repos().map((r) => r.path));
     this.sidecars = new SidecarManager(join(this.home, 'sidecars'), () => this.workspace.repos().map((r) => r.path));
     this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms, '感知'), events: this.events });
+    this.web = new Web({ home: this.home, config: this.cfg.web, store: this.store, searchModel: this.cfg.models.hand, pdfText: (file) => pdfText(this.perception.helperPath(), file), log: this.log });
     const gw = gatewayFrom(join(this.home, 'codex', 'config.toml'));
     this.gateway = gw ? new Reachability(gw.host, gw.port) : null;
     this.waker = new Waker({
@@ -160,7 +163,7 @@ export class Daemon {
     this.chief = new Chief({
       store: this.store, memory: this.memory, guard: this.guard, appServer: this.appServer, config: this.cfg,
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
-      wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, log: this.log,
+      wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, web: this.web, log: this.log,
     });
     this.chief.on('started', (e: { wakeId: string; reasons: string[]; flags: Record<string, boolean | undefined> }) => this.events.emit('wake', { phase: 'started', wakeId: e.wakeId, reasons: e.reasons, flags: e.flags }));
     this.chief.on('trouble', (e: { wakeId: string; message: string }) => this.events.emit('wake', { phase: 'trouble', wakeId: e.wakeId, message: e.message }));
@@ -252,12 +255,12 @@ export class Daemon {
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     this.hands = new HandManager({
       store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, sidecars: this.sidecars, workspace: this.workspace, codexHome: join(this.home, 'codex'),
-      charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, halted: () => this.halt !== null, log: this.log, events: this.events,
+      charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, halted: () => this.halt !== null, log: this.log, events: this.events, web: this.web,
     });
   }
 
   private wireAppServer(): void {
-    this.appServer.onServerRequest('item/tool/call', async (p) => this.adversary.onToolCall(p) ?? this.replay.onToolCall(p) ?? (await this.gui.onToolCall(p)) ?? (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
+    this.appServer.onServerRequest('item/tool/call', async (p) => this.adversary.onToolCall(p) ?? this.replay.onToolCall(p) ?? (await this.gui.onToolCall(p)) ?? (await this.hands.onToolCall(p)) ?? (await this.chief.onToolCall(p)) ?? { contentItems: [{ type: 'inputText', text: '{"ok":false,"rejected":"这条线程没有工具"}' }], success: true });
     this.appServer.onServerRequest('item/tool/requestUserInput', (p) => this.hands.onUserInputRequest(p));
     for (const m of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'applyPatchApproval', 'execCommandApproval']) {
       this.appServer.onServerRequest(m, () => ({ decision: 'decline' }));

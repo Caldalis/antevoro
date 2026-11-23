@@ -20,6 +20,8 @@ import * as launchd from '../../daemon/launchd.ts';
 import { readPerception, describePerception, readLark, describeLark } from '../../cli/status.ts';
 import { nextWake } from '../../cli/overview.ts';
 import { collectChecks } from '../../cli/doctor.ts';
+import { renderWebCall } from '../../cli/web.ts';
+import type { WebData, WebCallView } from '../api.ts';
 import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, SecretRow, ServiceData, TriggerView, WakeDetail } from '../api.ts';
 
 // 桌面端的读：和 CLI 一样只读地开库，把库里的东西整理成界面要的形状。不写库、不调模型。
@@ -255,6 +257,26 @@ export class Queries {
     const p = readPerception(this.home);
     const browsers = p?.browsers ?? {};
     return { describe: plain(describePerception(p)), alive: !!p?.alive, browsers, accessibility: p?.accessibility ?? null, needsBrowserGrant: !!p?.alive && Object.values(browsers).some((s) => s === 'denied' || s === 'would-prompt') };
+  }
+
+  // 联网的账：daemon 还是旧版本时库里没有这张表，当作还没有记录
+  web(): WebData {
+    const cfg = this.config();
+    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+    const empty: WebData = { enabled: cfg.web.enabled, usedToday: 0, cap: cfg.web.maxCallsPerDay, calls: [] };
+    return this.read((store) => {
+      try {
+        const calls: WebCallView[] = store.listWebCalls({ limit: 200 }).map((r) => {
+          const d = r.detail as { why?: string; title?: string | null; sources?: unknown[]; via?: string };
+          return { id: r.id, ts: r.ts, by: r.byKind, ref: r.byRef, kind: r.kind, input: r.input, status: r.status, cached: r.cached, why: d.why ?? null, title: d.title ?? null, sources: d.sources?.length ?? 0, via: d.via ?? null, ms: r.ms };
+        });
+        return { ...empty, usedToday: store.countWebCallsSince(dayStart.toISOString()), calls };
+      } catch { return empty; }
+    }, empty);
+  }
+
+  webCall(id: string): { text: string } | null {
+    return this.read((store) => { try { const r = store.getWebCall(id); return r ? { text: renderWebCall(r, { chief: '思考', hand: '干活' }) } : null; } catch { return null; } }, null);
   }
 
   lark(): LarkData {

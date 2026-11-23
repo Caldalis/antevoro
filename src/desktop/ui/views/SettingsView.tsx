@@ -2,7 +2,7 @@ import { PageHeader } from '../components.tsx';
 import { cx } from '../format.ts';
 import { AppearanceSettings } from './settings/AppearanceSettings.tsx';
 import { CeilingSettings, NudgeSettings, RhythmSettings } from './settings/GuardSettings.tsx';
-import { LarkSettings, ModelSettings, PerceptionSettings, ReachSettings, WorkspaceSettings } from './settings/ConfigSettings.tsx';
+import { LarkSettings, ModelSettings, PerceptionSettings, ReachSettings, WebSettings, WorkspaceSettings } from './settings/ConfigSettings.tsx';
 import { SecretSettings, ServiceSettings } from './settings/SystemSettings.tsx';
 
 // 设置：左边分组，右边一页。命令行能配的这里都能配。
@@ -10,7 +10,7 @@ import { SecretSettings, ServiceSettings } from './settings/SystemSettings.tsx';
 const GROUPS: Array<{ title: string; items: Array<{ id: string; label: string }> }> = [
   { title: '基本', items: [{ id: 'appearance', label: '外观' }, { id: 'service', label: '运行' }, { id: 'secrets', label: '密钥' }, { id: 'models', label: '模型' }, { id: 'workspace', label: '工作区' }] },
   { title: '边界', items: [{ id: 'ceiling', label: '权限上限' }, { id: 'rhythm', label: '节奏与预算' }, { id: 'nudge', label: '提醒' }, { id: 'reach', label: '执行范围' }] },
-  { title: '信号', items: [{ id: 'perception', label: '感知' }, { id: 'lark', label: '飞书' }] },
+  { title: '信号', items: [{ id: 'perception', label: '感知' }, { id: 'web', label: '联网' }, { id: 'lark', label: '飞书' }] },
 ];
 
 export function SettingsView({ section, go }: { section: string; go: (to: string) => void }) {
@@ -42,6 +42,7 @@ export function SettingsView({ section, go }: { section: string; go: (to: string
             {current.id === 'nudge' && <NudgeSettings />}
             {current.id === 'reach' && <ReachSettings />}
             {current.id === 'perception' && <PerceptionSettings />}
+            {current.id === 'web' && <WebSettings />}
             {current.id === 'lark' && <LarkSettings />}
           </div>
         </div>

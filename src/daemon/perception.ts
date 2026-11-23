@@ -1,4 +1,4 @@
-import { spawn, execFileSync, type ChildProcess } from 'node:child_process';
+import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -315,4 +315,12 @@ export function grantBrowser(home: string, log: (l: string) => void): Array<{ bu
   if (!bin.ok) throw new Error(bin.why);
   const out = execFileSync(bin.path, ['--grant-browser'], { encoding: 'utf8', timeout: 120_000 });
   return out.split('\n').filter(Boolean).map((l) => JSON.parse(l) as { bundle: string; result: string });
+}
+
+// PDF 的文字（web_fetch 用）：助手的 --pdf-text 模式经 PDFKit 读，不申请任何权限
+export function pdfText(helper: string | null, file: string): Promise<string | null> {
+  if (!helper) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    execFile(helper, ['--pdf-text', file], { timeout: 30_000, maxBuffer: 32 * 1024 * 1024, encoding: 'utf8' }, (err, out) => resolve(err ? null : out));
+  });
 }

@@ -23,6 +23,7 @@ export const FIELDS: Record<string, Record<string, Field>> = {
   nudge: { tier3: { kind: { oneOf: ['notification', 'lark'] } }, lark_chat_id: { kind: 'string', optional: true }, lark_user_id: { kind: 'string', optional: true } },
   hands: { network_proxy: { kind: 'bool' }, allow_unix_sockets: { kind: 'strings' } },
   landing: { allowed_hosts: { kind: 'strings' }, allowed_apps: { kind: 'strings' }, takeover_after_min: { kind: 'int', min: 0, max: 120 } },
+  web: { enabled: { kind: 'bool' }, blocked_domains: { kind: 'strings' }, max_calls_per_day: { kind: 'int', min: 1, max: 5000 } },
 };
 
 export function validateChange(c: ConfigChange): string | null {
@@ -140,6 +141,7 @@ export function readConfig(home: string): ConfigData {
     nudge: { tier3: cfg.nudge.tier3, lark_chat_id: cfg.nudge.larkChatId ?? '', lark_user_id: cfg.nudge.larkUserId ?? '' },
     hands: { network_proxy: cfg.hands.networkProxy, allow_unix_sockets: own('hands', 'allow_unix_sockets') },
     landing: { allowed_hosts: cfg.landing.allowedHosts, allowed_apps: cfg.landing.allowedApps, takeover_after_min: cfg.landing.takeoverAfterMin },
+    web: { enabled: cfg.web.enabled, blocked_domains: cfg.web.blockedDomains, max_calls_per_day: cfg.web.maxCallsPerDay },
   };
 }
 

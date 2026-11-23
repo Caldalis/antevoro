@@ -75,6 +75,13 @@ calendar_lookahead_hours = 36
 network_proxy = true
 allow_unix_sockets = []
 
+# 联网：心智与手的 web_search（经模型提供方托管的搜索）与 web_fetch（本机抓取，只 GET、不带登录状态、不连本机与内网）。
+# 查询词与网址逐条记账（antevoro web 能看）；blocked_domains 按域名后缀挡，比如 "example.com" 也挡它的子域名
+[web]
+enabled = true
+blocked_domains = []
+max_calls_per_day = 400
+
 # http 配方允许请求的主机名（支持 *.example.com）；agent 配方（经辅助功能操作 GUI，R3）允许操作的应用 bundle id。都是空即一律拒绝
 [landing]
 allowed_hosts = []
@@ -101,6 +108,9 @@ model = "deepseek-v4.1-flash-mb"
 model_provider = "modelbest"
 sandbox_mode = "read-only"
 approval_policy = "never"
+# codex 默认给每条线程带一个提供方托管的 web_search（2026-11-23 实测：网关真会去搜），它绕过联网的开关、黑名单与记账。
+# 联网只走 antevoro 自己的 web_search、web_fetch（D76），这里关掉；不关，网关还会把同名工具当冲突整条拒掉
+web_search = "disabled"
 
 [features]
 hooks = false
@@ -125,6 +135,7 @@ stream_max_retries = 4
   }
   ensureCodexFeatures(codexConfig);
   ensureCodexEnvPolicy(codexConfig);
+  ensureCodexWebSearchOff(codexConfig);
   // 旧版留下的东西：world.md、known.md 现在是渲染视图；decision-set.schema.json 是第 0 步的残留
   const stale = join(home, 'memory', 'decision-set.schema.json');
   if (existsSync(stale)) rmSync(stale, { force: true });
@@ -159,6 +170,21 @@ export function ensureCodexEnvPolicy(configPath: string): boolean {
   if (/^\s*exclude\s*=/m.test(tableSection(text, 'shell_environment_policy'))) return false;
   const block = `[shell_environment_policy]\nexclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]\n`;
   writeFileSync(configPath, /^\[shell_environment_policy\]\s*$/m.test(text) ? text.replace(/^\[shell_environment_policy\]\n/m, block) : `${text.replace(/\n*$/, '\n')}\n${block}`);
+  return true;
+}
+
+// 已有的配置把 codex 托管的 web_search 关掉：顶层键要写在第一个表头之前
+export function ensureCodexWebSearchOff(configPath: string): boolean {
+  const text = readFileSync(configPath, 'utf8');
+  const lines = text.split('\n');
+  const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
+  const top = firstTable < 0 ? lines : lines.slice(0, firstTable);
+  const at = top.findIndex((l) => /^\s*web_search\s*=/.test(l));
+  if (at >= 0 && /=\s*"disabled"/.test(top[at]!)) return false;
+  const line = 'web_search = "disabled"   # 联网只走 antevoro 自己的 web_search、web_fetch（D76）';
+  if (at >= 0) lines[at] = line;
+  else lines.splice(firstTable < 0 ? lines.length : firstTable, 0, line, ...(firstTable < 0 ? [] : ['']));
+  writeFileSync(configPath, lines.join('\n'));
   return true;
 }
 
