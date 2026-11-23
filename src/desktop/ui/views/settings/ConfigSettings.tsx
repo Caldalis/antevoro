@@ -85,7 +85,7 @@ export function PerceptionSettings() {
       <Section title="现在的状态">
         <div className="selectable text-sm leading-relaxed text-ink-soft">{p.data?.describe ?? '读取中…'}</div>
       </Section>
-      <Section title="它能感觉到什么" hint="用来判断你在不在、忙不忙，好挑合适的时候提醒你。记的是哪个应用、哪个站点、窗口标题，不读窗口里的内容。">
+      <Section title="它能感觉到什么" hint="用来判断你在不在、忙不忙，好挑合适的时候提醒你。记的是哪个应用、哪个站点、窗口标题；窗口里的内容只在下面打开了的那几类、它需要时才读。">
         <Row label="感知" hint="前台是哪个应用、有没有锁屏、键鼠空闲了多久"><Bool c={c} section="perception" name="enabled" /></Row>
         <Row label="浏览器当前标签的站点" hint="要给过一次系统授权"><Bool c={c} section="perception" name="browser" disabled={!on} /></Row>
         <Row label="前台窗口的标题" hint="要辅助功能权限"><Bool c={c} section="perception" name="titles" disabled={!on} /></Row>
@@ -98,6 +98,14 @@ export function PerceptionSettings() {
         <Row label="辅助功能" hint={`窗口标题和桌面操作都要它。现在：${p.data?.accessibility === true ? '已授权' : p.data?.accessibility === false ? '未授权' : '未知'}`}>
           <Button busy={busy === 'accessibility'} disabled={!p.data?.alive || p.data.accessibility === true} onClick={() => void grant('accessibility')}>请求授权</Button>
         </Row>
+      </Section>
+      <Section title="它能主动看的内容" hint="打开的那几类，它在需要时能读窗口里的文字（读辅助功能树里看得见的字，不操作、不切窗口），也能截那个窗口的图。没打开的它看不到。排除名单里的应用和下面不记的站点永远不读。读字要辅助功能权限，截图要屏幕录制权限。">
+        <Row label="浏览器" hint="当前网页的正文"><Bool c={c} section="perception" name="look_browser" disabled={!on} /></Row>
+        <Row label="终端" hint="最近的输出，比如报错"><Bool c={c} section="perception" name="look_terminal" disabled={!on} /></Row>
+        <Row label="编辑器" hint="打开的文件和看得见的诊断"><Bool c={c} section="perception" name="look_editor" disabled={!on} /></Row>
+        <Row label="聊天" hint="飞书、微信、Slack 这类窗口里的消息"><Bool c={c} section="perception" name="look_chat" disabled={!on} /></Row>
+        <Row label="其他应用"><Bool c={c} section="perception" name="look_other" disabled={!on} /></Row>
+        <Row label="整个屏幕" hint="截整屏的图给它看。截某个应用的窗口只看上面那几类开没开"><Bool c={c} section="perception" name="look_screen" disabled={!on} /></Row>
       </Section>
       <Section title="不记的应用" hint="这些应用在前台时不产生任何记录。密码管理器、钥匙串、钱包这几个始终不记，不用填。">
         <List c={c} section="perception" name="excluded_apps" placeholder="应用名，比如 微信" mono={false} />

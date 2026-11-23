@@ -8,6 +8,7 @@ import { ensureInitialized } from '../daemon/init.ts';
 import { subscribe } from './client.ts';
 import { openStore, ask } from './shared.ts';
 import { webCmd } from './web.ts';
+import { enabledKinds, screenAllowed, LOOK_LABEL } from '../daemon/look.ts';
 import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
 import { tell } from './tell.ts';
 import { launchDesktop } from './desktop.ts';
@@ -358,6 +359,8 @@ async function perceptionCmd(sub: string | undefined): Promise<void> {
   if (p?.alive && p.front && !p.front.excluded) console.log(`前台：${p.front.app}${p.front.title ? `「${p.front.title}」` : ''}${p.front.host ? ` ${p.front.host}` : ''}；采样于 ${p.sampleAt ? localTime(p.sampleAt) : '-'}`);
   const cfg = loadConfig(ANTEVORO_HOME).perception;
   console.log(`排除的应用：${cfg.excludedApps.join('、')}${cfg.excludedHosts.length ? `；排除的站点：${cfg.excludedHosts.join('、')}` : ''}；活动账保留 ${cfg.retentionDays} 天`);
+  const kinds = enabledKinds(cfg);
+  console.log(`主动看（look、screenshot）：${kinds.length ? kinds.map((k) => LOOK_LABEL[k]).join('、') : '一类都没打开'}${screenAllowed(cfg) ? '；整个屏幕能截' : ''}（config.toml [perception] look_*，或桌面端 设置 → 感知）`);
   if (p?.alive && Object.values(p.browsers).some((s) => s === 'denied' || s === 'would-prompt')) console.log('浏览器标签还没授权：antevoro perception grant-browser（会弹一次系统授权框）');
   if (p?.alive && p.accessibility === false) console.log('窗口标题与 agent 配方要辅助功能权限：antevoro perception grant-accessibility（系统设置里勾一次）');
 }

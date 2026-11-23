@@ -11,6 +11,7 @@ import { requestGuardChange } from './guard.ts';
 import { introspect } from './introspect.ts';
 import { screenshot } from './screenshot.ts';
 import { webSearch, webFetch } from './web.ts';
+import { look } from './look.ts';
 
 // 心智的工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
 export const CHIEF_TOOLS: ToolDef[] = [
@@ -21,7 +22,7 @@ export const CHIEF_TOOLS: ToolDef[] = [
   publish, askUser, holdItem, dropItem, nudgeItem,
   requestGuardChange,
   introspect,
-  screenshot,
+  screenshot, look,
   webSearch, webFetch,
 ];
 

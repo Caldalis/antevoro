@@ -443,7 +443,7 @@ test('GUI 执行器盯人：模型在想的时候每秒问一次助手，人回�
 test('感知推送与屏幕休眠断言：锁屏、解锁、前台变了各推一条（状态是改完之后的）；有应用阻止屏幕休眠时不接管', () => {
   const { dir, store, bus } = fresh('perc5');
   const events = new Events(); const seen: AntevoroEvent[] = []; events.on((e) => seen.push(e));
-  const p = new Perception({ home: dir, config: { enabled: true, browser: true, titles: true, excludedApps: [], excludedHosts: [], sampleSeconds: 5, retentionDays: 14 }, store, bus, log: () => {}, events });
+  const p = new Perception({ home: dir, config: { enabled: true, browser: true, titles: true, excludedApps: [], excludedHosts: [], sampleSeconds: 5, retentionDays: 14, look: { browser: false, terminal: false, editor: false, chat: false, other: false, screen: false } }, store, bus, log: () => {}, events });
   const line = (o: Record<string, unknown>) => JSON.stringify(o);
   p.ingestLine(line({ kind: 'hello', ts: '2026-11-06T04:00:00Z', browsers: {}, locked: false }));
   p.ingestLine(line({ kind: 'sample', ts: '2026-11-06T04:00:05Z', app: 'Cursor', bundle: 'c', idle_s: 1, locked: false, asleep: false }));

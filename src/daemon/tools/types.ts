@@ -4,6 +4,7 @@ import type { Memory } from '../memory.ts';
 import type { GuardValues, HandIsolation } from '../../shared/types.ts';
 import type { Workspace } from '../workspace.ts';
 import type { WebPort } from '../web/index.ts';
+import type { LookPort } from '../look.ts';
 
 // 工具的上下文：每次唤醒一份。home 给自省看通道状态用（banner/spool 在数据目录里）
 export interface ToolContext {
@@ -20,6 +21,7 @@ export interface ToolContext {
   inbox?: InboxPort;
   wakes?: WakesPort;
   web?: WebPort;
+  look?: LookPort;
   endWake?: (until: string | null, why: string) => void;
   toolCallCount: number;
   asleep: boolean;

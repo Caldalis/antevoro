@@ -18,7 +18,7 @@ export const FIELDS: Record<string, Record<string, Field>> = {
   'models.adversary': ROLE,
   workspaces: { roots: { kind: 'strings' } },
   chief: { rotate: { kind: { oneOf: ['daily', 'never'] } } },
-  perception: { enabled: { kind: 'bool' }, browser: { kind: 'bool' }, titles: { kind: 'bool' }, excluded_apps: { kind: 'strings' }, excluded_hosts: { kind: 'strings' }, retention_days: { kind: 'int', min: 1, max: 3650 } },
+  perception: { enabled: { kind: 'bool' }, browser: { kind: 'bool' }, titles: { kind: 'bool' }, excluded_apps: { kind: 'strings' }, excluded_hosts: { kind: 'strings' }, retention_days: { kind: 'int', min: 1, max: 3650 }, look_browser: { kind: 'bool' }, look_terminal: { kind: 'bool' }, look_editor: { kind: 'bool' }, look_chat: { kind: 'bool' }, look_other: { kind: 'bool' }, look_screen: { kind: 'bool' } },
   lark: { enabled: { kind: 'bool' }, calendar: { kind: 'bool' }, meetings: { kind: 'bool' }, mentions: { kind: 'bool' }, calendar_lookahead_hours: { kind: 'int', min: 1, max: 720 } },
   nudge: { tier3: { kind: { oneOf: ['notification', 'lark'] } }, lark_chat_id: { kind: 'string', optional: true }, lark_user_id: { kind: 'string', optional: true } },
   hands: { network_proxy: { kind: 'bool' }, allow_unix_sockets: { kind: 'strings' } },
@@ -136,7 +136,7 @@ export function readConfig(home: string): ConfigData {
     workspaces: { roots: own('workspaces', 'roots') },
     chief: { rotate: cfg.chief.rotate },
     // excluded_apps 给的是文件里写的那份；默认名单（密码管理器这类）不管写没写都生效
-    perception: { enabled: cfg.perception.enabled, browser: cfg.perception.browser, titles: cfg.perception.titles, excluded_apps: exists ? own('perception', 'excluded_apps') : cfg.perception.excludedApps, excluded_hosts: cfg.perception.excludedHosts, retention_days: cfg.perception.retentionDays },
+    perception: { enabled: cfg.perception.enabled, browser: cfg.perception.browser, titles: cfg.perception.titles, excluded_apps: exists ? own('perception', 'excluded_apps') : cfg.perception.excludedApps, excluded_hosts: cfg.perception.excludedHosts, retention_days: cfg.perception.retentionDays, look_browser: cfg.perception.look.browser, look_terminal: cfg.perception.look.terminal, look_editor: cfg.perception.look.editor, look_chat: cfg.perception.look.chat, look_other: cfg.perception.look.other, look_screen: cfg.perception.look.screen },
     lark: { enabled: cfg.lark.enabled, calendar: cfg.lark.calendar, meetings: cfg.lark.meetings, mentions: cfg.lark.mentions, calendar_lookahead_hours: cfg.lark.calendarLookaheadHours },
     nudge: { tier3: cfg.nudge.tier3, lark_chat_id: cfg.nudge.larkChatId ?? '', lark_user_id: cfg.nudge.larkUserId ?? '' },
     hands: { network_proxy: cfg.hands.networkProxy, allow_unix_sockets: own('hands', 'allow_unix_sockets') },

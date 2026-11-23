@@ -26,6 +26,7 @@ export interface Answer { result: ToolResult; from: AnswerFrom }
 
 const READ_TOOLS = new Set(['recall', 'hand_status', 'introspect']);
 const WEB_TOOLS = new Set(['web_search', 'web_fetch']);
+const SCREEN_TOOLS = new Set(['look', 'screenshot']);   // 看的是那一刻的屏幕：回放拿不到，只能原样复用记录
 
 export class DryRun {
   private recorded: ToolCallRecord[];
@@ -50,8 +51,9 @@ export class DryRun {
     const same = rec ? JSON.stringify(rec.args) === JSON.stringify(args) : false;
     const intact = rec ? !isTruncated(rec.result) : false;
     let a: Answer;
-    const constrained = READ_TOOLS.has(tool) || WEB_TOOLS.has(tool) ? null : this.constraints(tool, args);
+    const constrained = READ_TOOLS.has(tool) || WEB_TOOLS.has(tool) || SCREEN_TOOLS.has(tool) ? null : this.constraints(tool, args);
     if (WEB_TOOLS.has(tool)) a = rec && intact && same ? { result: rec.result as ToolResult, from: 'record' } : this.web(tool, args);
+    else if (SCREEN_TOOLS.has(tool)) a = rec && intact && same ? { result: rec.result as ToolResult, from: 'record' } : { result: { ok: false, rejected: '回放看不到当时的屏幕' }, from: 'synth' };
     else if (constrained) a = { result: constrained, from: 'synth' };
     else if (rec && intact && rec.outcome === 'accepted' && (same || !READ_TOOLS.has(tool))) a = { result: rec.result as ToolResult, from: 'record' };
     else if (rec && intact && rec.outcome !== 'accepted' && same) a = { result: rec.result as ToolResult, from: 'record' };

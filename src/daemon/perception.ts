@@ -16,6 +16,7 @@ import type { Events } from './events.ts';
 
 export const HELPER_SOURCE = fileURLToPath(new URL('../../perception/main.swift', import.meta.url));
 export const DESKTOP_SOURCE = fileURLToPath(new URL('../../perception/desktop.swift', import.meta.url));
+export const LOOK_SOURCE = fileURLToPath(new URL('../../perception/look.swift', import.meta.url));
 
 export interface Front { app: string; bundle: string; excluded: boolean; fullscreen: boolean; title: string | null; host: string | null }
 export interface PerceptionSnapshot {
@@ -292,14 +293,14 @@ export function buildHelper(home: string, log: (l: string) => void): { ok: true;
   mkdirSync(dir, { recursive: true });
   const bin = join(dir, 'antevoro-perception');
   const stamp = `${bin}.hash`;
-  const hash = createHash('sha256').update(readFileSync(HELPER_SOURCE)).update(readFileSync(DESKTOP_SOURCE)).digest('hex');
+  const hash = createHash('sha256').update(readFileSync(HELPER_SOURCE)).update(readFileSync(DESKTOP_SOURCE)).update(readFileSync(LOOK_SOURCE)).digest('hex');
   if (existsSync(bin) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) return { ok: true, path: bin };
   // launchd 下没有 shell 环境：工具链的 swiftc 直接调找不到标准库，要经 xcrun 并显式给 SDK（2026-10-31 实测 unable to load standard library）
   let sdk: string;
   try { sdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return { ok: false, why: '没有 Swift 工具链（装 Xcode 命令行工具：xcode-select --install）' }; }
   const t0 = Date.now();
   try {
-    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-O', '-sdk', sdk, '-o', bin, HELPER_SOURCE, DESKTOP_SOURCE], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
+    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-O', '-sdk', sdk, '-o', bin, HELPER_SOURCE, DESKTOP_SOURCE, LOOK_SOURCE], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
   } catch (e) {
     const err = e as { stderr?: Buffer | string; message?: string };
     return { ok: false, why: `编译失败：${String(err.stderr ?? err.message ?? e).slice(0, 300)}` };

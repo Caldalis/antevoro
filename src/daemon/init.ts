@@ -52,6 +52,14 @@ browser = true
 titles = true
 excluded_apps = ["1Password", "Bitwarden", "Passwords", "Keychain Access", "Wallet"]
 excluded_hosts = []
+# 主动看（look）：心智需要时读这几类窗口里看得见的文字（辅助功能树，不截图、不操作）。每一类单独开，默认全关
+look_browser = false
+look_terminal = false
+look_editor = false
+look_chat = false
+look_other = false
+# 截整个屏幕给它看（截某个应用的窗口只看上面那一类）
+look_screen = false
 
 [chief]
 rotate = "daily"

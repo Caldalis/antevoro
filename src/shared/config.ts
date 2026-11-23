@@ -9,7 +9,9 @@ export interface ModelRole { model: string; provider: string; effort?: 'low' | '
 export interface NudgeConfig { tier3: 'lark' | 'notification'; larkChatId: string | null; larkUserId: string | null }
 
 // 感知的免费层（product-design §4.2、architecture §4.6）：前台应用、睡眠与锁屏、键鼠空闲、浏览器标签。排除名单里的应用不产生任何信号
-export interface PerceptionConfig { enabled: boolean; browser: boolean; titles: boolean; excludedApps: string[]; excludedHosts: string[]; sampleSeconds: number; retentionDays: number }
+// look：心智能主动读哪几类窗口里的文字（D77），每一类单独开，默认全关
+export interface LookToggles { browser: boolean; terminal: boolean; editor: boolean; chat: boolean; other: boolean; screen: boolean }   // screen：截整个屏幕
+export interface PerceptionConfig { enabled: boolean; browser: boolean; titles: boolean; excludedApps: string[]; excludedHosts: string[]; sampleSeconds: number; retentionDays: number; look: LookToggles }
 export const DEFAULT_EXCLUDED_APPS = ['1Password', 'Bitwarden', 'Passwords', 'Keychain Access', 'Wallet'];
 
 // 飞书信号源（阶段 III 第三批，经 lark-cli 用户身份只读）：日程给结构性预见，会议给注意状态，@ 你给心智订阅。缺 scope 就那一路不跑并在收件箱说明
@@ -81,6 +83,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       excludedHosts: strs(perception.excluded_hosts),
       sampleSeconds: typeof perception.sample_seconds === 'number' && perception.sample_seconds >= 2 ? perception.sample_seconds : 5,
       retentionDays: typeof perception.retention_days === 'number' && perception.retention_days >= 1 ? perception.retention_days : 14,
+      look: { browser: perception.look_browser === true, terminal: perception.look_terminal === true, editor: perception.look_editor === true, chat: perception.look_chat === true, other: perception.look_other === true, screen: perception.look_screen === true },
     },
     lark: {
       enabled: lark.enabled !== false, calendar: lark.calendar !== false, meetings: lark.meetings !== false, mentions: lark.mentions !== false,

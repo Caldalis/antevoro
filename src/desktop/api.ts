@@ -122,7 +122,7 @@ export interface ConfigData {
   models: { chief: ModelRoleView; hand: ModelRoleView; adversary: ModelRoleView };
   workspaces: { roots: string[] };
   chief: { rotate: 'daily' | 'never' };
-  perception: { enabled: boolean; browser: boolean; titles: boolean; excluded_apps: string[]; excluded_hosts: string[]; retention_days: number };
+  perception: { enabled: boolean; browser: boolean; titles: boolean; excluded_apps: string[]; excluded_hosts: string[]; retention_days: number; look_browser: boolean; look_terminal: boolean; look_editor: boolean; look_chat: boolean; look_other: boolean; look_screen: boolean };
   lark: { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; calendar_lookahead_hours: number };
   nudge: { tier3: 'lark' | 'notification'; lark_chat_id: string; lark_user_id: string };
   hands: { network_proxy: boolean; allow_unix_sockets: string[] };

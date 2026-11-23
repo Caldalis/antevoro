@@ -24,6 +24,7 @@ import { Adversary } from './adversary.ts';
 import { Replay } from './replay/index.ts';
 import { Perception, pdfText } from './perception.ts';
 import { Web } from './web/index.ts';
+import { Look } from './look.ts';
 import { SidecarManager } from './sidecar.ts';
 import { Reachability, gatewayFrom } from './reachability.ts';
 import { isDarkWake, displayHeldAwake } from './power.ts';
@@ -164,6 +165,7 @@ export class Daemon {
       store: this.store, memory: this.memory, guard: this.guard, appServer: this.appServer, config: this.cfg,
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, web: this.web, log: this.log,
+      look: new Look({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot() }),
     });
     this.chief.on('started', (e: { wakeId: string; reasons: string[]; flags: Record<string, boolean | undefined> }) => this.events.emit('wake', { phase: 'started', wakeId: e.wakeId, reasons: e.reasons, flags: e.flags }));
     this.chief.on('trouble', (e: { wakeId: string; message: string }) => this.events.emit('wake', { phase: 'trouble', wakeId: e.wakeId, message: e.message }));

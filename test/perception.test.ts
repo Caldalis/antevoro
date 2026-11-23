@@ -22,7 +22,7 @@ import type { Hand } from '../src/shared/types.ts';
 
 // 阶段 III 第一批（2026-10-31）：感知的免费层、注意状态升级、旁路手、睡醒补跑
 
-const CFG = { enabled: true, browser: true, titles: true, excludedApps: ['1Password'], excludedHosts: ['bank.example'], sampleSeconds: 5, retentionDays: 14 };
+const CFG = { enabled: true, browser: true, titles: true, excludedApps: ['1Password'], excludedHosts: ['bank.example'], sampleSeconds: 5, retentionDays: 14, look: { browser: false, terminal: false, editor: false, chat: false, other: false, screen: false } };
 function fresh() {
   const dir = tmp('perc');
   const store = new Store(join(dir, 's.sqlite'));

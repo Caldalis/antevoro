@@ -18,6 +18,9 @@ struct Options {
   var grantAccessibility = false
   var desktop: String? = nil
   var pdfText: String? = nil
+  var look = false
+  var windowId = false
+  var lookApp: String? = nil
 }
 var opts = Options()
 var args = Array(CommandLine.arguments.dropFirst())
@@ -32,6 +35,9 @@ while !args.isEmpty {
   case "--grant-accessibility": opts.grantAccessibility = true
   case "--desktop": if let v = args.first { opts.desktop = v; args.removeFirst() }
   case "--pdf-text": if let v = args.first { opts.pdfText = v; args.removeFirst() }
+  case "--look": opts.look = true
+  case "--window-id": opts.windowId = true
+  case "--app": if let v = args.first { opts.lookApp = v; args.removeFirst() }
   default: break
   }
 }
@@ -150,6 +156,9 @@ if let p = opts.pdfText {
   out.write((doc.string ?? "").data(using: .utf8)!)
   exit(0)
 }
+// 心智要看某个窗口里的文字（look.swift）：一次一个，读完就走
+if opts.look { runLook(bundle: opts.lookApp, excluded: opts.excluded); exit(0) }
+if opts.windowId { runWindowId(app: opts.lookApp, excluded: opts.excluded); exit(0) }
 if opts.grantBrowser { grantBrowsers(); exit(0) }
 if opts.grantAccessibility { let r = axPrompt(); emit("grant", ["what": "accessibility", "result": r ? "granted" : "prompted"]); exit(0) }
 if let bundle = opts.desktop { runDesktop(bundle: bundle); exit(0) }
