@@ -155,8 +155,11 @@ body {
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink) 18%, transparent); border: 3px solid transparent; background-clip: padding-box; border-radius: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 
-:focus { outline: none; }
-:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+/* 放进 base 层，让组件的 outline-none / focus:outline-none 能生效 */
+@layer base {
+  :focus { outline: none; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+}
 
 input[type='checkbox'] { accent-color: var(--accent); }
 /* 时间输入框自带的小钟表不要 */
