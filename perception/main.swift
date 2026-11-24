@@ -21,6 +21,7 @@ struct Options {
   var look = false
   var windowId = false
   var lookApp: String? = nil
+  var runningApps = false
 }
 var opts = Options()
 var args = Array(CommandLine.arguments.dropFirst())
@@ -38,6 +39,7 @@ while !args.isEmpty {
   case "--look": opts.look = true
   case "--window-id": opts.windowId = true
   case "--app": if let v = args.first { opts.lookApp = v; args.removeFirst() }
+  case "--running-apps": opts.runningApps = true
   default: break
   }
 }
@@ -159,6 +161,18 @@ if let p = opts.pdfText {
 // 心智要看某个窗口里的文字（look.swift）：一次一个，读完就走
 if opts.look { runLook(bundle: opts.lookApp, excluded: opts.excluded); exit(0) }
 if opts.windowId { runWindowId(app: opts.lookApp, excluded: opts.excluded); exit(0) }
+// 执行范围设置页要的：正在运行的普通应用（有界面的）。排除名单里的不出进程。一次一个 JSON 数组，读完就走
+if opts.runningApps {
+  let apps = NSWorkspace.shared.runningApplications
+    .filter { $0.activationPolicy == .regular && !isExcluded(name: $0.localizedName, bundle: $0.bundleIdentifier) }
+    .compactMap { a -> [String: String]? in
+      guard let b = a.bundleIdentifier else { return nil }
+      return ["bundle": b, "name": a.localizedName ?? b]
+    }
+    .sorted { $0["name"]! < $1["name"]! }
+  if let data = try? JSONSerialization.data(withJSONObject: apps), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+  exit(0)
+}
 if opts.grantBrowser { grantBrowsers(); exit(0) }
 if opts.grantAccessibility { let r = axPrompt(); emit("grant", ["what": "accessibility", "result": r ? "granted" : "prompted"]); exit(0) }
 if let bundle = opts.desktop { runDesktop(bundle: bundle); exit(0) }

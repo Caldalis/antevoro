@@ -5,6 +5,7 @@ import { Badge, Button, ListInput, Loading, Notice, NumberInput, Row, Section, S
 import { Dialog, useToast } from '../../overlays.tsx';
 import { clock } from '../../format.ts';
 import { RestartHint, SaveBar, useConfigDraft, type ConfigDraft } from './common.tsx';
+import type { RunningApp } from '../../../api.ts';
 
 // 写在配置文件里的设置：模型、工作区、感知、飞书、联网、执行范围。保存只换被改的那几行，重启后生效。
 
@@ -145,18 +146,32 @@ export function LarkSettings() {
 
 export function ReachSettings() {
   const c = useConfigDraft();
+  const toast = useToast();
+  const [picker, setPicker] = useState<{ apps: RunningApp[]; error: string | null } | null>(null);
+  const list = (key: string) => c.get<string[]>('landing', key) ?? [];
+  const add = (key: 'allowed_apps' | 'denied_apps', v: string) => { const cur = list(key); if (!cur.includes(v)) c.set('landing', key, [...cur, v]); };
+  const openPicker = async () => {
+    try { setPicker(await call('apps.running', null)); } catch (e) { toast({ tone: 'bad', title: '没有拿到列表', detail: (e as Error).message }); }
+  };
+  const hosts = list('allowed_hosts'), apps = list('allowed_apps');
   return (
     <Frame c={c}>
-      <Section title="它可以请求的网站" hint="它提出要发一个网络请求时，只有主机名在这里才会端给你。支持 *.example.com。留空就是一律不行。">
-        <List c={c} section="landing" name="allowed_hosts" placeholder="api.example.com" />
+      <Section title="它可以请求的网站" hint="它提出要发一个网络请求时，只有主机名在这里才会端给你，每一次仍要你单独确认。支持 *.example.com；写 * 表示公网上的任何主机（本机和内网写什么都不会连）。留空就是一律不行。" actions={hosts.includes('*') ? null : <Button small variant="ghost" onClick={() => c.set('landing', 'allowed_hosts', ['*'])}>放开成 *</Button>}>
+        <List c={c} section="landing" name="allowed_hosts" placeholder="api.example.com，或 *" />
       </Section>
-      <Section title="它可以操作的应用" hint="桌面操作（替你在应用里点按钮、打字）只能对这里列出的应用做，而且每次都要你单独确认。填应用的 bundle id。留空就是一律不行。">
-        <List c={c} section="landing" name="allowed_apps" placeholder="com.apple.calculator" />
+      <Section title="不许请求的网站" hint="按域名后缀挡，example.com 也挡 a.example.com。这份名单优先于上面的允许名单，写 * 也盖不住。">
+        <List c={c} section="landing" name="denied_hosts" placeholder="corp.example.com" />
+      </Section>
+      <Section title="它可以操作的应用" hint="桌面操作（替你在应用里点按钮、打字）只能对这里列出的应用做，而且每次都要你单独确认、只在你离开时动手。填应用的 bundle id，或 * 表示任何应用。留空就是一律不行。" actions={<Button small variant="ghost" onClick={() => void openPicker()}>从正在运行的应用里选</Button>}>
+        <List c={c} section="landing" name="allowed_apps" placeholder="com.apple.calculator，或 *" />
         <div className="mt-3">
           <Row label="你离开多久之后才动手" hint="分钟。桌面操作只在你不在电脑前时做，你一回来它就停手">
             <NumberInput value={c.get<number>('landing', 'takeover_after_min') ?? 3} min={0} max={120} onChange={(v) => c.set('landing', 'takeover_after_min', Math.round(v))} />
           </Row>
         </div>
+      </Section>
+      <Section title="不许操作的应用" hint="按应用名或 bundle id 挡，优先于允许名单。感知的「不记的应用」（密码管理器、钥匙串、钱包）自动算在里面，写 * 也碰不到。">
+        <List c={c} section="landing" name="denied_apps" placeholder="com.apple.finder，或应用名" />
       </Section>
       <Section title="手的网络" hint="手在沙箱里干活。">
         <Row label="允许访问公网" hint="经沙箱代理：公网的 HTTP(S) 能通，本机的 Docker、内网地址、原始 TCP 不通"><Bool c={c} section="hands" name="network_proxy" /></Row>
@@ -164,6 +179,24 @@ export function ReachSettings() {
           <List c={c} section="hands" name="allow_unix_sockets" placeholder="~/.docker/run" />
         </Row>
       </Section>
+      {picker && (
+        <Dialog title="正在运行的应用" wide onClose={() => setPicker(null)}>
+          {picker.error ? <Notice tone="warn" title="没有拿到列表">{picker.error}</Notice> : picker.apps.length === 0 ? <div className="py-6 text-center text-sm text-mute">现在没有开着的有界面的应用</div> : (
+            <div className="max-h-[60vh] space-y-1 overflow-auto">
+              {picker.apps.map((a) => (
+                <div key={a.bundle} className="flex items-center gap-3 rounded-lg bg-fill px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm text-ink">{a.name}</div>
+                    <div className="truncate font-mono text-xs text-mute">{a.bundle}</div>
+                  </div>
+                  <Button small disabled={apps.includes(a.bundle)} onClick={() => { add('allowed_apps', a.bundle); toast({ tone: 'ok', title: '已加进草稿', detail: '保存后生效' }); }}>允许</Button>
+                  <Button small variant="ghost" disabled={list('denied_apps').includes(a.bundle)} onClick={() => { add('denied_apps', a.bundle); toast({ tone: 'ok', title: '已加进不许名单', detail: '保存后生效' }); }}>不许</Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </Dialog>
+      )}
     </Frame>
   );
 }

@@ -27,6 +27,7 @@ export interface InboxDeps {
   workspace: Workspace;
   stateDir: string;
   allowedHosts: string[];
+  deniedHosts?: string[];                                // http 配方永远不许请求的主机，优先于允许名单
   snapshotRoot?: string;                                 // fs.apply 落地前的快照放哪
   lark?: LarkRunner;                                     // lark.send 的校验与发送经它
   log: (line: string) => void;
@@ -35,6 +36,7 @@ export interface InboxDeps {
   adversary?: Adversary | null;                          // 对手复核
   autoLand?: (item: InboxItem, now: string) => Promise<{ ok: boolean; detail: string }>;   // L4：R1 动作不问就落地
   halted?: () => boolean;                                // 紧急停止中：不自动落地
+  deniedApps?: string[];                                 // agent 配方永远不许操作的应用（名字或 bundle id），含感知的不记名单，优先于允许名单
   allowedApps?: string[];                                // agent 配方允许操作的应用（bundle id）
   accessibility?: () => boolean | null;                  // 感知助手有没有辅助功能权限（agent 配方要）
   onChange?: (badge: string, counts: Record<string, number>) => void;   // 徽章变了：推给订阅的壳
@@ -295,12 +297,12 @@ export class Inbox implements InboxPort {
       return { ok: true, prepared: { recipe: v.recipe, rLevel: 'R2', capability: 'messaging', badges: ['R2', '飞书'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, '\n可撤销：antevoro undo（发出 24 小时内撤回）'].join('\n').trim(), evidence: { intent, diff: v.recipe.text, verification: null, cwd: null } } };
     }
     if (a.kind === 'agent') {
-      const v = validateAgent(this.d.allowedApps ?? [], this.d.accessibility?.() ?? null, a);
+      const v = validateAgent(this.d.allowedApps ?? [], this.d.accessibility?.() ?? null, a, undefined, this.d.deniedApps ?? []);
       if (!v.ok) return { ok: false, why: v.why };
       return { ok: true, prepared: { recipe: v.recipe, rLevel: 'R3', capability: 'desktop_gui', badges: ['R3', '桌面'], detail: [input.detail ?? '', '', `落地：${describeRecipe(v.recipe)}`, '\nR3：要你单独 confirm，批量 Y 不执行；无撤销。confirm 之后不会立刻跑：等你离开（键鼠 10 分钟没动，屏幕没锁）几分钟后再执行（它会把这个应用带到前台按按钮、打字，你回来它就停手）；现在就要跑：antevoro confirm <n> now，这时你最好在旁边看着，antevoro stop 随时能停'].join('\n').trim(), evidence: { intent, diff: `应用：${v.recipe.appName}（${v.recipe.app}）\n任务：${v.recipe.task}\n后置条件：${v.recipe.expect}`, verification: null, cwd: null } } };
     }
     if (a.kind === 'http') {
-      const v = validateHttp(this.d.allowedHosts, a.method, a.url);
+      const v = validateHttp(this.d.allowedHosts, a.method, a.url, this.d.deniedHosts ?? []);
       if (!v.ok) return { ok: false, why: v.why };
       const recipe: Recipe = { kind: 'http', method: v.method, url: v.url, body: a.body ?? null, expectStatus: typeof a.expect_status === 'number' ? a.expect_status : null };
       return { ok: true, prepared: { recipe, rLevel: 'R3', capability: 'browser', badges: ['R3', '请求'], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, '\nR3：要你单独 confirm，批量 Y 不执行；无撤销'].join('\n').trim(), evidence: { intent, diff: recipe.body, verification: null, cwd: null } } };

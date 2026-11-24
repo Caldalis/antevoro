@@ -31,7 +31,7 @@ export interface AntevoroConfig {
   lark: LarkConfig;
   web: WebConfig;
   hands: { networkProxy: boolean; allowUnixSockets: string[] };   // 手的网络经沙箱代理（D62）；要给手开 Docker 之类的 unix socket 自己列
-  landing: { allowedHosts: string[]; allowedApps: string[]; takeoverAfterMin: number };   // http 配方允许请求的主机、agent 配方允许操作的应用（bundle id），空即一律拒；agent 配方在你离开多少分钟后才动手
+  landing: { allowedHosts: string[]; deniedHosts: string[]; allowedApps: string[]; deniedApps: string[]; takeoverAfterMin: number };   // http 配方允许请求的主机、agent 配方允许操作的应用（bundle id），空即一律拒；agent 配方在你离开多少分钟后才动手
   guard: Record<string, number | string>;   // 覆盖 DEFAULT_GUARD 的键，snake_case 转 camelCase
 }
 
@@ -94,7 +94,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       searchModel: str(web.search_model) ?? null, searchProvider: str(web.search_provider) ?? null, retentionDays: num(web.retention_days, 1, 30),
     },
     hands: { networkProxy: hands.network_proxy !== false, allowUnixSockets: strs(hands.allow_unix_sockets) },
-    landing: { allowedHosts: strs(landing.allowed_hosts), allowedApps: strs(landing.allowed_apps), takeoverAfterMin: Math.min(120, num(landing.takeover_after_min, 0, 3)) },
+    landing: { allowedHosts: strs(landing.allowed_hosts), deniedHosts: strs(landing.denied_hosts), allowedApps: strs(landing.allowed_apps), deniedApps: strs(landing.denied_apps), takeoverAfterMin: Math.min(120, num(landing.takeover_after_min, 0, 3)) },
     guard,
   };
 }

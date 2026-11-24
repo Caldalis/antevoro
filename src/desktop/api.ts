@@ -126,9 +126,12 @@ export interface ConfigData {
   lark: { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; calendar_lookahead_hours: number };
   nudge: { tier3: 'lark' | 'notification'; lark_chat_id: string; lark_user_id: string };
   hands: { network_proxy: boolean; allow_unix_sockets: string[] };
-  landing: { allowed_hosts: string[]; allowed_apps: string[]; takeover_after_min: number };
+  landing: { allowed_hosts: string[]; denied_hosts: string[]; allowed_apps: string[]; denied_apps: string[]; takeover_after_min: number };
   web: { enabled: boolean; blocked_domains: string[]; max_calls_per_day: number };
 }
+
+// 执行范围设置页的挑选器：这台机器上现在开着的普通应用（感知排除名单里的不列）
+export interface RunningApp { bundle: string; name: string }
 
 // 联网的账（D76）：心智与手查过什么、读过哪些网页
 export interface WebCallView { id: string; ts: string; by: 'chief' | 'hand'; ref: string | null; kind: 'search' | 'fetch'; input: string; status: 'ok' | 'error' | 'rejected'; cached: boolean; why: string | null; title: string | null; sources: number; via: string | null; ms: number }
@@ -176,6 +179,7 @@ export interface Methods {
   'resume': { params: null; result: ActionResult };
   'config.get': { params: null; result: ConfigData };
   'web.get': { params: null; result: WebData };
+  'apps.running': { params: null; result: { apps: RunningApp[]; error: string | null } };
   'web.show': { params: { id: string }; result: { text: string } | null };
   'config.set': { params: { changes: ConfigChange[] }; result: ConfigData };
   'secrets.list': { params: null; result: SecretRow[] };

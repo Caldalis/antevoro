@@ -90,10 +90,16 @@ enabled = true
 blocked_domains = []
 max_calls_per_day = 400
 
-# http 配方允许请求的主机名（支持 *.example.com）；agent 配方（经辅助功能操作 GUI，R3）允许操作的应用 bundle id。都是空即一律拒绝
+# 执行范围：它落地时能碰什么。
+# http 配方允许请求的主机名（支持 *.example.com；写 * 即公网上的任何主机，本机和内网写什么都不会连）
+# agent 配方（经辅助功能操作 GUI，R3）允许操作的应用：写 bundle id（如 com.apple.calculator），或写 * 即任何应用
+# 不许名单优先于允许名单：denied_hosts 按域名后缀挡（example.com 也挡 a.example.com），denied_apps 按应用名或 bundle id 挡，
+# 感知的"不记的应用"（密码管理器那几个）自动并进 denied_apps，写 * 也碰不到
 [landing]
 allowed_hosts = []
+denied_hosts = []
 allowed_apps = []
+denied_apps = []
 # agent 配方只在你离开时执行（闲时接管）：注意状态变成离开（键鼠 10 分钟没动、屏幕没锁）之后再等这么多分钟才动手，你一回来它就停
 takeover_after_min = 3
 

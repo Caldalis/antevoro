@@ -22,7 +22,7 @@ export const FIELDS: Record<string, Record<string, Field>> = {
   lark: { enabled: { kind: 'bool' }, calendar: { kind: 'bool' }, meetings: { kind: 'bool' }, mentions: { kind: 'bool' }, calendar_lookahead_hours: { kind: 'int', min: 1, max: 720 } },
   nudge: { tier3: { kind: { oneOf: ['notification', 'lark'] } }, lark_chat_id: { kind: 'string', optional: true }, lark_user_id: { kind: 'string', optional: true } },
   hands: { network_proxy: { kind: 'bool' }, allow_unix_sockets: { kind: 'strings' } },
-  landing: { allowed_hosts: { kind: 'strings' }, allowed_apps: { kind: 'strings' }, takeover_after_min: { kind: 'int', min: 0, max: 120 } },
+  landing: { allowed_hosts: { kind: 'strings' }, denied_hosts: { kind: 'strings' }, allowed_apps: { kind: 'strings' }, denied_apps: { kind: 'strings' }, takeover_after_min: { kind: 'int', min: 0, max: 120 } },
   web: { enabled: { kind: 'bool' }, blocked_domains: { kind: 'strings' }, max_calls_per_day: { kind: 'int', min: 1, max: 5000 } },
 };
 
@@ -140,7 +140,7 @@ export function readConfig(home: string): ConfigData {
     lark: { enabled: cfg.lark.enabled, calendar: cfg.lark.calendar, meetings: cfg.lark.meetings, mentions: cfg.lark.mentions, calendar_lookahead_hours: cfg.lark.calendarLookaheadHours },
     nudge: { tier3: cfg.nudge.tier3, lark_chat_id: cfg.nudge.larkChatId ?? '', lark_user_id: cfg.nudge.larkUserId ?? '' },
     hands: { network_proxy: cfg.hands.networkProxy, allow_unix_sockets: own('hands', 'allow_unix_sockets') },
-    landing: { allowed_hosts: cfg.landing.allowedHosts, allowed_apps: cfg.landing.allowedApps, takeover_after_min: cfg.landing.takeoverAfterMin },
+    landing: { allowed_hosts: cfg.landing.allowedHosts, denied_hosts: cfg.landing.deniedHosts, allowed_apps: cfg.landing.allowedApps, denied_apps: cfg.landing.deniedApps, takeover_after_min: cfg.landing.takeoverAfterMin },
     web: { enabled: cfg.web.enabled, blocked_domains: cfg.web.blockedDomains, max_calls_per_day: cfg.web.maxCallsPerDay },
   };
 }

@@ -108,7 +108,7 @@ export async function realAddresses(hostname: string, servers: readonly string[]
 }
 
 type LookupCb = (err: NodeJS.ErrnoException | null, address?: string | LookupAddress[], family?: number) => void;
-function guardedLookup(hostname: string, options: { all?: boolean; family?: number | string }, cb: LookupCb): void {
+export function guardedLookup(hostname: string, options: { all?: boolean; family?: number | string }, cb: LookupCb): void {
   const family = options.family === 'IPv4' ? 4 : options.family === 'IPv6' ? 6 : typeof options.family === 'number' ? options.family : 0;
   lookup(hostname, { all: true, family }, (err, list) => {
     if (err) return cb(err);

@@ -22,7 +22,7 @@ import { nextWake } from '../../cli/overview.ts';
 import { collectChecks } from '../../cli/doctor.ts';
 import { renderWebCall } from '../../cli/web.ts';
 import type { WebData, WebCallView } from '../api.ts';
-import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, SecretRow, ServiceData, TriggerView, WakeDetail } from '../api.ts';
+import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, RunningApp, SecretRow, ServiceData, TriggerView, WakeDetail } from '../api.ts';
 
 // 桌面端的读：和 CLI 一样只读地开库，把库里的东西整理成界面要的形状。不写库、不调模型。
 
@@ -277,6 +277,19 @@ export class Queries {
 
   webCall(id: string): { text: string } | null {
     return this.read((store) => { try { const r = store.getWebCall(id); return r ? { text: renderWebCall(r, { chief: '思考', hand: '干活' }) } : null; } catch { return null; } }, null);
+  }
+
+  // 执行范围设置页的挑选器：跑感知助手的一次性模式列正在运行的普通应用。读不到就把原因说清楚，不抛
+  runningApps(): { apps: RunningApp[]; error: string | null } {
+    const bin = join(this.home, 'bin', 'antevoro-perception');
+    if (!existsSync(bin)) return { apps: [], error: '感知助手还没编译：先启动一次 antevoro，之后再试' };
+    const r = spawnSync(bin, ['--running-apps'], { encoding: 'utf8', timeout: 10_000 });
+    if (r.error) {
+      const old = (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
+      return { apps: [], error: old ? '感知助手是旧版本：重启 antevoro 后它会重新编译，再试' : `跑不起来：${r.error.message}` };
+    }
+    if (r.status !== 0) return { apps: [], error: `助手退出了：${String(r.stderr || '').slice(0, 200) || `状态码 ${r.status}`}` };
+    try { return { apps: JSON.parse(r.stdout || '[]') as RunningApp[], error: null }; } catch { return { apps: [], error: '助手给的列表不是 JSON' }; }
   }
 
   lark(): LarkData {
