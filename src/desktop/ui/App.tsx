@@ -3,7 +3,7 @@ import { call } from './bridge.ts';
 import { dialogOpen, useKeys, useLeaveAsk, useQuery, useRoute } from './hooks.ts';
 import { Button, Dot, Empty, Kbd, Label, Loading, Notice, TextInput } from './components.tsx';
 import { Dialog, Toasts, useToast } from './overlays.tsx';
-import { Mark, Wordmark, finishBoot } from './brand.tsx';
+import { Logo, Mark, Wordmark, finishBoot } from './brand.tsx';
 import { Composer, TellEcho } from './Composer.tsx';
 import { ago, clock, cx, plainDetail } from './format.ts';
 import { tellSummary, type TellState } from './tell.ts';
@@ -85,7 +85,7 @@ function Shell() {
         {/* 左上角留给红绿灯，标志在它下面一行 */}
         <div className="drag h-[46px] shrink-0" />
         <div className="drag flex items-center gap-2 px-6 pb-4">
-          <span className="size-[9px] rounded-full bg-brand" />
+          <Logo className="h-5 w-auto shrink-0" />
           <Wordmark className="h-[13px] text-ink" />
         </div>
         <div className="px-3">

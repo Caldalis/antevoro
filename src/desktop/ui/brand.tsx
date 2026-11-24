@@ -18,6 +18,16 @@ export function Mark({ className }: { className?: string }) {
   );
 }
 
+// 只有图案：点和竖杠，没有方块。画布裁到图案本身，给侧栏这种小地方用；比例和 Mark 一样
+export function Logo({ className }: { className?: string }) {
+  return (
+    <svg viewBox="28 27 37 48" className={className} aria-hidden="true">
+      <circle cx="36.2" cy="35.6" r="8" fill="var(--brand)" />
+      <rect x="53" y="48.2" width="11.9" height="26.3" fill="var(--cursor)" />
+    </svg>
+  );
+}
+
 // 启动画面的退场。入场动画要走完才好看，所以界面再快也让它至少露面这么久；关了动效就立刻让开
 const BOOT_MIN_MS = 950;
 let finished = false;
