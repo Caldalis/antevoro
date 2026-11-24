@@ -42,7 +42,7 @@ function setup(guardOverrides: Record<string, unknown> = {}) {
   const gateway = { host: 'gw.test', port: 443, check: async () => env.up } as unknown as Reachability;
   const waker = new Waker({
     store, guard, log: () => {}, chief: () => chief as never, gateway, halted: () => env.halt, attention: () => 'gap', sleptAt: () => 0,
-    context: () => ({ attention: { state: 'gap' as const, idleMinutes: 1 } }), inboxChanged: () => {}, soon: () => {},
+    context: () => ({ attention: { state: 'gap' as const, idleMinutes: 1 } }), framing: async () => [], inboxChanged: () => {}, soon: () => {},
   });
   const finish = (endedWith: 'sleep' | 'error', outcome = '') => {
     store.finishWake(chief.current, { selfNote: null, tokens: 0, durationMs: 4000, outcome, toolCallCount: 0, endedWith, sleepUntil: null });

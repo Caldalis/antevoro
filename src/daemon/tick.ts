@@ -28,6 +28,7 @@ import { Look } from './look.ts';
 import { SidecarManager } from './sidecar.ts';
 import { Reachability, gatewayFrom } from './reachability.ts';
 import { isDarkWake, displayHeldAwake } from './power.ts';
+import type { FramingKind } from '../shared/types.ts';
 import { setHandNetworkPolicy } from '../codex/permissions.ts';
 import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type SpoolRequest, type SpoolSignal, type TellRequest } from './sources/spool.ts';
@@ -84,6 +85,7 @@ export class Daemon {
   private sidecars: SidecarManager;
   private perception: Perception;
   private web: Web;
+  private look: Look;
   private gateway: Reachability | null;
   private lastWakeFromSleep = 0;
   private lastTickAt = Date.now();                  // 上一拍真正跑过的时刻；暗醒的拍不算
@@ -132,11 +134,13 @@ export class Daemon {
     this.sidecars = new SidecarManager(join(this.home, 'sidecars'), () => this.workspace.repos().map((r) => r.path));
     this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms, '感知'), events: this.events });
     this.web = new Web({ home: this.home, config: this.cfg.web, store: this.store, searchModel: this.cfg.models.hand, pdfText: (file) => pdfText(this.perception.helperPath(), file), log: this.log });
+    this.look = new Look({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot() });
     const gw = gatewayFrom(join(this.home, 'codex', 'config.toml'));
     this.gateway = gw ? new Reachability(gw.host, gw.port) : null;
     this.waker = new Waker({
       store: this.store, guard: this.guard, log: this.log, chief: () => this.chief, gateway: this.gateway, halted: () => this.halt, attention: () => this.attentionCache.state,
       sleptAt: () => this.lastWakeFromSleep, context: (flags, now) => this.wakeContext(flags, now), inboxChanged: () => this.inbox.renderBadge(), soon: (ms) => this.scheduleTick(ms),
+      framing: (triggers, now, heartbeat) => this.framing(triggers, now, heartbeat),
     });
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
     this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner() };
@@ -165,7 +169,7 @@ export class Daemon {
       store: this.store, memory: this.memory, guard: this.guard, appServer: this.appServer, config: this.cfg,
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, web: this.web, log: this.log,
-      look: new Look({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot() }),
+      look: this.look,
     });
     this.chief.on('started', (e: { wakeId: string; reasons: string[]; flags: Record<string, boolean | undefined> }) => this.events.emit('wake', { phase: 'started', wakeId: e.wakeId, reasons: e.reasons, flags: e.flags }));
     this.chief.on('trouble', (e: { wakeId: string; message: string }) => this.events.emit('wake', { phase: 'trouble', wakeId: e.wakeId, message: e.message }));
@@ -454,6 +458,25 @@ export class Daemon {
     };
   }
 
+  // 醒来时先替心智取好的现场（D79）：触发器带 on_wake 时按它取；兜底心跳一律带上，省得醒来只"确认你还在"
+  private async framing(triggers: string[], now: Date, heartbeat: boolean): Promise<string[]> {
+    const wanted = new Set<FramingKind>(heartbeat ? ['window', 'activity'] : []);
+    const ids = new Set(triggers);
+    for (const t of this.store.listTriggers()) if (ids.has(t.id)) for (const k of t.onWake ?? []) wanted.add(k);
+    const out: string[] = [];
+    if (wanted.has('activity')) {
+      const a = this.perception.activitySince(new Date(now.getTime() - 30 * 60_000).toISOString(), now);
+      if (a.activeSeconds > 0) out.push(`最近 30 分钟用户在：${a.apps.slice(0, 6).map((x) => `${x.app} ${Math.max(1, Math.round(x.seconds / 60))} 分钟`).join('、')}${a.titles[0] ? `；最久的窗口「${a.titles[0].title.slice(0, 80)}」` : ''}`);
+      else out.push('最近 30 分钟用户没在电脑前，或没有活动记录');
+    }
+    if (wanted.has('window')) {
+      const r = await this.look.look({ max_chars: 2500 }).catch((e: unknown) => ({ ok: false as const, rejected: `读不了：${e instanceof Error ? e.message : e}` }));
+      if (r.ok) out.push(`用户此刻最前面的窗口：${String(r.app ?? '')}${r.title ? `「${String(r.title).slice(0, 60)}」` : ''}\n${String((r as { text?: string }).text ?? '').slice(0, 2500)}`);
+      else out.push(`想看用户最前面的窗口，没看到：${(r as { rejected: string }).rejected}`);
+    }
+    return out;
+  }
+
   // ---- 主循环（§4.3）----
 
   private async tick(): Promise<void> {
@@ -499,7 +522,7 @@ export class Daemon {
       const active = this.store.listTriggers({ state: 'active' });
       // state/script 触发器：边沿触发，闩记在触发器行上；脚本按 every 在后台跑，跑完下一拍参与求值
       this.scripts.kick(active, now);
-      const evalCtx: TriggerEvalCtx = { stateDir: join(this.home, 'state'), scripts: this.scripts.results(), unlatch: (id) => this.store.updateTrigger(id, { latched: false }) };
+      const evalCtx: TriggerEvalCtx = { stateDir: join(this.home, 'state'), scripts: this.scripts.results(), unlatch: (id) => this.store.updateTrigger(id, { latched: false }), signalsSince: (since) => this.store.drainSignals(since) };
       const due: TriggerMatch[] = [...matchBuiltinWakes(signals), ...matchTriggers(active, now, signals, evalCtx)];
       if (!due.length && !this.waker.waiting && !this.chief.awake && this.guard.heartbeatDue(now, this.store.lastWakeTs())) due.push(HEARTBEAT);
 

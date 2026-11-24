@@ -1,4 +1,5 @@
-import type { Trigger, Signal, When, GuardValues, SignalFilter } from '../shared/types.ts';
+import type { Trigger, Signal, When, GuardValues, SignalFilter, FramingKind } from '../shared/types.ts';
+import { FRAMING_KINDS } from '../shared/types.ts';
 import type { Store } from '../store/repo.ts';
 import type { WakesPort } from './tools/types.ts';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -17,6 +18,7 @@ export interface TriggerEvalCtx {
   stateDir: string | null;                                            // state/*.json 的位置；null 即 state 触发器一律不成立
   scripts: Map<string, { fire: boolean; salience: 0 | 1 | 2 | 3; note: string }>;   // 脚本最近一次求值的结果，由 tick 递进来
   unlatch: (triggerId: string) => void;                               // 条件落回不成立：松开闩，下次成立才算新的一次
+  signalsSince?: (since: string) => Signal[];                         // 历史信号：防抖与阈值的触发器要按库里的一段时间求值（D79）
 }
 
 // 还响得了：没被禁用、没过期、次数没用完
@@ -57,14 +59,35 @@ function checkWhen(t: Trigger, now: Date, signals: Signal[], ctx?: TriggerEvalCt
   }
   if ('signal' in when) {
     const w = when.signal;
-    for (const sig of signals) {
-      if (w.source && sig.source !== w.source) continue;
-      if (!typeMatches(w.type, sig.type)) continue;
-      if (w.minSalience !== null && w.minSalience !== undefined && sig.salience < w.minSalience) continue;
-      if (w.filter?.length && !matchesFilter(sig, w.filter)) continue;
-      return { detail: `信号 ${sig.type}：${sig.summary.slice(0, 80)}`, salience: sig.salience };
+    const matched = (sig: Signal): boolean =>
+      (!w.source || sig.source === w.source) && typeMatches(w.type, sig.type)
+      && (w.minSalience === null || w.minSalience === undefined || sig.salience >= w.minSalience)
+      && (!w.filter?.length || matchesFilter(sig, w.filter));
+    const q = w.quietForMin ?? null;
+    const cnt = w.count ?? null;
+    if (q === null && cnt === null) {
+      for (const sig of signals) {
+        if (matched(sig)) return { detail: `信号 ${sig.type}：${sig.summary.slice(0, 80)}`, salience: sig.salience };
+      }
+      return null;
     }
-    return null;
+    // 防抖（quiet_for_min）与阈值（count + within_min）：按库里的信号史求值，是纯读。
+    // 成立 = 这段动静出现过、并且已经停了 q 分钟没有新的 / 或窗口里凑够了 count 条；起来一次就闩上，新动静落下再算
+    if (!ctx?.signalsSince) return null;
+    const win = w.withinMin ?? null;
+    const createdAt = new Date(t.createdAt).getTime();
+    const since = new Date(Math.max(createdAt, nowMs - 7 * 86_400_000)).toISOString();
+    const hist = ctx.signalsSince(since).filter(matched);
+    const lastTs = hist.length ? new Date(hist[hist.length - 1]!.ts).getTime() : null;
+    const quietOk = q === null ? true : lastTs !== null && nowMs - lastTs >= q * 60_000;
+    const burstOk = cnt === null ? true : hist.filter((s) => nowMs - new Date(s.ts).getTime() <= (win ?? 15) * 60_000).length >= cnt;
+    const holds = quietOk && burstOk && (lastTs !== null || cnt !== null);
+    if (!risingEdge(t, holds, ctx)) return null;
+    const last = hist[hist.length - 1];
+    return {
+      detail: `信号 ${w.type}${q !== null ? `，停了 ${q} 分钟` : ''}${cnt !== null ? `，${win ?? 15} 分钟内 ${cnt} 条` : ''}${last ? `：${last.summary.slice(0, 80)}` : ''}`,
+      salience: last?.salience ?? 1,
+    };
   }
   if ('state' in when) {
     if (!ctx) return null;
@@ -144,6 +167,9 @@ function matchesFilter(sig: Signal, filters: SignalFilter[]): boolean {
   return true;
 }
 
+// 边沿触发的触发器：state、script，以及带防抖/阈值的 signal（D79）。闩记在触发器行上，叫醒了才闩上
+export const usesLatch = (w: When): boolean => 'state' in w || 'script' in w || ('signal' in w && ((w.signal.quietForMin ?? null) !== null || (w.signal.count ?? null) !== null));
+
 export function coalesce(matches: TriggerMatch[]): Array<{ deliver: string; triggers: string[]; reasons: string[]; urgent: boolean }> {
   const groups = new Map<string, { triggers: string[]; reasons: string[]; urgent: boolean }>();
   for (const m of matches) {
@@ -156,7 +182,7 @@ export function coalesce(matches: TriggerMatch[]): Array<{ deliver: string; trig
 
 // ---- 心智写触发器时的校验（§4.2）----
 
-export interface ScheduleInput { when: unknown; why: string; goalId: string | null; expiresAt: string | null; maxFires: number | null; cooldownMs: number | null }
+export interface ScheduleInput { when: unknown; why: string; goalId: string | null; expiresAt: string | null; maxFires: number | null; cooldownMs: number | null; onWake?: string[] | null }
 
 export function validateTrigger(input: ScheduleInput, guard: GuardValues, store: Store, now: Date): { ok: true; trigger: Trigger; scriptCode: string | null } | { ok: false; rejected: string } {
   const bad = (rejected: string) => ({ ok: false as const, rejected });
@@ -207,7 +233,23 @@ export function validateTrigger(input: ScheduleInput, guard: GuardValues, store:
     if (!s || typeof s !== 'object' || !s.type) return bad('when.signal 必须带 type');
     const ms = s.min_salience ?? s.minSalience;
     if (ms !== undefined && ms !== null && ![0, 1, 2, 3].includes(Number(ms))) return bad('min_salience 只能是 0 到 3');
-    when = { signal: { source: s.source ? String(s.source) : null, type: String(s.type), filter: Array.isArray(s.filter) ? (s.filter as SignalFilter[]) : null, minSalience: ms === undefined || ms === null ? null : Number(ms) } };
+    const qi = s.quiet_for_min ?? s.quietForMin;
+    const quietForMin = qi === undefined || qi === null ? null : Number(qi);
+    if (quietForMin !== null && (!Number.isInteger(quietForMin) || quietForMin < 1 || quietForMin > 1440)) return bad('quiet_for_min 要是 1 到 1440 之间的整数（分钟）');
+    const cn = s.count;
+    const count = cn === undefined || cn === null ? null : Number(cn);
+    if (count !== null && (!Number.isInteger(count) || count < 1 || count > 100)) return bad('count 要是 1 到 100 之间的整数');
+    const wi = s.within_min ?? s.withinMin;
+    const withinMin = wi === undefined || wi === null ? null : Number(wi);
+    if (count !== null && withinMin === null) return bad('count 要和 within_min 一起给：多少分钟之内凑够几条');
+    if (withinMin !== null && (!Number.isInteger(withinMin) || withinMin < 1 || withinMin > 1440)) return bad('within_min 要是 1 到 1440 之间的整数（分钟）');
+    when = { signal: { source: s.source ? String(s.source) : null, type: String(s.type), filter: Array.isArray(s.filter) ? (s.filter as SignalFilter[]) : null, minSalience: ms === undefined || ms === null ? null : Number(ms), ...(quietForMin !== null ? { quietForMin } : {}), ...(count !== null ? { count, withinMin } : {}) } };
+  }
+  let onWake: FramingKind[] | null = null;
+  if (input.onWake && input.onWake.length) {
+    const badKinds = input.onWake.filter((k) => !FRAMING_KINDS.includes(k as FramingKind));
+    if (badKinds.length) return bad(`on_wake 只能是 ${FRAMING_KINDS.join('、')}；不认识：${badKinds.join('、')}`);
+    onWake = [...new Set(input.onWake)] as FramingKind[];
   }
   if (input.expiresAt) {
     const e = new Date(input.expiresAt);
@@ -229,10 +271,36 @@ export function validateTrigger(input: ScheduleInput, guard: GuardValues, store:
     trigger: {
       id: `trg-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 5)}`, by: 'chief', goalId: input.goalId ?? null, why: input.why.trim(),
       when, deliver: 'chief', coalesceMs: 60_000, cooldownMs: cooldown, maxFires: maxFires ?? null, expiresAt: input.expiresAt ?? null,
-      tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
+      tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null, ...(onWake ? { onWake } : {}),
     },
     scriptCode,
   };
+}
+
+// signal 触发器的类型核对（D79）：写错的类型永远不响也不报错。外部系统（ci 等）投的类型库里可能还没有，所以只提醒不拒绝
+const BUILTIN_SIGNAL_TYPES = ['user.told', 'user.reacted', 'user.returned', 'shell.opened', 'inbox.read', 'system.started', 'system.sleep', 'system.wake', 'memory.edited', 'guard.ceiling_lifted', 'git.committed', 'fs.userEdited', 'decide.stale', 'hand.finished', 'hand.blocked', 'hand.failed', 'calendar.upcoming', 'calendar.changed', 'calendar.starting', 'meeting.started', 'meeting.ended', 'lark.mentioned', 'lark.mentioned_all'];
+
+function editDistance(a: string, b: string): number {
+  const prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let diag = prev[0]!;
+    prev[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const up = prev[j]!;
+      prev[j] = Math.min(up + 1, prev[j - 1]! + 1, diag + (a[i - 1] === b[j - 1] ? 0 : 1));
+      diag = up;
+    }
+  }
+  return prev[b.length]!;
+}
+
+export function signalTypeWarning(store: Store, type: string): string | null {
+  const known = [...new Set([...BUILTIN_SIGNAL_TYPES, ...store.knownSignalTypes()])];
+  const prefix = type.endsWith('*');
+  if (prefix ? known.some((k) => k.startsWith(type.slice(0, -1))) : known.includes(type)) return null;
+  const limit = Math.max(2, Math.floor(type.length / 4));
+  const near = prefix ? [] : known.map((k) => ({ k, d: editDistance(type.toLowerCase(), k.toLowerCase()) })).filter((x) => x.d <= limit).sort((a, b) => a.d - b.d).slice(0, 3).map((x) => x.k);
+  return `库里和代码里都从没出现过信号类型「${type}」：它只在外部系统投这种信号时才响，拼错了永远不会响也不报错。${near.length ? `像的有：${near.join('、')}。` : ''}用 signals 工具看现有的类型`;
 }
 
 export class TriggerPort implements WakesPort {
@@ -256,7 +324,8 @@ export class TriggerPort implements WakesPort {
     }
     this.store.insertTrigger(trigger);
     this.store.appendEpisode({ ts: this.now().toISOString(), kind: 'system', refId: trigger.id, text: `心智约了下次醒 ${trigger.id}：${JSON.stringify(trigger.when)}。为什么：${trigger.why}`, meta: {} });
-    return { ok: true as const, triggerId: trigger.id, when: trigger.when, cooldownMs: trigger.cooldownMs };
+    const warning = 'signal' in trigger.when ? signalTypeWarning(this.store, trigger.when.signal.type) : null;
+    return { ok: true as const, triggerId: trigger.id, when: trigger.when, cooldownMs: trigger.cooldownMs, ...(warning ? { warning } : {}) };
   }
 
   cancel(triggerId: string, why: string) {

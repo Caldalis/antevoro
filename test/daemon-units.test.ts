@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Store } from '../src/store/repo.ts';
 import { Guard, nextLocalTime } from '../src/daemon/guard.ts';
-import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce, TriggerPort, isLive } from '../src/daemon/triggers.ts';
+import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce, TriggerPort, isLive, signalTypeWarning } from '../src/daemon/triggers.ts';
 import { ScriptTriggers, errorFirst, type ScriptOutcome } from '../src/daemon/trigger-script.ts';
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { assessRisk } from '../src/daemon/risk.ts';
@@ -72,6 +72,29 @@ test('validateTrigger：why、when 形状、过去的时间、cron 拒绝；周�
   ensureStoreDefaults(store, new Guard(store), now);
   const goal = store.getGoal(DEFAULT_GOAL_ID)!;
   for (let i = 0; i < 3; i++) assert.ok(v({ when: { every: '1d' }, goalId: goal.id }).ok, `第 ${i + 1} 条`);
+});
+
+test('signal 触发器的类型核对：库里见过的、代码里写死的、前缀都不提醒；拼错的给近似名；没见过的外部类型只提醒不拒绝', () => {
+  const { dir, store } = fresh();
+  const now = new Date('2026-11-24T10:00:00Z');
+  const g = { ...DEFAULT_GUARD };
+  store.insertSignal({ id: 's1', ts: '2026-11-24T09:00:00Z', source: 'fs', type: 'fs.userEdited', summary: 'x', salience: 1 });
+  store.insertSignal({ id: 's2', ts: '2026-11-24T09:01:00Z', source: 'script', type: 'custom.thing', summary: 'y', salience: 1 });
+  assert.equal(signalTypeWarning(store, 'fs.userEdited'), null);
+  assert.equal(signalTypeWarning(store, 'custom.thing'), null, '库里见过的');
+  assert.equal(signalTypeWarning(store, 'user.returned'), null, '代码里写死的算见过');
+  assert.equal(signalTypeWarning(store, 'lark.*'), null, '前缀有匹配');
+  assert.match(signalTypeWarning(store, 'nothing.*') ?? '', /从没出现过/, '前缀没有任何匹配');
+  assert.match(signalTypeWarning(store, 'fs.userEdit') ?? '', /像的有：fs\.userEdited/);
+  const ext = signalTypeWarning(store, 'ci.failed') ?? '';
+  assert.match(ext, /从没出现过/);
+  assert.doesNotMatch(ext, /像的有/);
+  const port = new TriggerPort(store, () => g, () => now, join(dir, 'home'));
+  const typo = port.schedule({ when: { signal: { type: 'fs.userEdit' } }, why: 'w', goalId: null, expiresAt: null, maxFires: null, cooldownMs: null }) as { ok: boolean; warning?: string };
+  assert.ok(typo.ok, '只提醒，不拒绝');
+  assert.match(typo.warning ?? '', /fs\.userEdited/);
+  const fine = port.schedule({ when: { signal: { type: 'fs.userEdited' } }, why: 'w', goalId: null, expiresAt: null, maxFires: null, cooldownMs: null }) as { ok: boolean; warning?: string };
+  assert.ok(fine.ok && fine.warning === undefined);
 });
 
 test('state 与 script 触发器：形状校验、脚本落盘（2026-11-17）', () => {

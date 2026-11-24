@@ -9,7 +9,7 @@ import type {
 
 export interface WebCallRow { id: string; ts: string; byKind: 'chief' | 'hand'; byRef: string | null; kind: 'search' | 'fetch'; input: string; status: 'ok' | 'error' | 'rejected'; cached: boolean; detail: Record<string, unknown>; content: string | null; tokens: number; ms: number }
 
-const SCHEMA_VERSION = 14;   // v14：web_calls（联网的账，新表，无需迁移）
+const SCHEMA_VERSION = 15;   // v15：triggers.on_wake（触发器醒来时先取好的现场，D79）
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -60,6 +60,7 @@ export class Store {
         }
         if (version < 12) this.addColumn('triggers', 'latched', 'INTEGER NOT NULL DEFAULT 0');   // v12：state/script 触发器的闩，重启不丢
         if (version < 13) this.migrateV12();                                                     // v13：投递队列（想要的档与已投的档分开、看到时刻、最晚时限、压后到期）
+        if (version < 15) this.addColumn('triggers', 'on_wake', 'TEXT');                          // v15：醒来时先取好的现场（D79）
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -245,14 +246,14 @@ export class Store {
       INSERT INTO triggers (
         id, by, goal_id, why, when_clause, deliver, coalesce_ms, cooldown_ms,
         max_fires, expires_at, tokens_per_fire, state, fires, failures,
-        created_at, last_fired_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        created_at, last_fired_at, on_wake
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       trigger.id, trigger.by, trigger.goalId ?? null, trigger.why,
       JSON.stringify(trigger.when), trigger.deliver, trigger.coalesceMs, trigger.cooldownMs,
       trigger.maxFires ?? null, trigger.expiresAt ?? null, trigger.tokensPerFire ?? null,
       trigger.state, trigger.fires, trigger.failures, trigger.createdAt,
-      trigger.lastFiredAt ?? null
+      trigger.lastFiredAt ?? null, trigger.onWake?.length ? JSON.stringify(trigger.onWake) : null
     );
   }
 
@@ -306,6 +307,26 @@ export class Store {
   drainSignals(since: string): Signal[] {
     const rows = this.db.prepare('SELECT * FROM signals WHERE ts > ? ORDER BY ts ASC').all(since) as any[];
     return rows.map(r => JSON.parse(r.payload) as Signal);
+  }
+
+  signalVocabulary(since: string): Array<{ source: string; type: string; count: number; lastTs: string; sample: string }> {
+    const rows = this.db.prepare('SELECT source, type, COUNT(*) AS n, MAX(ts) AS last FROM signals WHERE ts >= ? GROUP BY source, type ORDER BY n DESC').all(since) as any[];
+    const latest = this.db.prepare('SELECT payload FROM signals WHERE source = ? AND type = ? ORDER BY ts DESC LIMIT 1');
+    return rows.map((r) => {
+      const p = latest.get(r.source, r.type) as { payload: string } | undefined;
+      return { source: r.source, type: r.type, count: r.n, lastTs: r.last, sample: p ? (JSON.parse(p.payload) as Signal).summary.slice(0, 120) : '' };
+    });
+  }
+
+  recentSignals(type: string, since: string, limit: number): Signal[] {
+    const rows = (type.endsWith('*')
+      ? this.db.prepare('SELECT payload FROM signals WHERE substr(type, 1, ?) = ? AND ts >= ? ORDER BY ts DESC LIMIT ?').all(type.length - 1, type.slice(0, -1), since, limit)
+      : this.db.prepare('SELECT payload FROM signals WHERE type = ? AND ts >= ? ORDER BY ts DESC LIMIT ?').all(type, since, limit)) as any[];
+    return rows.map((r) => JSON.parse(r.payload) as Signal);
+  }
+
+  knownSignalTypes(): string[] {
+    return (this.db.prepare('SELECT DISTINCT type FROM signals').all() as any[]).map((r) => r.type as string);
   }
 
   // ---- Reports ----
@@ -767,6 +788,7 @@ export class Store {
       createdAt: r.created_at,
       lastFiredAt: r.last_fired_at,
       latched: !!r.latched,
+      ...(r.on_wake ? { onWake: JSON.parse(r.on_wake) as Trigger['onWake'] } : {}),
     };
   }
 

@@ -27,11 +27,15 @@ export interface Signal {
 
 export interface SignalFilter { path: string; op: 'equals' | 'startsWith' | 'endsWith' | 'contains'; value: string }
 
+// 触发器醒来时替心智取好的现场（D79）：最前面的窗口里看得见的文字、最近半小时的活动
+export type FramingKind = 'window' | 'activity';
+export const FRAMING_KINDS: readonly FramingKind[] = ['window', 'activity'];
+
 export type When =
   | { at: string }
   | { every: string; anchor: string | null }
   | { cron: string; tz: string }
-  | { signal: { source: string | null; type: string; filter: SignalFilter[] | null; minSalience: number | null } }
+  | { signal: { source: string | null; type: string; filter: SignalFilter[] | null; minSalience: number | null; quietForMin?: number | null; count?: number | null; withinMin?: number | null } }
   | { state: { query: string; expect: unknown } }
   | { script: { path: string; every: string } };
 
@@ -53,6 +57,7 @@ export interface Trigger {
   createdAt: string;
   lastFiredAt: string | null;
   latched?: boolean;                // state/script 的闩：这一段"成立"已经叫醒过；条件落回不成立才松开
+  onWake?: FramingKind[] | null;    // 醒来时先替心智取好的现场（D79）
 }
 
 export interface GoalChange { ts: string; by: 'user' | 'chief' | 'system'; patch: Record<string, unknown>; why: string }

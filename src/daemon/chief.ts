@@ -135,11 +135,11 @@ export class Chief extends EventEmitter {
   }
 
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
-  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; lark?: LarkSnapshot | null }): Promise<string> {
+  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; lark?: LarkSnapshot | null; framing?: string[] }): Promise<string> {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
-      const text = `## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}`;
+      const text = `## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}${input.framing?.length ? `\n\n## 醒来的现场\n${input.framing.join('\n')}` : ''}`;
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text, text_elements: [] }] });
       if (this.active && r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
       this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: this.active?.wakeId ?? null, text: `心智醒着时递进去：${input.reasons.join('；')}`, meta: {} });
@@ -156,7 +156,7 @@ export class Chief extends EventEmitter {
       endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
       toolCallCount: 0, asleep: false,
     };
-    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspace: this.d.workspace, repos: input.repos, goalReview: input.goalReview, activity: input.activity ?? null, perception: input.perception ?? null, memoryReview: input.memoryReview ?? null, introspection: input.introspection ?? null, lark: input.lark ?? null, web: this.d.web ? { enabled: this.d.web.config.enabled, used: this.d.web.usedToday(now), cap: this.d.web.config.maxCallsPerDay } : null, look: this.d.look ? this.d.look.enabledKinds() : null });
+    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspace: this.d.workspace, repos: input.repos, goalReview: input.goalReview, activity: input.activity ?? null, perception: input.perception ?? null, memoryReview: input.memoryReview ?? null, introspection: input.introspection ?? null, lark: input.lark ?? null, web: this.d.web ? { enabled: this.d.web.config.enabled, used: this.d.web.usedToday(now), cap: this.d.web.config.maxCallsPerDay } : null, look: this.d.look ? this.d.look.enabledKinds() : null, framing: input.framing ?? null });
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);

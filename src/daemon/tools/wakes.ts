@@ -1,12 +1,13 @@
 import type { ToolDef } from './types.ts';
 import { obj, str, num } from './types.ts';
+import { FRAMING_KINDS } from '../../shared/types.ts';
 
 // 唤醒三件：约、取消、睡（architecture-v3 §5.3）。触发器的校验在 WakesPort 的实现里（daemon/triggers.ts）。
 
 export const scheduleWake: ToolDef = {
   spec: {
     type: 'function', name: 'schedule_wake',
-    description: '约下次醒。when 五选一：{"at": ISO 时间} 一次；{"every": "7d"|"6h"|"30m", "anchor"?: ISO} 周期；{"signal": {"type": "ci.failed", "source"?: "ci", "min_salience"?: 2}} 某种信号出现时；{"state": {"query": "lark:calendar.ok", "expect": true}} state/<名>.json 里一条路径等于某值时（边沿触发，一直成立只醒一次）；{"script": {"code": "…", "every": "6h"}} 你自己写的谓词，在只读无网沙箱里跑，stdout 输出一行 JSON {"fire": boolean, "salience": 1, "note": "…"}，条件从不成立变成立才醒。脚本只能读不能动，不许起进程，失败三次自动禁用并在收件箱留一条状态。必须有 why。',
+    description: '约下次醒。when 五选一：{"at": ISO 时间} 一次；{"every": "7d"|"6h"|"30m", "anchor"?: ISO} 周期；{"signal": {"type": "ci.failed", "source"?: "ci", "min_salience"?: 2}} 某种信号出现时（加 "quiet_for_min": 10 表示动静停下来 10 分钟才醒，加 "count": 3, "within_min": 15 表示 15 分钟里凑够 3 条才算；两种都能省掉每次保存都醒）；{"state": {"query": "lark:calendar.ok", "expect": true}} state/<名>.json 里一条路径等于某值时（边沿触发，一直成立只醒一次）；{"script": {"code": "…", "every": "6h"}} 你自己写的谓词，在只读无网沙箱里跑，stdout 输出一行 JSON {"fire": boolean, "salience": 1, "note": "…"}，条件从不成立变成立才醒。脚本只能读不能动，不许起进程，失败三次自动禁用并在收件箱留一条状态。on_wake 让身体在你醒来前先取好现场（window：最前面的窗口里看得见的文字；activity：最近半小时的活动），省掉醒来先找自己。必须有 why。',
     inputSchema: obj({
       when: { type: 'object', description: 'at / every / signal / state / script 之一', additionalProperties: true },
       why: str('为什么要在那时候醒'),
@@ -14,11 +15,12 @@ export const scheduleWake: ToolDef = {
       expires_at: str('ISO 时间，过期自动禁用'),
       max_fires: num('最多触发几次'),
       cooldown_ms: num('两次触发最小间隔，不低于守卫下限'),
+      on_wake: { type: 'array', items: { type: 'string', enum: [...FRAMING_KINDS, null] }, description: '醒来前先取好的现场：window（最前面的窗口里看得见的文字）、activity（最近半小时的活动）' },
     }, ['when', 'why']),
   },
   handle(a, ctx) {
     if (!ctx.wakes) return { ok: false, rejected: '触发器还没接上' };
-    return ctx.wakes.schedule({ when: a.when, why: a.why, goalId: a.goal_id ?? null, expiresAt: a.expires_at ?? null, maxFires: a.max_fires ?? null, cooldownMs: a.cooldown_ms ?? null });
+    return ctx.wakes.schedule({ when: a.when, why: a.why, goalId: a.goal_id ?? null, expiresAt: a.expires_at ?? null, maxFires: a.max_fires ?? null, cooldownMs: a.cooldown_ms ?? null, onWake: Array.isArray(a.on_wake) ? a.on_wake.filter((k: unknown) => typeof k === 'string') : null });
   },
 };
 

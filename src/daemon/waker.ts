@@ -11,13 +11,14 @@ import { PendingWakes, URGENT_RETRY_MS, type WakeBatch } from './pending.ts';
 import { Tells, summarizeWake } from './tell.ts';
 import { announceOutage, clearOutage, announceBudgetStop, announceGiveUp } from './announce.ts';
 import { HEARTBEAT, isBuiltin } from './wakes.ts';
+import { usesLatch } from './triggers.ts';
 import { BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from './init.ts';
 
 // 把叫醒心智的原因送到心智手里（architecture-v3 §4.3、§4.4）：门禁（停止、守卫、断线退避、网关）、排队、出错补跑、给等回音的人答复。
 // 主循环只管把这一拍到期的原因交过来；这里永不调模型，只决定此刻叫不叫、叫不醒的排到什么时候。
 
 type WakeInput = Parameters<Chief['wake']>[0];
-export type WakeContext = Omit<WakeInput, 'reasons' | 'flags' | 'guardCtx' | 'terminalAttached'>;
+export type WakeContext = Omit<WakeInput, 'reasons' | 'flags' | 'guardCtx' | 'terminalAttached' | 'framing'>;
 export interface WakerChief { readonly awake: boolean; wake(input: WakeInput): Promise<string> }
 
 export interface WakerDeps {
@@ -30,6 +31,7 @@ export interface WakerDeps {
   attention: () => Attention;
   sleptAt: () => number;                                    // 机器上次睡醒的时刻
   context: (flags: WakeFlags, now: Date) => WakeContext;    // 摘要要的事实：仓库快照、活动账、感知、飞书、目标的账、整理时的两本账
+  framing: (triggers: string[], now: Date, heartbeat: boolean) => Promise<string[]>;   // 醒来前先取好的现场（D79）
   inboxChanged: () => void;
   soon: (ms: number) => void;                               // 让主循环早点再转一拍
 }
@@ -106,7 +108,7 @@ export class Waker {
     for (const id of triggerIds) {
       if (isBuiltin(id)) continue;
       const t = this.d.store.listTriggers().find((x) => x.id === id);
-      if (t) this.d.store.updateTrigger(id, { fires: t.fires + 1, lastFiredAt: now.toISOString(), failures: 0, ...('state' in t.when || 'script' in t.when ? { latched: true } : {}) });
+      if (t) this.d.store.updateTrigger(id, { fires: t.fires + 1, lastFiredAt: now.toISOString(), failures: 0, ...(usesLatch(t.when) ? { latched: true } : {}) });
     }
   }
 
@@ -189,7 +191,9 @@ export class Waker {
         try {
           this.pending.fly(batch, now);
           this.tells.carried(said);
-          await chief.wake({ ...this.d.context(flags, now), reasons: attached ? [...batch.reasons, TELL_WAITING] : batch.reasons, flags, guardCtx, terminalAttached: attached });
+          // 现场在真正醒来时现取：被限流推迟过的唤醒看到的是醒来那一刻，不是当初触发那一刻
+          const framing = await this.d.framing(batch.triggers, now, !!flags.heartbeat).catch((e: unknown) => { this.d.log(`[daemon] framing failed: ${e instanceof Error ? e.message : e}`); return []; });
+          await chief.wake({ ...this.d.context(flags, now), reasons: attached ? [...batch.reasons, TELL_WAITING] : batch.reasons, flags, guardCtx, terminalAttached: attached, ...(framing.length ? { framing } : {}) });
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           this.d.log(`[daemon] wake failed: ${msg}`);

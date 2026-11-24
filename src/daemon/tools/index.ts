@@ -12,6 +12,7 @@ import { introspect } from './introspect.ts';
 import { screenshot } from './screenshot.ts';
 import { webSearch, webFetch } from './web.ts';
 import { look } from './look.ts';
+import { signals, triggers } from './signals.ts';
 
 // 心智的工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
 export const CHIEF_TOOLS: ToolDef[] = [
@@ -24,6 +25,7 @@ export const CHIEF_TOOLS: ToolDef[] = [
   introspect,
   screenshot, look,
   webSearch, webFetch,
+  signals, triggers,
 ];
 
 export const CHIEF_TOOL_SPECS: DynamicToolSpec[] = CHIEF_TOOLS.map((t) => t.spec);

@@ -56,7 +56,7 @@ export interface InboxPort {
 }
 
 export interface WakesPort {
-  schedule(input: { when: unknown; why: string; goalId: string | null; expiresAt: string | null; maxFires: number | null; cooldownMs: number | null }): { ok: true; triggerId: string } | { ok: false; rejected: string };
+  schedule(input: { when: unknown; why: string; goalId: string | null; expiresAt: string | null; maxFires: number | null; cooldownMs: number | null; onWake?: string[] | null }): { ok: true; triggerId: string; warning?: string } | { ok: false; rejected: string };
   cancel(triggerId: string, why: string): { ok: true } | { ok: false; rejected: string };
 }
 

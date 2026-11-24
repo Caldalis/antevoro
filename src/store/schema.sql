@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS triggers (
   created_at TEXT NOT NULL,
   last_fired_at TEXT,
   latched INTEGER NOT NULL DEFAULT 0,
+  on_wake TEXT,
   FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_triggers_state ON triggers(state);

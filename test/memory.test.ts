@@ -97,7 +97,7 @@ test('视图：渲染、用户改动被检测并记为经历、未收下前不�
 
 test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、审计', async () => {
   const { ctx, store } = setup();
-  assert.equal(CHIEF_TOOL_SPECS.length, 24);
+  assert.equal(CHIEF_TOOL_SPECS.length, 26);
   let r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', source: { type: 'web' } }));
   assert.equal(r.ok, true, '缺 confidence 不拒：按 0.6 记');
   assert.equal(store.getMemory((r as { id: string }).id)!.confidence, 0.6);
