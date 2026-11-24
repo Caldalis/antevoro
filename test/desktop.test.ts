@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
@@ -15,6 +15,7 @@ import { parseToml } from '../src/shared/toml.ts';
 import { loadConfig } from '../src/shared/config.ts';
 import { applyChanges, editConfig, validateChange } from '../src/desktop/bridge/configfile.ts';
 import { createHandlers } from '../src/desktop/bridge/handlers.ts';
+import { needsDesktopBuild, openRunningDesktop } from '../src/cli/desktop.ts';
 
 // 桌面端的桥接层：读出来的形状对不对，发给 daemon 的请求过不过它自己的校验，配置文件改得对不对。
 
@@ -215,4 +216,52 @@ test('桌面端外观偏好：不认识的键丢掉，不在可选范围里的�
   assert.deepEqual(clean(all), all, '可选范围里的值原样留下');
   assert.deepEqual(clean({ theme: 'neon', accent: '#ff0000', fontSize: '18', font: 'Comic Sans', motion: 'yes' }), defaults, '范围外的值、类型不对的值都退回默认');
   assert.deepEqual(clean({ theme: 'light', path: '/etc/passwd', fontSize: 17 }), { ...defaults, theme: 'light' }, '不认识的键不进文件');
+});
+
+test('桌面端控制通道与按需构建：路由校验、Unix Socket 唤起跳转、死 socket 不卡住、前端未改时不重编', async () => {
+  const control = createRequire(import.meta.url)('../src/desktop/shell/control.cjs') as {
+    cleanRoute(raw: unknown): string;
+    parseRouteArg(argv: string[]): string;
+    startControlServer(sockPath: string, onOpen: (route: string) => void): { stop(): void };
+  };
+  assert.equal(control.cleanRoute('#/inbox/item-1/diff/'), 'inbox/item-1/diff');
+  assert.equal(control.cleanRoute('overview'), 'overview');
+  assert.equal(control.cleanRoute('../etc/passwd'), '');
+  assert.equal(control.cleanRoute('javascript:alert(1)'), '');
+  assert.equal(control.parseRouteArg(['electron', 'main.cjs', '--route=settings/service']), 'settings/service');
+  assert.equal(control.parseRouteArg(['electron', 'main.cjs']), '');
+
+  const home = tmp('desk-ctrl');
+  const sock = join(home, 'desktop.sock');
+  assert.equal(await openRunningDesktop(sock, 'inbox', 200), false, '没有 socket 时立刻返回 false');
+  writeFileSync(sock, 'stale');
+  assert.equal(await openRunningDesktop(sock, 'inbox', 200), false, '残留的死文件不会卡住');
+
+  const received: string[] = [];
+  const srv = control.startControlServer(sock, (r) => received.push(r));
+  await new Promise((r) => setTimeout(r, 80));
+  try {
+    assert.equal((statSync(sock).mode & 0o777).toString(8), '600', '控制 socket 只允许本用户连');
+    assert.equal(await openRunningDesktop(sock, 'inbox/item-a/diff'), true);
+    assert.equal(await openRunningDesktop(sock, ''), true);
+    assert.deepEqual(received, ['inbox/item-a/diff', '']);
+  } finally { srv.stop(); }
+  assert.equal(existsSync(sock), false, '退出时清理 socket 文件');
+
+  const root = tmp('desk-build');
+  mkdirSync(join(root, 'src', 'desktop', 'ui'), { recursive: true });
+  mkdirSync(join(root, 'dist', 'desktop'), { recursive: true });
+  writeFileSync(join(root, 'src', 'desktop', 'api.ts'), 'export {};\n');
+  writeFileSync(join(root, 'src', 'desktop', 'ui', 'App.tsx'), 'export {};\n');
+  assert.equal(needsDesktopBuild(root), true, '没构建过时需要构建');
+  const distHtml = join(root, 'dist', 'desktop', 'index.html');
+  writeFileSync(distHtml, '<html></html>');
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(join(root, 'src', 'desktop', 'api.ts'), old, old);
+  utimesSync(join(root, 'src', 'desktop', 'ui', 'App.tsx'), old, old);
+  utimesSync(join(root, 'src', 'desktop', 'ui'), old, old);
+  assert.equal(needsDesktopBuild(root), false, '源码比产物旧时跳过构建');
+  const newer = new Date(Date.now() + 60_000);
+  utimesSync(join(root, 'src', 'desktop', 'ui', 'App.tsx'), newer, newer);
+  assert.equal(needsDesktopBuild(root), true, '源码有更新时重新构建');
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { cx } from './format.ts';
 
 // 基础零件。只有文字、线和留白，没有图标。尺寸都按 rem 写，跟着设置里的字号一起变。
@@ -91,9 +91,9 @@ export function Row({ label, hint, children, stack }: { label: ReactNode; hint?:
 
 export const FIELD = 'no-drag h-8 rounded-lg border border-transparent bg-fill px-2.5 text-sm text-ink transition-[background-color,border-color] duration-150 placeholder:text-faint enabled:hover:bg-press focus:border-ring focus:bg-paper focus:outline-none disabled:opacity-50';
 
-export function TextInput({ value, onChange, onEnter, className, mono, ...rest }: { value: string; onChange: (v: string) => void; onEnter?: () => void; mono?: boolean; className?: string; placeholder?: string; type?: string; disabled?: boolean; autoFocus?: boolean }) {
+export function TextInput({ value, onChange, onEnter, className, mono, inputRef, ...rest }: { value: string; onChange: (v: string) => void; onEnter?: () => void; mono?: boolean; className?: string; placeholder?: string; type?: string; disabled?: boolean; autoFocus?: boolean; inputRef?: Ref<HTMLInputElement> }) {
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && onEnter) onEnter(); };
-  return <input {...rest} value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={onKey} spellCheck={false} className={cx(FIELD, mono && 'font-mono text-xs', className ?? 'w-56')} />;
+  return <input ref={inputRef} {...rest} value={value} onChange={(e) => onChange(e.target.value)} onKeyDown={onKey} spellCheck={false} className={cx(FIELD, mono && 'font-mono text-xs', className ?? 'w-56')} />;
 }
 
 export function NumberInput({ value, onChange, min, max, step, className }: { value: number; onChange: (v: number) => void; min?: number; max?: number; step?: number; className?: string }) {

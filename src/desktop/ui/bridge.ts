@@ -10,6 +10,7 @@ declare global {
     antevoro: {
       call(method: string, params: unknown): Promise<Envelope>;
       onEvent(fn: (e: BridgeEvent) => void): () => void;
+      onNavigate(fn: (route: string) => void): () => void;
       appearance: Appearance;
       setPrefs(patch: Partial<Prefs>): Promise<Appearance>;
       open(what: 'config' | 'log' | 'home'): Promise<string>;
@@ -24,3 +25,4 @@ export async function call<M extends MethodName>(method: M, params: Methods[M]['
 }
 
 export const onEvent = (fn: (e: BridgeEvent) => void): (() => void) => window.antevoro.onEvent(fn);
+export const onNavigate = (fn: (route: string) => void): (() => void) => window.antevoro.onNavigate(fn);

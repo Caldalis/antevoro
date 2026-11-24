@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { request as askDaemon } from './client.ts';
 import { Store } from '../store/repo.ts';
 import { ANTEVORO_HOME } from '../shared/config.ts';
@@ -17,4 +18,10 @@ export function openStore(): Store {
 export async function ask<T>(req: Parameters<typeof askDaemon>[1], timeoutMs = 60_000, live = false): Promise<T | null> {
   const r = await askDaemon<T>(ANTEVORO_HOME, req, timeoutMs, { spool: !live });
   return r.reply;
+}
+
+// 菜单栏后台动作的结果回执：系统通知
+export function notify(title: string, body: string): void {
+  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\s+/g, ' ').slice(0, 220);
+  spawnSync('osascript', ['-e', `display notification "${esc(body)}" with title "antevoro" subtitle "${esc(title)}"`], { stdio: 'ignore', timeout: 10_000 });
 }

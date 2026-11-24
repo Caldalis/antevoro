@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { signal as tellDaemon } from './client.ts';
-import { openStore, ask } from './shared.ts';
+import { openStore, ask, notify } from './shared.ts';
 import { renderConfirm, readConfirmLetter } from './confirm.ts';
 import { writeAtomic } from '../daemon/sources/spool.ts';
 import { latestLanded } from '../daemon/reactions.ts';
@@ -136,14 +136,14 @@ export async function react(input: string): Promise<void> {
 // antevoro react --id <条目 id> <字母> [=0 的答案…] [--notify]：菜单栏点一下走的就是这条。
 // 只在 daemon 活着时执行（不排队：几天后才落地的点头没人记得）；--notify 把结果用一条通知回给用户
 export async function reactById(args: string[]): Promise<void> {
-  const notify = args.includes('--notify');
+  const notifyFlag = args.includes('--notify');
   const [id, letter, ...text] = args.filter((a) => a !== '--notify');
   if (!id || !letter || !REACTION.test(letter)) { console.log('用法：antevoro react --id <条目 id> <Y|N|E|L|A|B|C|D|=编号> [=0 的答案] [--notify]'); process.exit(1); }
   const reaction = letter.toUpperCase();
   const outcomes = await waiting(() => ask<Outcome[]>({ kind: 'react', picks: [{ itemId: id, reaction, ...(reaction === '=0' ? { text: text.join(' ') } : {}) }], note: '' }, LAND_TIMEOUT_MS, true));
   const o = outcomes?.[0] ?? { ok: false, reaction, title: '', detail: 'antevoro 没在跑，这次点头没有执行（antevoro doctor 看原因）' };
   console.log(`${o.ok ? '✓' : '✗'} ${o.reaction} ${o.title.slice(0, 50)}：${o.detail}`);
-  if (notify) popup(`${o.ok ? '✓' : '✗ 没成'} ${o.title.slice(0, 60)}`, o.detail);
+  if (notifyFlag) notify(`${o.ok ? '✓' : '✗ 没成'} ${o.title.slice(0, 60)}`, o.detail);
   if (!o.ok) process.exitCode = 1;
 }
 
@@ -190,10 +190,4 @@ const LAND_TIMEOUT_MS = 15 * 60_000;
 async function waiting<T>(run: () => Promise<T>): Promise<T> {
   const t = setTimeout(() => { if (process.stdout.isTTY) console.log('还在处理：目标分支在准备之后前进过的话，要先把改动跟上去并重跑验证…'); }, 5000);
   try { return await run(); } finally { clearTimeout(t); }
-}
-
-// 用户自己点的那一下的结果：一条通知（不是打扰，是回执）
-function popup(title: string, body: string): void {
-  const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\s+/g, ' ').slice(0, 220);
-  spawnSync('osascript', ['-e', `display notification "${esc(body)}" with title "antevoro" subtitle "${esc(title)}"`], { stdio: 'ignore', timeout: 10_000 });
 }

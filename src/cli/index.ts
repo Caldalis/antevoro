@@ -6,7 +6,7 @@ import { SCOPE_HINT } from '../daemon/sources/lark.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
 import { subscribe } from './client.ts';
-import { openStore, ask } from './shared.ts';
+import { openStore, ask, notify } from './shared.ts';
 import { webCmd } from './web.ts';
 import { enabledKinds, screenAllowed, LOOK_LABEL } from '../daemon/look.ts';
 import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
@@ -287,16 +287,23 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
 }
 
 // 紧急停止（architecture §11）：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume。daemon 不在跑时请求留在 spool 里，它一起来就先停
-async function haltCmd(why: string): Promise<void> {
+async function haltCmd(args: string[]): Promise<void> {
+  const notifyFlag = args.includes('--notify');
+  const why = args.filter((a) => a !== '--notify').join(' ').trim();
   ensureInitialized(ANTEVORO_HOME);
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'halt', why }, 20_000);
-  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 一启动就先执行它；在跑的话看 daemon.log。要连 daemon 一起停：antevoro service uninstall');
+  const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 一启动就先执行它；在跑的话看 daemon.log。要连 daemon 一起停：antevoro service uninstall';
+  console.log(msg);
+  if (notifyFlag) notify(r?.ok ? '已紧急停止' : '紧急停止已排队', r ? r.detail : 'antevoro 没在跑：请求已排队，一启动就会停下');
 }
 
-async function resumeCmd(): Promise<void> {
+async function resumeCmd(args: string[]): Promise<void> {
+  const notifyFlag = args.includes('--notify');
   ensureInitialized(ANTEVORO_HOME);
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'resume' }, 20_000);
-  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？');
+  const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？';
+  console.log(msg);
+  if (notifyFlag) notify(r?.ok ? '已解除停止' : '没有解除停止', r ? r.detail : 'antevoro 没在运行');
 }
 
 // 飞书信号源的状态：日程、会议、@ 各自在不在跑、缺什么 scope；grant 交给 lark-cli 走一次用户授权（增量，已有的 scope 不丢）
@@ -365,7 +372,8 @@ async function perceptionCmd(sub: string | undefined): Promise<void> {
   if (p?.alive && p.accessibility === false) console.log('窗口标题与 agent 配方要辅助功能权限：antevoro perception grant-accessibility（系统设置里勾一次）');
 }
 
-function serviceCmd(sub: string | undefined): void {
+function serviceCmd(sub: string | undefined, args: string[] = []): void {
+  const notifyFlag = args.includes('--notify');
   if (sub === 'install') {
     ensureInitialized(ANTEVORO_HOME);
     const cfg = loadConfig(ANTEVORO_HOME);
@@ -376,7 +384,16 @@ function serviceCmd(sub: string | undefined): void {
   } else if (sub === 'uninstall') {
     console.log(launchd.uninstall() ? '已停并删掉 LaunchAgent' : '没有装过');
   } else if (sub === 'restart') {
-    launchd.restart(); console.log('已让 launchd 重拉');
+    try {
+      launchd.restart();
+      console.log('已让 launchd 重拉');
+      if (notifyFlag) notify('已重新拉起', '已让系统重新启动 antevoro 常驻服务');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.log(`重拉失败：${msg}`);
+      if (notifyFlag) notify('重新拉起失败', msg);
+      process.exit(1);
+    }
   } else {
     const st = launchd.status();
     console.log(`${st.installed ? '已装' : '未装'}；${st.running ? `在跑，pid ${st.pid}` : '没在跑'}${st.lastExit ? `；上次退出 ${st.lastExit}` : ''}；plist ${launchd.plistPath()}`);
@@ -429,16 +446,16 @@ switch (command) {
   case 'watch': await watch([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'guard': await guardCmd(sub, rest); break;
   case 'perception': await perceptionCmd(sub); break;
-  case 'stop': await haltCmd([sub, ...rest].filter((x): x is string => x !== undefined).join(' ').trim()); break;
-  case 'resume': await resumeCmd(); break;
+  case 'stop': await haltCmd([sub, ...rest].filter((x): x is string => x !== undefined)); break;
+  case 'resume': await resumeCmd([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'lark': larkCmd(sub); break;
   case 'secrets': await secretsCmd(sub, rest); break;
-  case 'service': serviceCmd(sub); break;
+  case 'service': serviceCmd(sub, rest); break;
   case 'metrics': metrics(sub); break;
   case 'status': status(); break;
   case 'overview': overview(); break;
   case 'doctor': await doctor(); break;
-  case 'desktop': launchDesktop(); break;
+  case 'desktop': await launchDesktop([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'hook':
     if (sub !== 'zsh') { console.log('用法：eval "$(antevoro hook zsh)"'); process.exit(1); }
     process.stdout.write(zshHook(ANTEVORO_HOME));
@@ -458,7 +475,7 @@ switch (command) {
   default:
     console.log(`antevoro
 
-  desktop                 打开桌面端：收件箱、总览、目标、活动、记忆、指标、设置，下面这些命令能做的界面上都能做
+  desktop [页面]          打开桌面端（已开着直接切到前台并跳转页面），下面这些命令能做的界面上都能做
   daemon start [--log 路径]  前台启动 daemon（在仓库根目录）
   service install|status|restart|uninstall  常驻：launchd 用户代理，登录即起、崩了重拉，日志在 ~/.antevoro/daemon.log
   secrets / secrets set <环境变量名>  模型 key 放 ~/.antevoro/secrets/<名>（0600，从 stdin 读），只进 app-server 的环境

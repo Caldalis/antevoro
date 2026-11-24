@@ -14,7 +14,7 @@ type Tab = 'open' | 'recent';
 const reported = new Set<string>();   // 这次打开界面以来已经记过"看到了"的条目
 const NEEDS_YOU = new Set(['decide', 'question']);   // 要你拿主意的；其余是给你看的
 
-export function InboxView({ selected, onSelect, daemonUp, halted }: { selected: string | null; onSelect: (id: string | null) => void; daemonUp: boolean; halted: boolean }) {
+export function InboxView({ selected, action, onSelect, daemonUp, halted }: { selected: string | null; action?: string | null; onSelect: (id: string | null) => void; daemonUp: boolean; halted: boolean }) {
   const q = useQuery('inbox.list', null, ['inbox']);
   const open = q.data?.open ?? [];
   const recent = q.data?.recent ?? [];
@@ -75,7 +75,7 @@ export function InboxView({ selected, onSelect, daemonUp, halted }: { selected: 
             ))}
           </div>
           <div className="min-w-0 flex-1">
-            {current && <Detail key={current.id} item={current} daemonUp={daemonUp} halted={halted} reload={q.reload} onDone={() => moveOn(current.id)} onShow={() => onSelect(current.id)} />}
+            {current && <Detail key={current.id} item={current} action={current.id === selected ? (action ?? null) : null} daemonUp={daemonUp} halted={halted} reload={q.reload} onDone={() => moveOn(current.id)} onShow={() => onSelect(current.id)} />}
           </div>
         </div>
       )}
@@ -106,12 +106,28 @@ function ListRow({ item, active, onClick }: { item: ItemView; active: boolean; o
   );
 }
 
-function Detail({ item, daemonUp, halted, reload, onDone, onShow }: { item: ItemView; daemonUp: boolean; halted: boolean; reload: () => void; onDone: () => void; onShow: () => void }) {
+function Detail({ item, action, daemonUp, halted, reload, onDone, onShow }: { item: ItemView; action: string | null; daemonUp: boolean; halted: boolean; reload: () => void; onDone: () => void; onShow: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [dialog, setDialog] = useState<'confirm' | 'diff' | 'undo' | null>(null);
   const [answer, setAnswer] = useState('');
+  const answerRef = useRef<HTMLInputElement>(null);
   const isOpen = item.status === 'published' || item.status === 'held';
+  // 紧急停止中：同意不会执行（不要、接手、以后再说照常）
+  const blocked = halted && item.type === 'decide';
+
+  useEffect(() => {
+    if (!action) return;
+    if (action === 'diff' && item.recipe?.canDiff) setDialog('diff');
+    else if (action === 'confirm' && isOpen && daemonUp && !blocked && item.type === 'decide' && !item.gatedBy && item.rLevel === 'R3') setDialog('confirm');
+    else if (action === 'answer' && isOpen && item.type === 'question') {
+      const t = setTimeout(() => answerRef.current?.focus(), 0);
+      onShow();
+      return () => clearTimeout(t);
+    }
+  }, [action, item.id, item.type, item.rLevel, item.gatedBy, item.recipe?.canDiff, isOpen, daemonUp, blocked, onShow]);
+
+  const closeDialog = () => { setDialog(null); if (action) onShow(); };
 
   const sending = useRef(false);   // 按钮和快捷键同时触发时只发一次
   const react = async (reaction: string, text?: string) => {
@@ -127,8 +143,6 @@ function Detail({ item, daemonUp, halted, reload, onDone, onShow }: { item: Item
     setBusy(null);
     reload();
   };
-  // 紧急停止中：同意不会执行（不要、接手、以后再说照常）
-  const blocked = halted && item.type === 'decide';
   const btn = (reaction: string, label: string, variant: 'primary' | 'secondary' = 'secondary') => (
     <Button key={reaction} variant={variant} busy={busy === reaction} disabled={!daemonUp || (blocked && reaction === 'Y') || (busy !== null && busy !== reaction)} onClick={() => void react(reaction)}>{label}</Button>
   );
@@ -193,7 +207,7 @@ function Detail({ item, daemonUp, halted, reload, onDone, onShow }: { item: Item
               <>
                 {picks.length > 0 && <div className="flex flex-wrap gap-1.5">{picks.map((o, k) => btn(`=${k + 1}`, o))}</div>}
                 <div className="flex gap-1.5">
-                  <TextInput value={answer} onChange={setAnswer} placeholder={picks.length ? '都不是？写你自己的答案' : '写你的答案'} className="min-w-0 flex-1" disabled={!daemonUp} onEnter={() => { if (answer.trim()) void react('=0', answer.trim()); }} />
+                  <TextInput inputRef={answerRef} value={answer} onChange={setAnswer} placeholder={picks.length ? '都不是？写你自己的答案' : '写你的答案'} className="min-w-0 flex-1" disabled={!daemonUp} onEnter={() => { if (answer.trim()) void react('=0', answer.trim()); }} />
                   <Button variant="primary" busy={busy === '=0'} disabled={!daemonUp || !answer.trim()} onClick={() => void react('=0', answer.trim())}>回答</Button>
                 </div>
               </>
@@ -216,9 +230,9 @@ function Detail({ item, daemonUp, halted, reload, onDone, onShow }: { item: Item
         </div>
       )}
 
-      {dialog === 'confirm' && <ConfirmDialog item={item} onClose={() => setDialog(null)} onDone={(ok) => { if (ok) onDone(); reload(); }} onShow={onShow} />}
-      {dialog === 'diff' && <DiffDialog itemId={item.id} onClose={() => setDialog(null)} />}
-      {dialog === 'undo' && <UndoDialog item={item} onClose={() => setDialog(null)} onDone={reload} />}
+      {dialog === 'confirm' && <ConfirmDialog item={item} onClose={closeDialog} onDone={(ok) => { if (ok) onDone(); reload(); }} onShow={onShow} />}
+      {dialog === 'diff' && <DiffDialog itemId={item.id} onClose={closeDialog} />}
+      {dialog === 'undo' && <UndoDialog item={item} onClose={closeDialog} onDone={reload} />}
     </div>
   );
 }

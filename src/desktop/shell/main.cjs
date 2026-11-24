@@ -3,23 +3,39 @@ const { app, BrowserWindow, ipcMain, nativeTheme, shell } = require('electron');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { startBridge, ROOT } = require('./bridge.cjs');
+const { desktopSocketPath, parseRouteArg, startControlServer } = require('./control.cjs');
 const prefsFile = require('./prefs.cjs');
 
-// Antevoro 的桌面壳：一个窗口，加一个桥接进程。界面是 dist/desktop 里构建好的静态页面；
-// 所有数据经桥接进程（bridge/main.ts）来，壳只转发。壳自己只管一件事：外观偏好。
+// Antevoro 的桌面壳：单实例窗口加桥接进程。界面是 dist/desktop 里构建好的静态页面；
+// 所有数据经桥接进程（bridge/main.ts）来，壳只转发，另开一个控制 socket 供菜单栏和 CLI 唤起跳转。
 
 const UI = path.join(ROOT, 'dist', 'desktop', 'index.html');
 const ICON = path.join(ROOT, 'assets', 'icon.png');
+
+app.setName('Antevoro');
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  return;
+}
 
 /** @type {BrowserWindow | null} */
 let win = null;
 /** @type {import('./prefs.cjs').Prefs} */
 let prefs;
+let ready = false;
+let pendingRoute = parseRouteArg(process.argv);
+/** @type {{ stop(): void } | null} */
+let control = null;
+
 const bridge = startBridge({ onEvent: (e) => { if (win && !win.isDestroyed()) win.webContents.send('antevoro:event', e); } });
 
 const paper = () => prefsFile.PAPER[nativeTheme.shouldUseDarkColors ? 'dark' : 'light'];
 
-function createWindow() {
+/** @param {string} route */
+function createWindow(route) {
+  ready = false;
+  pendingRoute = '';
+  const initial = route || '';
   win = new BrowserWindow({
     width: 1200, height: 800, minWidth: 940, minHeight: 620,
     title: 'Antevoro',
@@ -32,9 +48,37 @@ function createWindow() {
   // 这个窗口只显示本地界面：不跳转、不开新窗口；外部链接交给系统浏览器
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//.test(url)) void shell.openExternal(url); return { action: 'deny' }; });
-  win.once('ready-to-show', () => win && win.show());
-  win.on('closed', () => { win = null; });
-  void win.loadFile(UI);
+  win.webContents.on('did-finish-load', () => {
+    ready = true;
+    if (pendingRoute && win && !win.isDestroyed()) {
+      const next = pendingRoute;
+      pendingRoute = '';
+      win.webContents.send('antevoro:navigate', next);
+    }
+  });
+  win.once('ready-to-show', () => {
+    if (!win || win.isDestroyed()) return;
+    win.show();
+    app.focus({ steal: true });
+    win.focus();
+  });
+  win.on('closed', () => { win = null; ready = false; });
+  void win.loadFile(UI, initial ? { hash: initial } : undefined);
+}
+
+/** @param {string} route */
+function focusAndNavigate(route) {
+  if (!app.isReady()) { if (route) pendingRoute = route; return; }
+  if (!win || win.isDestroyed()) { createWindow(route); return; }
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  if (typeof app.show === 'function') app.show();
+  app.focus({ steal: true });
+  win.focus();
+  if (route) {
+    if (ready) win.webContents.send('antevoro:navigate', route);
+    else pendingRoute = route;
+  }
 }
 
 ipcMain.handle('antevoro:call', async (_e, method, params) => {
@@ -60,7 +104,7 @@ ipcMain.handle('antevoro:open', async (_e, what) => {
   return shell.openPath(target);
 });
 
-app.setName('Antevoro');
+app.on('second-instance', (_e, argv) => focusAndNavigate(parseRouteArg(argv)));
 app.whenReady().then(() => {
   if (!existsSync(UI)) { console.error(`界面还没构建：先运行 pnpm desktop:build（找不到 ${UI}）`); app.exit(1); return; }
   prefs = prefsFile.load();
@@ -68,8 +112,9 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', () => { if (win && !win.isDestroyed()) win.setBackgroundColor(paper()); });
   // 没打包成 .app，Dock 里默认是 Electron 的图标，换成自己的
   if (app.dock && existsSync(ICON)) app.dock.setIcon(ICON);
-  createWindow();
-  app.on('activate', () => { if (!win) createWindow(); });
+  control = startControlServer(desktopSocketPath(), (route) => focusAndNavigate(route));
+  createWindow(pendingRoute);
+  app.on('activate', () => { if (!win) createWindow(''); });
 });
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => bridge.stop());
+app.on('before-quit', () => { control?.stop(); bridge.stop(); });

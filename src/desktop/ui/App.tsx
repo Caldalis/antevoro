@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { call } from './bridge.ts';
+import { call, onNavigate } from './bridge.ts';
 import { dialogOpen, useKeys, useLeaveAsk, useQuery, useRoute } from './hooks.ts';
 import { Button, Dot, Empty, Kbd, Label, Loading, Notice, TextInput } from './components.tsx';
 import { Dialog, Toasts, useToast } from './overlays.tsx';
@@ -46,6 +46,14 @@ function Shell() {
 
   // 第一份数据到了（或确定拿不到了），启动画面就可以让开
   useEffect(() => { if (!overview.loading) finishBoot(); }, [overview.loading]);
+
+  // 菜单栏或命令行唤起桌面端时切到目标页面
+  useEffect(() => onNavigate((to) => {
+    if (!to) return;
+    setTellOpen(false);
+    setHaltOpen(false);
+    go(to);
+  }), [go]);
 
   useKeys((e) => {
     if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
@@ -116,7 +124,7 @@ function Shell() {
           {overview.loading && !o ? <Loading />
             : !o ? <Empty title="连不上后台进程" action={<Button onClick={overview.reload}>再试一次</Button>}>{overview.error}</Empty>
             : !o.hasData && page !== 'settings' ? <Welcome home={o.home} go={go} />
-            : page === 'inbox' ? <InboxView selected={route[1] ?? null} onSelect={(id) => go(id ? `inbox/${id}` : 'inbox')} daemonUp={o.daemon.up} halted={!!o.halt} />
+            : page === 'inbox' ? <InboxView selected={route[1] ?? null} action={route[2] ?? null} onSelect={(id) => go(id ? `inbox/${id}` : 'inbox')} daemonUp={o.daemon.up} halted={!!o.halt} />
             : page === 'overview' ? <OverviewView o={o} go={go} tell={tell} draft={draft} setDraft={setDraft} onSay={(t) => void say(t)} />
             : page === 'goals' ? <GoalsView />
             : page === 'activity' ? <ActivityView tab={route[1] ?? 'wakes'} detail={route[2] ?? null} go={go} />
