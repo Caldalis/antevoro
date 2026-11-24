@@ -192,9 +192,9 @@ export function WebSettings() {
       <Section title={`查过什么${w.data ? `（今天 ${w.data.usedToday} / ${w.data.cap}）` : ''}`} hint="搜索词和网址由它自己生成，会离开这台电脑，全部记在这里。点一条看结果原文。">
         {!on && <div className="mb-2 text-sm text-mute">联网关着：它查不了，下面是以前的记录。</div>}
         {calls.length ? (
-          <div className="selectable -mx-2 max-h-96 overflow-auto">
+          <div className="-mx-2 max-h-96 overflow-auto">
             {calls.map((r) => (
-              <button key={r.id} type="button" onClick={() => setOpen(r.id)} className="no-drag flex w-full items-baseline gap-3 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-150 hover:bg-hover">
+              <button key={r.id} type="button" onClick={() => setOpen(r.id)} className="no-drag flex w-full items-baseline gap-3 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-150 hover:bg-hover active:bg-press">
                 <span className="w-24 shrink-0 tabular-nums text-faint">{clock(r.ts)}</span>
                 <span className="w-10 shrink-0 text-mute">{r.by === 'chief' ? '思考' : '干活'}</span>
                 <span className="min-w-0 flex-1 truncate text-ink-soft">{r.kind === 'search' ? `搜「${r.input}」` : `读 ${r.input}`}</span>

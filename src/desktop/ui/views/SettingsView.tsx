@@ -25,7 +25,7 @@ export function SettingsView({ section, go }: { section: string; go: (to: string
             <div key={g.title} className="mb-4 space-y-0.5">
               <div className="px-3 pb-1 text-2xs font-medium text-faint">{g.title}</div>
               {g.items.map((i) => (
-                <button key={i.id} type="button" onClick={() => go(`settings/${i.id}`)} aria-current={current.id === i.id ? 'page' : undefined} className={cx('no-drag flex h-8 w-full items-center rounded-lg px-3 text-left text-sm transition-colors duration-150', current.id === i.id ? 'bg-fill font-medium text-ink' : 'text-ink-soft hover:bg-hover hover:text-ink')}>{i.label}</button>
+                <button key={i.id} type="button" onClick={() => go(`settings/${i.id}`)} aria-current={current.id === i.id ? 'page' : undefined} className={cx('no-drag flex h-8 w-full items-center rounded-lg px-3 text-left text-sm transition-colors duration-150', current.id === i.id ? 'bg-fill font-medium text-ink' : 'text-ink-soft hover:bg-hover hover:text-ink active:bg-press')}>{i.label}</button>
               ))}
             </div>
           ))}

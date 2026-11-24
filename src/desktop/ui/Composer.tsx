@@ -16,7 +16,10 @@ export function Composer({ draft, setDraft, onSay, waiting, daemonUp, autoFocus,
   }, [draft]);
   const send = () => { const t = draft.trim(); if (!t || waiting) return; onSay(t); setDraft(''); };
   return (
-    <div className={cx('rounded-2xl border bg-raise transition-[border-color,box-shadow] duration-150 focus-within:border-line-strong', flat ? 'border-line-strong' : 'border-line shadow-float')}>
+    <div
+      onMouseDown={(e) => { if (!(e.target as HTMLElement).closest('button, textarea')) { e.preventDefault(); box.current?.focus(); } }}
+      className={cx('rounded-2xl border bg-raise transition-[border-color,box-shadow] duration-150 focus-within:border-ring', flat ? 'border-line-strong' : 'border-line shadow-float')}
+    >
       <textarea ref={box} value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus={autoFocus} rows={1} spellCheck={false} placeholder="对它说一句，比如：看看依赖有没有过期的"
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }}
         className="no-drag block max-h-56 w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-base leading-relaxed text-ink placeholder:text-faint focus:outline-none" />
@@ -44,7 +47,7 @@ export function TellEcho({ state, go }: { state: TellState; go: (to: string) => 
           {r?.state === 'done' && r.items.length > 0 && (
             <div className="mt-2 space-y-0.5">
               {r.items.map((i) => (
-                <button key={i.id} type="button" onClick={() => go(`inbox/${i.id}`)} className="no-drag flex w-full items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-hover">
+                <button key={i.id} type="button" onClick={() => go(`inbox/${i.id}`)} className="no-drag flex w-full items-baseline gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-hover active:bg-press">
                   <span className="shrink-0 text-xs text-mute">{TYPE_LABEL[i.type as ItemType] ?? i.type}</span>
                   <span className="min-w-0 flex-1 truncate text-sm text-ink">{i.title}</span>
                 </button>

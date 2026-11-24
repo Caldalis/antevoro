@@ -143,8 +143,6 @@ body {
   overflow: hidden;
 }
 
-/* 正文、代码、输入框里的字可以选；界面上的标签和按钮不行，和原生应用一致 */
-.selectable, pre, code, input, textarea { user-select: text; cursor: auto; }
 ::selection { background: color-mix(in srgb, var(--accent) 24%, transparent); }
 
 .drag { -webkit-app-region: drag; }
@@ -155,8 +153,24 @@ body {
 ::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--ink) 18%, transparent); border: 3px solid transparent; background-clip: padding-box; border-radius: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 
-/* 放进 base 层，让组件的 outline-none / focus:outline-none 能生效 */
+/* 放进 base 层：统一可点击/禁用光标，并让组件的 outline-none / focus:outline-none 能生效 */
 @layer base {
+  .selectable, pre, code, input, textarea { user-select: text; cursor: auto; }
+  a[href],
+  button:not(:disabled),
+  [role='button']:not([aria-disabled='true']),
+  select:not(:disabled),
+  summary,
+  input[type='checkbox']:not(:disabled),
+  input[type='radio']:not(:disabled),
+  label:has(> input[type='checkbox']:not(:disabled)),
+  label:has(> input[type='radio']:not(:disabled)) { cursor: pointer; }
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  textarea:disabled,
+  label:has(> input:disabled) { cursor: not-allowed; }
+  button[aria-busy='true'] { cursor: progress; }
   :focus { outline: none; }
   :focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
 }

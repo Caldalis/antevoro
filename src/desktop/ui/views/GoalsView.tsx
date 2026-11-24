@@ -74,7 +74,7 @@ function GoalCard({ goal, kids, ceiling, report }: { goal: Goal; kids: Goal[]; c
   const dirty = Object.keys(draft).length > 0;
   useUnsaved(dirty);
   const tab = (id: 'authority' | 'history', label: string) => (
-    <button type="button" onClick={() => setPanel(panel === id ? null : id)} aria-expanded={panel === id} className={cx('no-drag h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150', panel === id ? 'bg-fill text-ink' : 'text-mute hover:bg-hover hover:text-ink')}>{label}</button>
+    <button type="button" onClick={() => setPanel(panel === id ? null : id)} aria-expanded={panel === id} className={cx('no-drag h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150', panel === id ? 'bg-fill text-ink' : 'text-mute hover:bg-hover hover:text-ink active:bg-press')}>{label}</button>
   );
   return (
     <section className="overflow-hidden rounded-xl border border-line bg-raise">

@@ -48,10 +48,16 @@ function Shell() {
   useEffect(() => { if (!overview.loading) finishBoot(); }, [overview.loading]);
 
   useKeys((e) => {
-    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || dialogOpen()) return;
-    if (e.key === 'k') { e.preventDefault(); setTellOpen(true); return; }
-    if (e.key === ',') { e.preventDefault(); go('settings'); return; }
-    const target = PAGES[Number(e.key) - 1];
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 'k') {
+      if (tellOpen) { e.preventDefault(); setTellOpen(false); return; }
+      if (dialogOpen()) return;
+      e.preventDefault(); setTellOpen(true); return;
+    }
+    if (dialogOpen()) return;
+    if (key === ',') { e.preventDefault(); go('settings'); return; }
+    const target = PAGES[Number(key) - 1];
     if (target) { e.preventDefault(); go(target.id); }
   });
 
@@ -83,7 +89,7 @@ function Shell() {
           <Wordmark className="h-[13px] text-ink" />
         </div>
         <div className="px-3">
-          <button type="button" onClick={() => setTellOpen(true)} className="no-drag flex h-9 w-full items-center gap-2 rounded-lg bg-fill px-3 text-sm text-ink-soft transition-colors duration-150 hover:bg-press hover:text-ink">
+          <button type="button" onClick={() => setTellOpen(true)} className="no-drag flex h-9 w-full items-center gap-2 rounded-lg bg-fill px-3 text-sm text-ink-soft transition-[background-color,color,transform] duration-150 hover:bg-press hover:text-ink active:scale-[0.99]">
             <span className="min-w-0 flex-1 truncate text-left">{tell.waiting ? '它在想你说的话' : '对它说一句'}</span>
             <Kbd>⌘K</Kbd>
           </button>
@@ -140,7 +146,7 @@ function Shell() {
 
 function NavItem({ label, active, hint, count, onClick }: { label: string; active: boolean; hint: string; count: number; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} aria-current={active ? 'page' : undefined} aria-keyshortcuts={hint.replace('⌘', 'Meta+')} className={cx('no-drag group flex h-8 w-full items-center rounded-lg px-3 text-left text-sm transition-colors duration-150', active ? 'bg-fill font-medium text-ink' : 'text-ink-soft hover:bg-hover hover:text-ink')}>
+    <button type="button" onClick={onClick} aria-current={active ? 'page' : undefined} aria-keyshortcuts={hint.replace('⌘', 'Meta+')} className={cx('no-drag group flex h-8 w-full items-center rounded-lg px-3 text-left text-sm transition-colors duration-150', active ? 'bg-fill font-medium text-ink' : 'text-ink-soft hover:bg-hover hover:text-ink active:bg-press')}>
       <span className="flex-1">{label}</span>
       {count > 0
         ? <span className="min-w-5 rounded-full bg-accent px-1.5 text-center text-2xs font-semibold leading-5 tabular-nums text-accent-ink">{count}</span>

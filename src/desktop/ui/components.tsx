@@ -31,18 +31,18 @@ export function Kbd({ children }: { children: ReactNode }) {
 
 type Variant = 'primary' | 'secondary' | 'ghost' | 'danger' | 'dangerSoft';
 const VARIANT: Record<Variant, string> = {
-  primary: 'bg-accent text-accent-ink hover:opacity-88',
-  secondary: 'bg-fill text-ink hover:bg-press',
-  ghost: 'text-mute hover:bg-hover hover:text-ink',
-  danger: 'bg-danger text-white hover:opacity-88',
-  dangerSoft: 'text-bad hover:bg-bad-soft',
+  primary: 'bg-accent text-accent-ink enabled:hover:opacity-88',
+  secondary: 'bg-fill text-ink enabled:hover:bg-press',
+  ghost: 'text-mute enabled:hover:bg-hover enabled:hover:text-ink',
+  danger: 'bg-danger text-white enabled:hover:opacity-88',
+  dangerSoft: 'text-bad enabled:hover:bg-bad-soft',
 };
 
 // 处理中的按钮保持原来的宽度，字换成一个转圈：周围的东西不跳
 export function Button({ variant = 'secondary', busy, small, className, children, disabled, ...rest }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; busy?: boolean; small?: boolean }) {
   return (
     <button type="button" {...rest} disabled={disabled || busy} aria-busy={busy || undefined}
-      className={cx('no-drag relative inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-[background-color,opacity,transform] duration-150 active:scale-[0.98] disabled:pointer-events-none', !busy && 'disabled:opacity-40', small ? 'h-7 rounded-md px-2.5 text-xs' : 'h-8 rounded-lg px-3.5 text-sm', VARIANT[variant], className)}>
+      className={cx('no-drag relative inline-flex shrink-0 items-center justify-center whitespace-nowrap font-medium transition-[background-color,opacity,transform] duration-150 enabled:active:scale-[0.98]', !busy && 'disabled:opacity-40', small ? 'h-7 rounded-md px-2.5 text-xs' : 'h-8 rounded-lg px-3.5 text-sm', VARIANT[variant], className)}>
       <span className={cx('inline-flex items-center gap-1.5', busy && 'opacity-0')}>{children}</span>
       {busy && <span className="absolute inset-0 flex items-center justify-center"><Spinner /></span>}
     </button>
@@ -51,7 +51,7 @@ export function Button({ variant = 'secondary', busy, small, className, children
 
 // 文字里的动作：一条下划线，不占按钮的分量
 export function TextButton({ onClick, children, className }: { onClick: () => void; children: ReactNode; className?: string }) {
-  return <button type="button" onClick={onClick} className={cx('no-drag rounded-sm text-ink underline decoration-line-strong underline-offset-[3px] transition-colors hover:decoration-ink', className)}>{children}</button>;
+  return <button type="button" onClick={onClick} className={cx('no-drag rounded-sm text-ink underline decoration-line-strong underline-offset-[3px] transition-[text-decoration-color,opacity] hover:decoration-ink active:opacity-75', className)}>{children}</button>;
 }
 
 export function Label({ children, className }: { children: ReactNode; className?: string }) {
@@ -89,7 +89,7 @@ export function Row({ label, hint, children, stack }: { label: ReactNode; hint?:
   );
 }
 
-export const FIELD = 'no-drag h-8 rounded-lg border border-transparent bg-fill px-2.5 text-sm text-ink transition-[background-color,border-color] duration-150 placeholder:text-faint hover:bg-press focus:border-ring focus:bg-paper focus:outline-none disabled:pointer-events-none disabled:opacity-50';
+export const FIELD = 'no-drag h-8 rounded-lg border border-transparent bg-fill px-2.5 text-sm text-ink transition-[background-color,border-color] duration-150 placeholder:text-faint enabled:hover:bg-press focus:border-ring focus:bg-paper focus:outline-none disabled:opacity-50';
 
 export function TextInput({ value, onChange, onEnter, className, mono, ...rest }: { value: string; onChange: (v: string) => void; onEnter?: () => void; mono?: boolean; className?: string; placeholder?: string; type?: string; disabled?: boolean; autoFocus?: boolean }) {
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && onEnter) onEnter(); };
@@ -115,7 +115,7 @@ export function Select<T extends string>({ value, onChange, options, className, 
 
 export function Toggle({ value, onChange, disabled }: { value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
-    <button type="button" role="switch" aria-checked={value} disabled={disabled} onClick={() => onChange(!value)} className={cx('no-drag relative h-5 w-9 shrink-0 rounded-full transition-colors duration-200 disabled:opacity-45', value ? 'bg-accent' : 'bg-line-strong')}>
+    <button type="button" role="switch" aria-checked={value} disabled={disabled} onClick={() => onChange(!value)} className={cx('no-drag relative h-5 w-9 shrink-0 rounded-full transition-[background-color,opacity,transform] duration-200 enabled:hover:opacity-88 enabled:active:scale-[0.96] disabled:opacity-45', value ? 'bg-accent' : 'bg-line-strong')}>
       <span className={cx('absolute left-0.5 top-0.5 size-4 rounded-full shadow-sm transition-transform duration-200 ease-swift', value ? 'translate-x-4 bg-accent-ink' : 'bg-white')} />
     </button>
   );
@@ -126,7 +126,7 @@ export function Segmented<T extends string | number>({ value, onChange, options 
   return (
     <div role="radiogroup" className="no-drag inline-flex rounded-lg bg-fill p-0.5">
       {options.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)} className={cx('h-7 rounded-md px-3 text-xs font-medium transition-[background-color,color,box-shadow] duration-150', value === o.value ? 'bg-thumb text-ink shadow-[0_1px_2px_rgb(0_0_0/0.14)]' : 'text-mute hover:text-ink')}>{o.label}</button>
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} onClick={() => onChange(o.value)} className={cx('h-7 rounded-md px-3 text-xs font-medium transition-[background-color,color,box-shadow,transform] duration-150 active:scale-[0.98]', value === o.value ? 'bg-thumb text-ink shadow-[0_1px_2px_rgb(0_0_0/0.14)]' : 'text-mute hover:bg-hover hover:text-ink')}>{o.label}</button>
       ))}
     </div>
   );
@@ -156,7 +156,7 @@ export function ListInput({ value, onChange, placeholder, mono }: { value: strin
       {value.map((v) => (
         <div key={v} className="flex items-center gap-2 rounded-lg bg-fill py-1.5 pl-3 pr-2">
           <span className={cx('selectable min-w-0 flex-1 truncate text-sm text-ink', mono && 'font-mono text-xs')}>{v}</span>
-          <button type="button" onClick={() => onChange(value.filter((x) => x !== v))} className="rounded-md px-1.5 text-xs text-mute transition-colors hover:bg-bad-soft hover:text-bad">移除</button>
+          <button type="button" onClick={() => onChange(value.filter((x) => x !== v))} className="rounded-md px-2 py-1 text-xs text-mute transition-[background-color,color,transform] hover:bg-bad-soft hover:text-bad active:scale-[0.97]">移除</button>
         </div>
       ))}
       <div className="flex gap-2">
@@ -195,10 +195,13 @@ export function Loading() {
   );
 }
 
-export function Stat({ label, value, sub, tone }: { label: string; value: ReactNode; sub?: ReactNode; tone?: Tone }) {
+export function Stat({ label, value, sub, tone, interactive }: { label: string; value: ReactNode; sub?: ReactNode; tone?: Tone; interactive?: boolean }) {
   return (
-    <div className="h-full rounded-xl border border-line bg-raise px-4 py-3.5">
-      <div className="text-xs text-mute">{label}</div>
+    <div className={cx('h-full rounded-xl border border-line bg-raise px-4 py-3.5', interactive && 'transition-[border-color,box-shadow] duration-150 group-hover:border-line-strong group-hover:shadow-[0_1px_2px_rgb(0_0_0/0.05)]')}>
+      <div className="flex items-center gap-1 text-xs text-mute">
+        <span className="min-w-0 flex-1">{label}</span>
+        {interactive && <span aria-hidden="true" className="text-faint transition-[color,transform] duration-150 group-hover:translate-x-0.5 group-hover:text-ink-soft">→</span>}
+      </div>
       <div className={cx('mt-1 text-2xl font-semibold tabular-nums tracking-tight', tone === 'bad' ? 'text-bad' : tone === 'warn' ? 'text-warn' : 'text-ink')}>{value}</div>
       {sub && <div className="mt-1 text-xs leading-relaxed text-mute">{sub}</div>}
     </div>

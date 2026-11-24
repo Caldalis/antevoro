@@ -1,7 +1,7 @@
 import { useCallback, useState, useSyncExternalStore } from 'react';
 import { call } from '../../bridge.ts';
-import { useQuery, useUnsaved } from '../../hooks.ts';
-import { Button, Notice } from '../../components.tsx';
+import { dialogOpen, useKeys, useQuery, useUnsaved } from '../../hooks.ts';
+import { Button, Kbd, Notice } from '../../components.tsx';
 import { useToast } from '../../overlays.tsx';
 import type { ConfigChange, ConfigData, ConfigValue, GuardValues } from '../../../api.ts';
 
@@ -128,12 +128,20 @@ export function useGuardDraft(): GuardDraft {
   return { values, defaults: q.data?.defaults ?? null, loading: q.loading && !values, get, set, dirty: Object.keys(draft).length, saving, save, discard: () => setDraft({}), reload: q.reload };
 }
 
-// 有改动时浮在页面底部的一条：改了几项，保存还是放弃
+// 有改动时浮在页面底部的一条：改了几项，保存还是放弃；支持 ⌘S 直接保存
 export function SaveBar({ dirty, saving, onSave, onDiscard, hint }: { dirty: number; saving: boolean; onSave: () => void; onDiscard: () => void; hint?: string }) {
+  useKeys((e) => {
+    if (!dirty || saving || dialogOpen()) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      onSave();
+    }
+  });
   if (!dirty) return null;
   return (
     <div className="sticky bottom-5 z-10 flex animate-rise items-center gap-2 rounded-2xl border border-line bg-raise py-2.5 pl-4 pr-2.5 shadow-float">
       <span className="mr-auto text-sm text-ink-soft">改了 {dirty} 项，还没保存{hint ? `。${hint}` : ''}</span>
+      <span className="flex items-center gap-1 pr-1 text-2xs text-faint"><Kbd>⌘S</Kbd></span>
       <Button onClick={onDiscard}>放弃</Button>
       <Button variant="primary" busy={saving} onClick={onSave}>保存</Button>
     </div>

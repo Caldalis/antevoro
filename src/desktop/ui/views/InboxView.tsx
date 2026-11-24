@@ -89,7 +89,7 @@ function ListRow({ item, active, onClick }: { item: ItemView; active: boolean; o
   const done = item.status === 'reacted';
   const fresh = item.status === 'published';
   return (
-    <button ref={row} type="button" onClick={onClick} aria-current={active || undefined} className={cx('no-drag flex w-full items-start gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors duration-150', active ? 'bg-fill' : 'hover:bg-hover')}>
+    <button ref={row} type="button" onClick={onClick} aria-current={active || undefined} className={cx('no-drag flex w-full items-start gap-2.5 rounded-lg px-3 py-2.5 text-left transition-colors duration-150', active ? 'bg-fill' : 'hover:bg-hover active:bg-press')}>
       <span className="flex h-5 w-2 shrink-0 items-center">{!done && (fresh && NEEDS_YOU.has(item.type) ? <Dot tone="brand" /> : <Dot hollow />)}</span>
       <span className="min-w-0 flex-1">
         <span className={cx('line-clamp-2 text-base leading-snug', fresh ? 'font-medium text-ink' : 'text-ink-soft')}>{item.title}</span>
@@ -266,7 +266,7 @@ function ConfirmDialog({ item, onClose, onDone, onShow }: { item: ItemView; onCl
   };
   return (
     <Dialog wide title="确认执行：这个动作做了就收不回" onClose={onClose} footer={<>
-      <label className="mr-auto flex items-center gap-2 text-sm text-ink-soft"><input type="checkbox" checked={read} disabled={!approved} onChange={(e) => setRead(e.target.checked)} />我看过上面的内容，确认要执行</label>
+      <label className={cx('mr-auto flex items-center gap-2 text-sm text-ink-soft', !approved && 'opacity-50')}><input type="checkbox" checked={read} disabled={!approved} onChange={(e) => setRead(e.target.checked)} />我看过上面的内容，确认要执行</label>
       <Button onClick={onClose}>先不执行</Button>
       {item.recipe?.desktop && <Button variant="dangerSoft" busy={busy === 'now'} disabled={!read || !approved || busy === 'later'} onClick={() => void run(true)}>现在就执行</Button>}
       <Button variant="danger" busy={busy === 'later'} disabled={!read || !approved || busy === 'now'} onClick={() => void run(false)}>{item.recipe?.desktop ? '等我离开后执行' : '确认执行'}</Button>

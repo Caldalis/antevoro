@@ -28,8 +28,8 @@ export function OverviewView({ o, go, tell, draft, setDraft, onSay }: { o: Overv
           </div>
 
           <div className="grid grid-cols-4 gap-3">
-            <button type="button" className="no-drag h-full rounded-xl text-left transition-transform duration-150 active:scale-[0.99]" onClick={() => go('inbox')}><Stat label="等你处理" value={o.inbox.open} sub={o.inbox.open ? `${byType}${o.inbox.oldestPublishedAt ? ` · 最久的等了 ${ago(o.inbox.oldestPublishedAt).replace('前', '')}` : ''}` : o.inbox.held ? `另有 ${o.inbox.held} 条压后` : '没有等你的事'} /></button>
-            <button type="button" className="no-drag h-full rounded-xl text-left transition-transform duration-150 active:scale-[0.99]" onClick={() => go('activity/hands')}><Stat label="在做的事" value={o.hands.running.length} sub={o.hands.undisposed ? `${o.hands.undisposed} 件做完了、它还没处置` : '手：被它派出去干活的进程'} /></button>
+            <button type="button" className="no-drag group h-full rounded-xl text-left transition-transform duration-150 active:scale-[0.99]" onClick={() => go('inbox')}><Stat interactive label="等你处理" value={o.inbox.open} sub={o.inbox.open ? `${byType}${o.inbox.oldestPublishedAt ? ` · 最久的等了 ${ago(o.inbox.oldestPublishedAt).replace('前', '')}` : ''}` : o.inbox.held ? `另有 ${o.inbox.held} 条压后` : '没有等你的事'} /></button>
+            <button type="button" className="no-drag group h-full rounded-xl text-left transition-transform duration-150 active:scale-[0.99]" onClick={() => go('activity/hands')}><Stat interactive label="在做的事" value={o.hands.running.length} sub={o.hands.undisposed ? `${o.hands.undisposed} 件做完了、它还没处置` : '手：被它派出去干活的进程'} /></button>
             <Stat label="今天用的 token" value={tokens(o.budget.dayTokens)} sub={<><span className="mb-1.5 mt-0.5 block"><Meter value={o.budget.dayTokens} max={o.budget.dailyTokens} /></span>上限 {tokens(o.budget.dailyTokens)} · 本月 {tokens(o.budget.monthTokens)}</>} />
             <Stat label="这一小时醒了" value={`${o.budget.wakesThisHour} 次`} sub={<><span className="mb-1.5 mt-0.5 block"><Meter value={o.budget.wakesThisHour} max={o.budget.maxWakesPerHour} /></span>每小时最多 {o.budget.maxWakesPerHour} 次</>} />
           </div>

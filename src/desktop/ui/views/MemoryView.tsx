@@ -22,7 +22,10 @@ export function MemoryView({ selected, go }: { selected: string | null; go: (to:
   return (
     <div className="flex h-full flex-col">
       <PageHeader title="记忆">
-        <TextInput value={text} onChange={setText} placeholder="搜它记住的事" className="ml-auto w-64" />
+        <div className="no-drag relative ml-auto w-64" onKeyDown={(e) => { if (e.key === 'Escape' && text) { e.stopPropagation(); setText(''); } }}>
+          <TextInput value={text} onChange={setText} placeholder="搜它记住的事" className={cx('w-full', text && 'pr-10')} />
+          {text && <button type="button" onClick={() => setText('')} title="清空搜索 (Esc)" className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded px-1.5 py-0.5 text-xs text-mute transition-colors hover:bg-hover hover:text-ink active:bg-press">清空</button>}
+        </div>
         <Segmented value={layer} onChange={setLayer} options={[{ value: 'all', label: '全部' }, { value: 'fact', label: '事实' }, { value: 'experience', label: '经验' }]} />
         <Button variant={includeInactive ? 'secondary' : 'ghost'} aria-pressed={includeInactive} onClick={() => setIncludeInactive(!includeInactive)}>{includeInactive ? '含失效的' : '只看有效的'}</Button>
         <Button onClick={() => setReview(true)}>体检</Button>
@@ -42,7 +45,7 @@ export function MemoryView({ selected, go }: { selected: string | null; go: (to:
 
 function MemoryRow({ m, onClick }: { m: MemoryEntry; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className={cx('no-drag block w-full rounded-lg px-3 py-2.5 text-left transition-colors duration-150 hover:bg-hover', m.status !== 'active' && 'opacity-60')}>
+    <button type="button" onClick={onClick} className={cx('no-drag block w-full rounded-lg px-3 py-2.5 text-left transition-colors duration-150 hover:bg-hover active:bg-press', m.status !== 'active' && 'opacity-60')}>
       <div className="line-clamp-2 text-base leading-relaxed text-ink">{m.text}</div>
       <div className="mt-1 flex items-center gap-2 text-xs text-mute">
         <Badge tone={m.layer === 'fact' ? 'info' : 'neutral'}>{m.layer === 'fact' ? '事实' : '经验'}</Badge>

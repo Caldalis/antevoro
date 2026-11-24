@@ -20,7 +20,7 @@ export const toolLabel = (t: string): string => TOOL_LABEL[t] ?? t;
 const reasons = (w: WakeRecord): string[] => (Array.isArray(w.reason) ? w.reason.map(String) : [String(w.reason ?? '')]);
 const wakeTone = (w: WakeRecord) => (w.endedWith === 'error' ? 'bad' : w.endedWith === 'no_sleep' ? 'warn' : 'neutral') as 'bad' | 'warn' | 'neutral';
 
-const ROW = 'no-drag block w-full rounded-lg px-3 py-2.5 text-left transition-colors duration-150 hover:bg-hover';
+const ROW = 'no-drag block w-full rounded-lg px-3 py-2.5 text-left transition-colors duration-150 hover:bg-hover active:bg-press';
 const TIME = 'w-24 shrink-0 text-xs tabular-nums text-mute';
 
 export function ActivityView({ tab, detail, go }: { tab: string; detail: string | null; go: (to: string) => void }) {
@@ -106,13 +106,15 @@ function TriggerRow({ view }: { view: TriggerView }) {
 
 function ToolRow({ call, onClick, showWake }: { call: ToolCallRecord; onClick?: () => void; showWake?: boolean }) {
   const args = JSON.stringify(call.args);
-  return (
-    <div className={cx('flex items-baseline gap-3 rounded-lg px-3 py-2', onClick && 'cursor-pointer transition-colors duration-150 hover:bg-hover')} onClick={onClick}>
+  const body = (
+    <>
       <span className={TIME}>{showWake ? clock(call.ts) : new Date(call.ts).toTimeString().slice(0, 8)}</span>
       <span className="w-28 shrink-0 text-sm font-medium text-ink">{toolLabel(call.tool)}</span>
       <span className={cx('min-w-0 flex-1 truncate font-mono text-xs', call.outcome === 'accepted' ? 'text-mute' : 'text-bad')}>{call.outcome === 'accepted' ? (args === '{}' ? '' : args) : `${call.outcome === 'rejected' ? '被拒' : '失败'}：${call.whyRejected ?? ''}`}</span>
-    </div>
+    </>
   );
+  if (onClick) return <button type="button" onClick={onClick} className="no-drag flex w-full items-baseline gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-150 hover:bg-hover active:bg-press">{body}</button>;
+  return <div className="flex items-baseline gap-3 rounded-lg px-3 py-2">{body}</div>;
 }
 
 function WakeDialog({ id, onClose }: { id: string; onClose: () => void }) {

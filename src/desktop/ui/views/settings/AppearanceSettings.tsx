@@ -17,7 +17,7 @@ export function AppearanceSettings() {
           <div role="radiogroup" className="flex items-center gap-2.5">
             {ACCENTS.map((a) => (
               <button key={a.value} type="button" role="radio" aria-checked={p.accent === a.value} aria-label={a.label} title={a.label} data-accent={a.value} onClick={() => void setPrefs({ accent: a.value })}
-                className={cx('no-drag size-5 rounded-full bg-accent transition-[box-shadow,transform] duration-150 hover:scale-110', p.accent === a.value && 'shadow-[0_0_0_2px_var(--raise),0_0_0_3.5px_var(--accent)]')} />
+                className={cx('no-drag size-5 rounded-full bg-accent transition-[box-shadow,transform] duration-150 hover:scale-110 active:scale-95', p.accent === a.value && 'shadow-[0_0_0_2px_var(--raise),0_0_0_3.5px_var(--accent)]')} />
             ))}
           </div>
         </Row>

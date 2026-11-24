@@ -36,7 +36,7 @@ export function Dialog({ title, onClose, children, footer, wide, top }: { title:
       <div ref={panel} role="dialog" aria-modal="true" tabIndex={-1} className={cx('flex max-h-full w-full animate-pop flex-col overflow-hidden rounded-2xl border border-line bg-raise shadow-dialog outline-none', wide ? 'max-w-4xl' : 'max-w-lg')}>
         <header className="flex items-center gap-4 px-6 pb-1 pt-5">
           <h2 className="min-w-0 flex-1 truncate text-lg font-semibold tracking-tight text-ink">{title}</h2>
-          <button type="button" onClick={onClose} className="-mr-1.5 rounded-md px-1.5 py-0.5 text-xs text-mute transition-colors hover:bg-hover hover:text-ink">关闭</button>
+          <button type="button" onClick={onClose} title="关闭 (Esc)" className="-mr-2 rounded-md px-2 py-1 text-xs text-mute transition-colors duration-150 hover:bg-hover hover:text-ink active:bg-press">关闭</button>
         </header>
         <div className="min-h-0 flex-1 overflow-auto px-6 py-4">{children}</div>
         {footer && <footer className="flex items-center justify-end gap-2 px-6 pb-5 pt-2">{footer}</footer>}
@@ -83,8 +83,8 @@ export function Toasts({ children }: { children: ReactNode }) {
               {t.detail && <div className="selectable mt-0.5 break-words text-xs leading-relaxed text-mute">{t.detail}</div>}
             </div>
             <div className="flex shrink-0 items-center gap-0.5">
-              {t.action && <button type="button" onClick={() => { t.action?.run(); drop(t.id); }} className="rounded-md px-2 py-0.5 text-xs font-medium text-ink transition-colors hover:bg-fill">{t.action.label}</button>}
-              <button type="button" onClick={() => drop(t.id)} className="rounded-md px-1.5 py-0.5 text-xs text-faint transition-colors hover:bg-hover hover:text-ink">知道了</button>
+              {t.action && <button type="button" onClick={() => { t.action?.run(); drop(t.id); }} className="rounded-md px-2 py-1 text-xs font-medium text-ink transition-colors hover:bg-fill active:bg-press">{t.action.label}</button>}
+              <button type="button" onClick={() => drop(t.id)} className="rounded-md px-2 py-1 text-xs text-faint transition-colors hover:bg-hover hover:text-ink active:bg-press">知道了</button>
             </div>
           </div>
         ))}
