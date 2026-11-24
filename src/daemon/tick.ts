@@ -508,7 +508,7 @@ export class Daemon {
       const reads = signals.filter((s) => s.type === 'inbox.read');
       for (const s of reads) this.inbox.delivery.markSeen(now, s.key === 'menubar' ? 'menu' : s.key?.startsWith('ids:') ? s.key.slice(4).split(',') : 'all');
       // 用户刚说话、刚反应、刚看收件箱、刚开新 shell：都是空档（§4.6），记进注意力账本
-      if (signals.some((s) => s.type === 'user.told' || s.type === 'user.reacted' || s.type === 'inbox.read' || s.type === 'shell.opened')) {
+      if (signals.some((s) => s.type === 'user.told' || s.type === 'user.reacted' || s.type === 'user.configured' || s.type === 'inbox.read' || s.type === 'shell.opened')) {
         const read = signals.some((s) => s.type === 'inbox.read');
         const source = read ? 'inbox' : signals.some((s) => s.type === 'shell.opened') ? 'shell.opened' : 'cli';
         this.store.insertAttention({ ts: now.toISOString(), state: 'gap', source, inboxReadAt: read ? now.toISOString() : null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });

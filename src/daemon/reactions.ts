@@ -247,7 +247,7 @@ export function applyGoalPatch(deps: ReactionDeps, req: GoalPatchRequest): { ok:
   return { ok: true, detail: words.join('，') };
 }
 
-// 用户直接改守卫（architecture §4.4 表里"谁能改"是"你"的那些）：类型按默认值核对；权威上限只认 L0 到 L4 或空；改了进经历、叫醒心智
+// 用户直接改守卫（architecture §4.4 表里"谁能改"是"你"的那些）：类型按默认值核对；权威上限只认 L0 到 L4 或空；改了进经历、发 user.configured（只记进摘要，不叫醒心智）
 export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: boolean; detail: string } {
   const { guard, bus } = deps;
   const words: string[] = [];
@@ -266,7 +266,7 @@ export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: b
     words.push(`${key} ${JSON.stringify(before[key])} → ${JSON.stringify(value)}`);
   }
   const now = new Date().toISOString();
-  bus.emit({ id: `guardset-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `用户改了守卫：${words.join('，')}${req.note ? `；说：${req.note}` : ''}`, salience: 2 });
+  bus.emit({ id: `guardset-${req.id}`, ts: now, source: 'user', type: 'user.configured', summary: `用户改了守卫（这是在调设置，不是在给你的做法反馈）：${words.join('，')}${req.note ? `；说：${req.note}` : ''}`, salience: 1 });
   return { ok: true, detail: words.join('，') };
 }
 

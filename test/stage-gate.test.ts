@@ -12,6 +12,7 @@ import { Memory } from '../src/daemon/memory.ts';
 import { ensureStoreDefaults, ensureCodexEnvPolicy, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
 import { levelFor, ceilingBlocks, observeOnly, ceilingAt } from '../src/daemon/record.ts';
 import { applyGuardSet } from '../src/daemon/reactions.ts';
+import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { dispatchToolCall } from '../src/daemon/tools/index.ts';
 import { ceilingAsOf } from '../src/daemon/replay/dryrun.ts';
 import { loadSecrets, writeSecret, listSecrets } from '../src/daemon/secrets.ts';
@@ -50,7 +51,7 @@ test('权威上限：守卫的阶段门把所有目标截到 L1，目标自己�
   store.close();
 });
 
-test('用户设守卫：键与类型核对，上限只认 L0-L4 或空；改了进经历（回放据此重放）并发 user.reacted', () => {
+test('用户设守卫：键与类型核对，上限只认 L0-L4 或空；改了进经历（回放据此重放）并发 user.configured（不叫醒心智）', () => {
   const { store, guard } = fresh();
   const bus = new SignalBus();
   const deps = { store, bus, guard, executors: EXEC };
@@ -65,7 +66,9 @@ test('用户设守卫：键与类型核对，上限只认 L0-L4 或空；改了�
   const eps = store.listEpisodes({ kinds: ['system'] }).filter((e) => e.meta.guardKey);
   assert.equal(eps.length, 2);
   assert.match(eps.find((e) => e.meta.guardKey === 'authorityCeiling')!.text, /→ "L1".*阶段 II 首周只读.*用户改的/);
-  const sig = bus.drain().find((s) => s.type === 'user.reacted');
+  const drained = bus.drain();
+  const sig = drained.find((s) => s.type === 'user.configured');
+  assert.equal(matchBuiltinWakes(drained).length, 0, '调设置不叫醒心智');
   assert.match(sig?.summary ?? '', /改了守卫.*authorityCeiling/);
   store.close();
 });

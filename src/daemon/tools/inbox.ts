@@ -14,7 +14,7 @@ export const publish: ToolDef = {
       why_now: str('为什么现在端出来'),
       nudge: num('想要的档：0 只进收件箱（菜单栏不亮） 1 菜单栏的数字 2 终端空档一行 3 投进他的流（飞书或通知中心，每天有上限） 4 横幅加声音（每天一条）', { minimum: 0, maximum: 4 }),
       see_by: str('ISO 时间。到这一刻用户还没看到这条，身体在之后第一个空档按第 3 档投一次。有截止时间的东西给它；不给就只按 nudge 投'),
-      goal_id: str(''),
+      goal_id: str('挂在哪个目标上：用户对这条点头、否决、接手的反应会记进这个目标的战绩，目标的试用和权限都按战绩走。带 hand_id 时默认就是那只手的目标；和某个小目标有关就挂上，它的战绩才会有数；不填就记在默认总目标「帮助我」上'),
       hand_id: str('decide 带手的改动时填'),
       action: obj({
         kind: enumOf(['git.branch.delete', 'git.push', 'shell', 'http', 'lark.send', 'agent'], ''),
@@ -49,7 +49,7 @@ export const askUser: ToolDef = {
       why: str('为什么要问'),
       nudge: num('想要的档 0 到 4，同 publish', { minimum: 0, maximum: 4 }),
       see_by: str('ISO 时间：到这一刻还没被看到，下一个空档按第 3 档投一次'),
-      goal_id: str(''),
+      goal_id: str('这个问题服务于哪个目标；用户的回答会记进它的战绩。不填就记在默认总目标「帮助我」上'),
       blocking: bool('没答案就没法继续'),
     }, ['question', 'options', 'why']),
   },
