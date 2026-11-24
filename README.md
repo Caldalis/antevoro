@@ -87,7 +87,7 @@ antevoro doctor                       # 体检：哪一段没接上，怎么接
 
 不带参数运行 `antevoro` 可以看到全部命令。
 
-装了 [SwiftBar](https://swiftbar.app) 的话，把它的插件目录指到本仓库的 `menubar/`，菜单栏里就能看到等你处理的条数，并直接点头。
+装了 [SwiftBar](https://swiftbar.app) 的话，把它的插件目录指到本仓库的 `menubar/`，菜单栏里就能看到等你处理的条数，直接点头或一键打开桌面端对应页面（不弹终端）。
 
 ## 数据与安全
 

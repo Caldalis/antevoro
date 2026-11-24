@@ -1,2 +1,10 @@
-#!/usr/bin/env node --experimental-strip-types
-import('../src/cli/index.ts');
+#!/bin/sh
+export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+p="$0"
+while [ -L "$p" ]; do
+  dir="$(cd -P "$(dirname "$p")" && pwd)"
+  p="$(readlink "$p")"
+  case "$p" in /*) ;; *) p="$dir/$p" ;; esac
+done
+root="$(cd -P "$(dirname "$p")/.." && pwd)"
+exec node --experimental-strip-types "$root/src/cli/index.ts" "$@"

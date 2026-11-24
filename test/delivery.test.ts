@@ -180,7 +180,7 @@ test('看到：收件箱看全部、菜单栏只算列出来的；状态类看�
   store.close();
 });
 
-test('菜单栏：每类条目带能点的反应；R3 走终端 confirm；标题里的竖线、换行、开头的横线不破坏格式', () => {
+test('菜单栏：每类条目带能点的反应；看全貌/R3/看改动/自己答走桌面端，全程不开终端；标题里的竖线、换行、开头的横线不破坏格式', () => {
   const now = new Date().toISOString();
   const item = (p: Partial<InboxItem>): InboxItem => ({ id: 'item-x', type: 'finding', goalId: null, reportId: null, handId: null, status: 'published', title: 't', detail: null, source: null, badges: [], rLevel: null, capability: null, options: null, whyNow: null, nudge: 1, delivered: 1, landing: null, undo: null, createdAt: now, publishedAt: now, reaction: null, reactedAt: null, ...p });
   const merge = JSON.stringify({ kind: 'git.merge', repo: '/r', worktree: '/w', branch: 'work/a', into: 'main' });
@@ -200,17 +200,23 @@ test('菜单栏：每类条目带能点的反应；R3 走终端 confirm；标题
   assert.ok(lines.includes('--为什么现在：你刚提交了相关的文件 | color=gray'));
   assert.ok(lines.includes('--R1 · 机器✓ | color=gray'));
   assert.ok(lines.includes('--同意 | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-d" param4="Y" param5="--notify" terminal=false refresh=true'));
-  assert.ok(lines.includes('--看改动 | bash="/Users/a b/bin/antevoro" param1="diff" param2="item-d" terminal=true refresh=true'));
-  assert.ok(lines.some((l) => l.startsWith('--确认执行') && l.includes('param1="confirm" param2="item-r3" terminal=true')));
+  assert.ok(lines.includes('--看改动 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-d/diff" terminal=false'));
+  assert.ok(lines.includes('--看细节 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-d" terminal=false'));
+  assert.ok(lines.some((l) => l.startsWith('--确认执行') && l.includes('param1="desktop" param2="inbox/item-r3/confirm" terminal=false')));
   assert.ok(!lines.some((l) => l.includes('"item-r3" param4="Y"')), 'R3 不能在菜单里一点就落地');
   assert.ok(lines.includes('--已经知道 | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-f" param4="A" param5="--notify" terminal=false refresh=true'));
   assert.ok(lines.some((l) => l.startsWith('--乙 |') && l.includes('param4="=2"')));
-  assert.ok(lines.some((l) => l.startsWith('--我自己说') && l.includes('param1="answer" param2="item-q" terminal=true')));
+  assert.equal(lines.filter((l) => l.startsWith('--我自己说')).length, 1, '末尾的"我自己说"不重复渲染');
+  assert.ok(lines.includes('--我自己说 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-q/answer" terminal=false'));
   assert.ok(lines.some((l) => l.startsWith('--要这个方向 |') && l.includes('"item-c" param4="Y"')));
+  assert.ok(lines.includes('打开收件箱 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox" terminal=false'));
+  assert.ok(lines.includes('状态 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="overview" terminal=false'));
+  assert.ok(lines.includes('紧急停止 | bash="/Users/a b/bin/antevoro" param1="stop" param2="--notify" terminal=false refresh=true'));
+  assert.ok(!out.includes('terminal=true'), '菜单栏全部改走桌面端或后台通知，不再弹终端');
   for (const l of lines) assert.ok(l === '' || l === '---' || l === '-----' || !/^-{3,}/.test(l), `不该有被当成分隔线的行：${l}`);
   const halted = renderMenubar({ cli: 'antevoro', more: 0, held: [], ambient: 0, halted: true, items: [] });
   assert.match(halted, /^停 \| sfimage=pause\.circle\.fill sfcolor=red/);
-  assert.match(halted, /解除停止 \| bash="antevoro" param1=resume/);
+  assert.match(halted, /解除停止 \| bash="antevoro" param1="resume" param2="--notify" terminal=false refresh=true/);
 });
 
 test('自省的账：点开菜单栏的次数进通道状态', async () => {

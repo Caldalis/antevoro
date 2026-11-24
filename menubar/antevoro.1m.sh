@@ -26,10 +26,10 @@ if [[ ! -r "$menu" ]]; then
   echo "---"
   echo "${line:-收件箱空，没什么等你}"
   echo "---"
-  echo "打开收件箱 | bash=\"$cli\" param1=inbox terminal=true"
-  echo "状态 | bash=\"$cli\" param1=status terminal=true"
-  if [[ "$line" == *"紧急停止"* ]]; then echo "解除停止 | bash=\"$cli\" param1=resume terminal=true"
-  else echo "紧急停止 | bash=\"$cli\" param1=stop terminal=true"; fi
+  echo "打开收件箱 | bash=\"$cli\" param1=desktop param2=inbox terminal=false"
+  echo "状态 | bash=\"$cli\" param1=desktop param2=overview terminal=false"
+  if [[ "$line" == *"紧急停止"* ]]; then echo "解除停止 | bash=\"$cli\" param1=resume param2=--notify terminal=false refresh=true"
+  else echo "紧急停止 | bash=\"$cli\" param1=stop param2=--notify terminal=false refresh=true"; fi
   exit 0
 fi
 
@@ -41,10 +41,10 @@ if (( age > 180 )); then
   echo "! | sfimage=exclamationmark.triangle.fill sfcolor=orange"
   echo "---"
   echo "antevoro 没在跑：$(( age / 60 )) 分钟没有心跳。下面是它停下前的收件箱，现在点头没人执行 | color=orange"
-  echo "体检 | bash=\"$cli\" param1=doctor terminal=true"
-  echo "重新拉起 | bash=\"$cli\" param1=service param2=restart terminal=true"
+  echo "体检 | bash=\"$cli\" param1=desktop param2=settings/service terminal=false"
+  echo "重新拉起 | bash=\"$cli\" param1=service param2=restart param3=--notify terminal=false refresh=true"
   echo "---"
-  sed -n '3,$p' "$menu" | grep -v -E 'param1="(react|confirm|answer)"'
+  sed -n '3,$p' "$menu" | grep -v -E 'param1="(react|confirm|answer)"|param2="inbox/[^"]*/(confirm|answer)"'
   exit 0
 fi
 
