@@ -15,7 +15,8 @@ export interface LarkSendRecipe { kind: 'lark.send'; to: string; toName: string;
 export interface AgentRecipe { kind: 'agent'; app: string; appName: string; task: string; expect: string; expectRole: string | null; maxSteps: number; timeoutSec: number }
 export interface GoalPatchRecipe { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> }
 export interface GuardSetRecipe { kind: 'guard.set'; key: string; value: unknown }
-export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | FsApplyRecipe | LarkSendRecipe | AgentRecipe | GoalPatchRecipe | GuardSetRecipe;
+export interface WorkspaceAddRecipe { kind: 'workspace.add'; dir: string }
+export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | FsApplyRecipe | LarkSendRecipe | AgentRecipe | GoalPatchRecipe | GuardSetRecipe | WorkspaceAddRecipe;
 
 export interface GitResetUndo { kind: 'git.reset'; repo: string; branch: string; to: string; from: string; workBranch: string | null }
 export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
@@ -44,7 +45,7 @@ export function recipeCapability(r: Recipe): Capability | null {
 
 export function defaultRLevel(r: Recipe): RLevel {
   switch (r.kind) {
-    case 'git.merge': case 'fs.apply': case 'git.branch.delete': case 'goal.patch': case 'guard.set': return 'R1';
+    case 'git.merge': case 'fs.apply': case 'git.branch.delete': case 'goal.patch': case 'guard.set': case 'workspace.add': return 'R1';
     case 'git.push': return r.shared ? 'R3' : 'R2';
     case 'shell': return r.undoCmd ? 'R2' : 'R3';   // 有撤销命令且对手认可才算 R2；对手不认可由 inbox 抬回 R3
     case 'http': return 'R3';
@@ -68,6 +69,7 @@ export function describeRecipe(r: Recipe): string {
     case 'agent': return `在 ${r.appName}（${r.app}）里经辅助功能做：${r.task}\n后置条件：界面上出现${r.expectRole ? ` ${r.expectRole}` : ''}含「${r.expect}」的元素；最多 ${r.maxSteps} 步、${r.timeoutSec} 秒；无撤销`;
     case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
     case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
+    case 'workspace.add': return `把 ${r.dir} 加进工作区：心智能读里面的文档、派手进去干活，文件变动会进摘要；去掉在 设置 → 工作区 里删`;
   }
 }
 
@@ -103,6 +105,7 @@ export function parseRecipe(raw: string | null | undefined): Recipe | null {
     case 'agent': return s('app') && s('task') && s('expect') ? { kind: 'agent', app: s('app')!, appName: s('appName') ?? s('app')!, task: s('task')!, expect: s('expect')!, expectRole: s('expectRole'), maxSteps: typeof r.maxSteps === 'number' ? r.maxSteps : 40, timeoutSec: typeof r.timeoutSec === 'number' ? r.timeoutSec : 300 } : null;
     case 'goal.patch': return s('goalId') && r.patch && typeof r.patch === 'object' ? { kind: 'goal.patch', goalId: s('goalId')!, patch: r.patch as Record<string, unknown> } : null;
     case 'guard.set': return s('key') ? { kind: 'guard.set', key: s('key')!, value: r.value } : null;
+    case 'workspace.add': return s('dir') ? { kind: 'workspace.add', dir: s('dir')! } : null;
     default: return null;
   }
 }

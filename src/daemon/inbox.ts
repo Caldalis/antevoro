@@ -89,10 +89,11 @@ export class Inbox implements InboxPort {
     } else if (input.type === 'decide' && input.landing) {
       // daemon 自己的工具附的配方：goal.patch、guard.set。改的是账本不是世界，R1，不占能力
       const r = parseRecipe(input.landing);
-      if (!r || (r.kind !== 'goal.patch' && r.kind !== 'guard.set')) return bad('不认识的内部配方');
+      if (!r || (r.kind !== 'goal.patch' && r.kind !== 'guard.set' && r.kind !== 'workspace.add')) return bad('不认识的内部配方');
       landing = input.landing;
       rLevel = 'R1';
-      badges.push('R1', r.kind === 'goal.patch' ? '改目标' : '改守卫');
+      if (r.kind === 'workspace.add' && this.d.store.listItems({ status: ['pending', 'published', 'held'] }).some((i) => i.type === 'decide' && i.landing === input.landing)) return bad('同样的加目录提议已经有一条在等用户决定：同一个意图只端一条');
+      badges.push('R1', r.kind === 'goal.patch' ? '改目标' : r.kind === 'guard.set' ? '改守卫' : '加目录');
     } else if (input.type === 'decide') {
       if (!handId) return bad('decide 必须带 hand_id 或 action：要用户决定的只能是一只手准备好的东西，或 daemon 能直接执行的动作');
       const p = this.prepareMerge(input, handId);

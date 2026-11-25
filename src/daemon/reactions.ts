@@ -23,7 +23,7 @@ const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
 
 // refresh：落地前把手的改动跟上已经前进的目标分支并重跑验证（refresh.ts，D72）；没接上就按老样子直接试快进
-export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention; refresh?: (item: InboxItem) => Promise<RefreshOutcome> }
+export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; addWorkspace?: (dir: string) => { ok: boolean; detail: string }; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention; refresh?: (item: InboxItem) => Promise<RefreshOutcome> }
 
 export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Promise<ReactOutcome[]> {
   const { store, bus } = deps;
@@ -125,6 +125,14 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         deps.guard.set(recipe.key as never, recipe.value, 'chief', `用户 Y 了「${item.title.slice(0, 60)}」`);
         close('Y');
         return { ok: true, detail: `守卫 ${recipe.key} 已改为 ${JSON.stringify(recipe.value)}` };
+      }
+      if (recipe.kind === 'workspace.add') {
+        // 改的是配置不是世界：写进 config.toml 并热加载；失败时条目还开着，用户可以再点
+        if (!deps.addWorkspace) return { ok: false, detail: '工作区热加载没接上，加不了目录' };
+        const added = deps.addWorkspace(recipe.dir);
+        if (!added.ok) return { ok: false, detail: added.detail };
+        close('Y');
+        return { ok: true, detail: added.detail };
       }
       // 目标分支在准备之后前进过：先把改动跟上去、重跑验证，过了才落地；跟不上按落地失败处理（心智会被叫醒去重做）
       const followed = recipe.kind === 'git.merge' && deps.refresh ? await deps.refresh(item) : null;
@@ -296,7 +304,7 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
 
 // 最近一次落地，不管有没有撤销：没有撤销的（R3）也要如实告诉用户，不能悄悄跳过去撤更早的
 export function latestLanded(store: Store): InboxItem | null {
-  return store.listItems({ status: ['reacted'] }).filter((i) => ['Y', 'auto'].includes(i.reaction ?? '') && i.landing && !i.undoneAt && parseRecipe(i.landing)?.kind !== 'goal.patch' && parseRecipe(i.landing)?.kind !== 'guard.set').sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
+  return store.listItems({ status: ['reacted'] }).filter((i) => ['Y', 'auto'].includes(i.reaction ?? '') && i.landing && !i.undoneAt && parseRecipe(i.landing)?.kind !== 'goal.patch' && parseRecipe(i.landing)?.kind !== 'guard.set' && parseRecipe(i.landing)?.kind !== 'workspace.add').sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
 }
 
 // 用户说一句（goal add）：这就是确认，不用再 Y（product-design §3.3）

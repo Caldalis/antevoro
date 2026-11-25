@@ -39,6 +39,7 @@ import { DocSources, recentDocs } from './sources/docs.ts';
 import { LarkSources } from './sources/lark.ts';
 import { Workspace } from './workspace.ts';
 import { reloadWorkspaceRoots } from './workspace-reload.ts';
+import { addWorkspaceDir } from './workspace-add.ts';
 import { NudgeDeliverer } from './nudge.ts';
 import { Refresher } from './refresh.ts';
 import { Waker } from './waker.ts';
@@ -217,7 +218,7 @@ export class Daemon {
     this.scheduleTick(1000);
   }
 
-  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => { this.sources.noteLanded(repo); this.docSources.noteLanded(repo); }, discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow(), refresh: (item: InboxItem) => this.refresher.refresh(item) }; }
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => { this.sources.noteLanded(repo); this.docSources.noteLanded(repo); }, addWorkspace: (dir: string) => { const r = addWorkspaceDir(this.workspace, this.home, dir); if (r.ok) this.reloadWorkspace(); return r; }, discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow(), refresh: (item: InboxItem) => this.refresher.refresh(item) }; }
 
   // 给 socket 的 status / subscribe：壳一连上就能画
   private snapshot(): Record<string, unknown> {
