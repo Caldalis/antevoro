@@ -6,7 +6,7 @@ import { Dialog, Toasts, useToast } from './overlays.tsx';
 import { Logo, Mark, Wordmark, finishBoot } from './brand.tsx';
 import { Composer, TellEcho } from './Composer.tsx';
 import { ago, clock, cx, plainDetail } from './format.ts';
-import { IconActivity, IconCheckCircle, IconInbox, IconMemory, IconMessage, IconMetrics, IconOverview, IconSettings, IconStop, IconTarget } from './icons.tsx';
+import { IconActivity, IconCheckCircle, IconInbox, IconMemory, IconMessage, IconMetrics, IconOverview, IconSettings, IconTarget } from './icons.tsx';
 import { loadTellHistory, saveTellHistory, tellSummary, type TellEntry, type TellState } from './tell.ts';
 import { InboxView } from './views/InboxView.tsx';
 import { OverviewView } from './views/OverviewView.tsx';
@@ -233,7 +233,7 @@ function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
       aria-current={active ? 'page' : undefined}
       aria-keyshortcuts={hint ? hint.replace('⌘', 'Meta+') : undefined}
       className={cx(
-        'no-drag group flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm transition-[background-color,color,box-shadow] duration-150',
+        'no-drag group relative flex h-8 w-full items-center gap-2.5 rounded-xl pl-3 pr-2.5 text-left text-sm transition-[background-color,color,box-shadow] duration-150',
         active
           ? 'bg-raise font-medium text-ink shadow-xs ring-1 ring-line'
           : disabled
@@ -241,6 +241,7 @@ function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
             : 'text-ink-soft hover:bg-hover hover:text-ink active:bg-press',
       )}
     >
+      {active && <span aria-hidden="true" className="absolute left-1 top-1/2 h-3.5 w-[2.5px] -translate-y-1/2 rounded-full bg-accent" />}
       <Icon size={16} className={cx('shrink-0 transition-colors', active ? 'text-ink' : 'text-mute/90 group-hover:text-ink-soft')} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {count > 0
@@ -261,11 +262,7 @@ function Status({ o, thinking, onHalt, onResume, onGoService }: { o: Overview | 
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{label}</span>
         {o?.halt
           ? <Button small onClick={onResume}>解除</Button>
-          : o?.hasData && (
-            <button type="button" onClick={onHalt} title="紧急停止" className="no-drag inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-bad transition-colors hover:bg-bad-soft active:scale-[0.98]">
-              <IconStop size={13} />停止
-            </button>
-          )}
+          : o?.hasData && <Button small variant="dangerSoft" className="-mr-1.5" onClick={onHalt}>紧急停止</Button>}
       </div>
       {detail && (
         state === 'down'

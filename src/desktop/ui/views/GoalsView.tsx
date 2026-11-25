@@ -4,7 +4,6 @@ import { useQuery, useUnsaved } from '../hooks.ts';
 import { Badge, Button, Empty, Label, ListInput, Loading, Notice, Page, Section, Select, TextInput } from '../components.tsx';
 import { Dialog, useToast } from '../overlays.tsx';
 import { CAPABILITIES, CAPABILITY_LABEL, GOAL_STATE_LABEL, LEVELS, LEVEL_HELP, LEVEL_LABEL, clock, cx, plainDetail } from '../format.ts';
-import { IconPause, IconPlay, IconTarget } from '../icons.tsx';
 import type { ActionResult, Capability, CeilingView, Goal, Level } from '../../api.ts';
 
 // 目标：你立的总目标、它拆出来的小目标，以及每个目标在每类动作上被信任到哪一步。
@@ -43,7 +42,7 @@ export function GoalsView() {
         </div>
       </Section>
 
-      {!live.length && <Empty icon={<IconTarget size={20} />} title="还没有目标">立一个总目标，它才知道该为你做什么。</Empty>}
+      {!live.length && <Empty title="还没有目标">立一个总目标，它才知道该为你做什么。</Empty>}
       {(tops.length > 0 || orphans.length > 0) && (
         <div className="space-y-3.5">
           {tops.map((t) => <GoalCard key={t.id} goal={t} kids={smalls.filter((s) => s.serves.includes(t.id))} ceiling={q.data?.ceiling ?? null} report={report} />)}
@@ -102,7 +101,7 @@ function GoalCard({ goal, kids, ceiling, report }: { goal: Goal; kids: Goal[]; c
           {goal.by !== 'system' && (
             <div className="-mr-2 ml-auto flex items-center gap-1">
               <Button small variant="ghost" busy={toggling} onClick={() => void togglePause()}>
-                {goal.state === 'paused' ? <><IconPlay size={12} />恢复</> : <><IconPause size={12} />暂停</>}
+                {goal.state === 'paused' ? '恢复' : '暂停'}
               </Button>
               <Button small variant="ghost" onClick={() => setArchive(goal)}>归档</Button>
             </div>

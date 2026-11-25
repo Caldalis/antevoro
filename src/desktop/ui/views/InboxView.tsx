@@ -5,7 +5,7 @@ import { Badge, Button, Dot, Empty, Kbd, Label, Loading, Notice, PageHeader, Spi
 import { Dialog, useToast } from '../overlays.tsx';
 import { Markdown } from '../Markdown.tsx';
 import { CAPABILITY_LABEL, R_LABEL, TYPE_LABEL, ago, badgeLabels, clock, cx, plainDetail, plainHints, reactionLabel, seconds } from '../format.ts';
-import { IconAlert, IconCheckCircle, IconDiff, IconInbox, IconNote, IconUndo } from '../icons.tsx';
+import { IconAlert, IconCheckCircle } from '../icons.tsx';
 import { DiffDialog, InlineDiffSection } from './DiffPanel.tsx';
 import type { ItemView } from '../../api.ts';
 
@@ -103,8 +103,8 @@ export function InboxView({ selected, action, onSelect, daemonUp, halted }: { se
       </PageHeader>
       {q.loading && !q.data ? <Loading /> : q.error && !q.data ? <Empty title="读不到收件箱" action={<Button onClick={q.reload}>再试一次</Button>}>{q.error}</Empty> : !list.length ? (
         tab === 'open'
-          ? <Empty icon={<IconInbox size={20} />} title="没有等你的事">它准备好了什么、发现了什么、有什么要问你，都会出现在这里。</Empty>
-          : <Empty icon={<IconInbox size={20} />} title="还没有处理过的条目" />
+          ? <Empty title="没有等你的事">它准备好了什么、发现了什么、有什么要问你，都会出现在这里。</Empty>
+          : <Empty title="还没有处理过的条目" />
       ) : (
         <div className="flex min-h-0 flex-1">
           <div className="w-[276px] shrink-0 space-y-1 overflow-auto border-r border-line bg-paper/60 p-2.5 xl:w-[316px]">
@@ -375,9 +375,7 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
                 {isOpen && item.type === 'finding' && [btn('C', '有用', 'primary'), btn('D', '有用，多来点'), btn('A', '已经知道'), btn('B', '没用')]}
                 {isOpen && item.type === 'candidate' && [btn('Y', '要这个方向', 'primary', 'Y'), btn('N', '不要', 'secondary', 'N')]}
                 {item.canUndo && (
-                  <Button variant="dangerSoft" disabled={!daemonUp} onClick={() => setDialog('undo')}>
-                    <IconUndo size={13} />撤销这次落地
-                  </Button>
+                  <Button variant="dangerSoft" disabled={!daemonUp} onClick={() => setDialog('undo')}>撤销这次落地</Button>
                 )}
                 <span className="ml-auto flex items-center gap-1">
                   {allowNote && (
@@ -387,13 +385,11 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
                       title="附一句时机或理由反馈 (M)"
                       onClick={() => { setNoteOpen((v) => !v); if (!noteOpen) setTimeout(() => noteRef.current?.focus(), 0); }}
                     >
-                      <IconNote size={13} />{note.trim() ? '已附备注' : '备注'}
+                      {note.trim() ? '已附备注' : '备注'}
                     </Button>
                   )}
                   {item.recipe?.canDiff && (
-                    <Button small variant="ghost" title="全屏查看改动 (D)" onClick={() => setDialog('diff')}>
-                      <IconDiff size={13} />全屏改动
-                    </Button>
+                    <Button small variant="ghost" title="全屏查看改动 (D)" onClick={() => setDialog('diff')}>全屏改动</Button>
                   )}
                 </span>
               </div>
