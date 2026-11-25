@@ -6,22 +6,36 @@ const path = require('node:path');
 // 放在壳这边是因为开窗口之前就要知道主题，否则深色用户每次启动先看到一下白底。
 // 可选的值在界面那边（ui/appearance.ts）也有一份，带着给人看的名字；两边要一致。
 
-/** @typedef {{ theme: 'system' | 'light' | 'dark', accent: string, fontSize: number, font: string, motion: boolean }} Prefs */
+/** @typedef {{ theme: 'system' | 'light' | 'dark', palette: string, accent: string, fontSize: number, font: string, motion: boolean }} Prefs */
 
 /** @type {Prefs} */
-const DEFAULTS = { theme: 'system', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+const DEFAULTS = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
 
 /** @type {Record<keyof Prefs, unknown[]>} */
 const ALLOWED = {
   theme: ['system', 'light', 'dark'],
+  palette: ['classic', 'paper', 'slate', 'sage', 'ink'],
   accent: ['graphite', 'amber', 'blue', 'green', 'violet', 'rose'],
   fontSize: [13, 14, 15, 16, 18],
   font: ['system', 'serif'],
   motion: [true, false],
 };
 
-// 窗口底色要和界面的 --paper 一致：界面画出第一帧之前，窗口露出来的就是它
-const PAPER = { light: '#f7f5f0', dark: '#141312' };
+// 窗口底色要和对应配色风格的 --paper 一致：界面画出第一帧之前，窗口露出来的就是它
+const PALETTE_PAPER = {
+  classic: { light: '#fbfbfc', dark: '#141518' },
+  paper: { light: '#f7f4ee', dark: '#161412' },
+  slate: { light: '#f4f7fb', dark: '#11161d' },
+  sage: { light: '#f3f6f3', dark: '#121613' },
+  ink: { light: '#ffffff', dark: '#0b0b0c' },
+};
+const PAPER = PALETTE_PAPER.classic;
+
+/** @param {string | undefined} palette @param {boolean} dark @returns {string} */
+function paperColor(palette, dark) {
+  const pair = (palette && PALETTE_PAPER[/** @type {keyof typeof PALETTE_PAPER} */ (palette)]) || PAPER;
+  return dark ? pair.dark : pair.light;
+}
 
 // electron 用到时才取：核对偏好的那部分（clean）不依赖它，测试里能直接跑
 const file = () => path.join(require('electron').app.getPath('userData'), 'appearance.json');
@@ -87,4 +101,4 @@ function save(raw) {
   return prefs;
 }
 
-module.exports = { load, save, clean, loadBounds, saveBounds, cleanBounds, PAPER };
+module.exports = { load, save, clean, loadBounds, saveBounds, cleanBounds, PAPER, paperColor };

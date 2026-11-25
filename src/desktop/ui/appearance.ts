@@ -4,15 +4,23 @@ import { useSyncExternalStore } from 'react';
 // 可选的值壳那边（shell/prefs.cjs）也有一份，用来核对；两边要一致。
 
 export type ThemeMode = 'system' | 'light' | 'dark';
+export type Palette = 'classic' | 'paper' | 'slate' | 'sage' | 'ink';
 export type Accent = 'graphite' | 'amber' | 'blue' | 'green' | 'violet' | 'rose';
 export type FontSize = 13 | 14 | 15 | 16 | 18;
 export type FontFamily = 'system' | 'serif';
-export interface Prefs { theme: ThemeMode; accent: Accent; fontSize: FontSize; font: FontFamily; motion: boolean }
+export interface Prefs { theme: ThemeMode; palette: Palette; accent: Accent; fontSize: FontSize; font: FontFamily; motion: boolean }
 export interface Appearance { prefs: Prefs; dark: boolean }
 
-export const DEFAULT_PREFS: Prefs = { theme: 'system', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+export const DEFAULT_PREFS: Prefs = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
 
 export const THEMES: Array<{ value: ThemeMode; label: string }> = [{ value: 'system', label: '跟随系统' }, { value: 'light', label: '浅色' }, { value: 'dark', label: '深色' }];
+export const PALETTES: Array<{ value: Palette; label: string; desc: string }> = [
+  { value: 'classic', label: '清透', desc: '默认中性灰白' },
+  { value: 'paper', label: '暖纸', desc: '柔和微暖纸色' },
+  { value: 'slate', label: '雾蓝', desc: '清冷蓝灰质感' },
+  { value: 'sage', label: '浅苔', desc: '淡雅护眼青灰' },
+  { value: 'ink', label: '纯墨', desc: '高对比极简黑白' },
+];
 export const ACCENTS: Array<{ value: Accent; label: string }> = [{ value: 'graphite', label: '石墨' }, { value: 'amber', label: '琥珀' }, { value: 'blue', label: '蓝' }, { value: 'green', label: '绿' }, { value: 'violet', label: '紫' }, { value: 'rose', label: '玫红' }];
 export const FONT_SIZES: Array<{ value: FontSize; label: string }> = [{ value: 13, label: '小' }, { value: 14, label: '标准' }, { value: 15, label: '大' }, { value: 16, label: '较大' }, { value: 18, label: '特大' }];
 export const FONTS: Array<{ value: FontFamily; label: string }> = [{ value: 'system', label: '系统默认' }, { value: 'serif', label: '衬线' }];
@@ -28,6 +36,7 @@ const listeners = new Set<() => void>();
 function paint(): void {
   const root = document.documentElement;
   root.dataset.theme = forced === 'light' || forced === 'dark' ? forced : dark ? 'dark' : 'light';
+  root.dataset.palette = prefs.palette;
   root.dataset.accent = prefs.accent;
   root.dataset.font = prefs.font;
   root.dataset.motion = prefs.motion ? 'on' : 'off';
@@ -47,7 +56,7 @@ export async function setPrefs(patch: Partial<Prefs>): Promise<void> {
   else if (patch.theme === 'dark') dark = true;
   else if (patch.theme === 'system') dark = media.matches;
   for (const l of listeners) l();
-  const smooth = ('theme' in patch && dark !== prevDark) || 'font' in patch;
+  const smooth = ('theme' in patch && dark !== prevDark) || 'palette' in patch || 'font' in patch;
   if (smooth && motionOn() && 'startViewTransition' in document) document.startViewTransition(paint); else paint();
   // 异步同步给壳落盘；若壳修正了不合法值再回滚对齐，保证点下去零延迟
   try {

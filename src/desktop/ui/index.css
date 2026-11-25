@@ -1,27 +1,26 @@
 @import 'tailwindcss';
 
-/* 配色只有一份：每个颜色用 light-dark() 同时写出浅色和深色的值，由根元素的 color-scheme 决定用哪个。
-   脚本还没跑的第一帧跟着壳设好的系统主题；之后 appearance.ts 在根元素上写明 data-theme。
-   底色带轻微暖纸感，与品牌封面一致；层次靠面色差和轻阴影，减少生硬的细线切割。 */
+/* 配色支持多套底色风格（data-palette），默认使用清透中性灰白（classic）；
+   每套风格都用 light-dark() 同时写出浅色与深色的值，由根元素的 color-scheme 决定。 */
 :root {
   color-scheme: light dark;
-  --paper: light-dark(#f7f5f0, #141312);
-  --panel: light-dark(#efece5, #0f0e0d);
-  --raise: light-dark(#ffffff, #1d1c1a);
-  --ink: light-dark(#1e1d1a, #f0ede6);
-  --ink-soft: light-dark(#44403a, #c7c3ba);
-  --mute: light-dark(#767067, #8f8a81);
-  --faint: light-dark(#a49e94, #5f5b54);
+  --paper: light-dark(#fbfbfc, #141518);
+  --panel: light-dark(#f3f4f6, #0f1013);
+  --raise: light-dark(#ffffff, #1c1e22);
+  --ink: light-dark(#18191c, #f1f3f5);
+  --ink-soft: light-dark(#3f434a, #c5c9d1);
+  --mute: light-dark(#6b717c, #8b919e);
+  --faint: light-dark(#9aa0ab, #5b606b);
   --brand: light-dark(#e08500, #f5a524);
-  --cursor: light-dark(#1c1b18, #eae6dc);
-  --ok: light-dark(#327532, #78b570);
+  --cursor: light-dark(#18191c, #eceef2);
+  --ok: light-dark(#2e7535, #76b874);
   --warn: light-dark(#9a6708, #dfba4e);
   --bad: light-dark(#c23b32, #f07d75);
   --info: light-dark(#2a69cf, #7ea8ff);
   --add: light-dark(#e3f1e5, #172a1c);
   --del: light-dark(#fae6e4, #331c1a);
-  --shade: light-dark(rgb(24 22 18 / 0.24), rgb(0 0 0 / 0.56));
-  --thumb: light-dark(#ffffff, #34322e);
+  --shade: light-dark(rgb(18 20 24 / 0.24), rgb(0 0 0 / 0.56));
+  --thumb: light-dark(#ffffff, #32353c);
   --danger: #c23b32;
 
   --line: color-mix(in srgb, var(--ink) 8%, transparent);
@@ -39,10 +38,10 @@
   --accent-ink: var(--paper);
   --ring: color-mix(in srgb, var(--accent) 38%, transparent);
 
-  --card-shadow: 0 1px 2px rgb(30 28 24 / 0.04);
-  --xs-shadow: 0 1px 2px rgb(30 28 24 / 0.06);
-  --float-shadow: 0 2px 6px rgb(30 28 24 / 0.06), 0 12px 28px -8px rgb(30 28 24 / 0.14);
-  --dialog-shadow: 0 4px 12px rgb(30 28 24 / 0.08), 0 24px 60px -12px rgb(30 28 24 / 0.28);
+  --card-shadow: 0 1px 2px rgb(18 20 24 / 0.04);
+  --xs-shadow: 0 1px 2px rgb(18 20 24 / 0.06);
+  --float-shadow: 0 2px 6px rgb(18 20 24 / 0.06), 0 12px 28px -8px rgb(18 20 24 / 0.14);
+  --dialog-shadow: 0 4px 12px rgb(18 20 24 / 0.08), 0 24px 60px -12px rgb(18 20 24 / 0.28);
 
   --ui-font: system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
   --ease-swift: cubic-bezier(0.22, 1, 0.36, 1);
@@ -56,6 +55,65 @@
   --xs-shadow: 0 1px 2px rgb(0 0 0 / 0.32);
   --float-shadow: 0 2px 8px rgb(0 0 0 / 0.32), 0 14px 32px -8px rgb(0 0 0 / 0.54);
   --dialog-shadow: 0 6px 18px rgb(0 0 0 / 0.4), 0 28px 64px -12px rgb(0 0 0 / 0.68);
+}
+
+/* 可选底色风格：同样作用于外观设置里的主题预览小卡片 */
+[data-palette='classic'] {
+  --paper: light-dark(#fbfbfc, #141518);
+  --panel: light-dark(#f3f4f6, #0f1013);
+  --raise: light-dark(#ffffff, #1c1e22);
+  --ink: light-dark(#18191c, #f1f3f5);
+  --ink-soft: light-dark(#3f434a, #c5c9d1);
+  --mute: light-dark(#6b717c, #8b919e);
+  --faint: light-dark(#9aa0ab, #5b606b);
+  --thumb: light-dark(#ffffff, #32353c);
+}
+[data-palette='paper'] {
+  --paper: light-dark(#f7f4ee, #161412);
+  --panel: light-dark(#eeeae1, #100f0d);
+  --raise: light-dark(#ffffff, #201e1b);
+  --ink: light-dark(#1f1d19, #f0ece4);
+  --ink-soft: light-dark(#46413a, #c7c2b8);
+  --mute: light-dark(#767067, #8f8a80);
+  --faint: light-dark(#a49e94, #605b53);
+  --thumb: light-dark(#ffffff, #36332e);
+}
+[data-palette='slate'] {
+  --paper: light-dark(#f4f7fb, #11161d);
+  --panel: light-dark(#e9eff6, #0c1016);
+  --raise: light-dark(#ffffff, #19202a);
+  --ink: light-dark(#16202e, #ebf1f8);
+  --ink-soft: light-dark(#3c4a5e, #bcc6d4);
+  --mute: light-dark(#657488, #8391a4);
+  --faint: light-dark(#94a2b4, #556274);
+  --thumb: light-dark(#ffffff, #2d3746);
+}
+[data-palette='sage'] {
+  --paper: light-dark(#f3f6f3, #121613);
+  --panel: light-dark(#e8eee8, #0d110e);
+  --raise: light-dark(#ffffff, #1a201c);
+  --ink: light-dark(#1a231c, #eaf0eb);
+  --ink-soft: light-dark(#3f4d42, #bcc7be);
+  --mute: light-dark(#667669, #849387);
+  --faint: light-dark(#94a397, #566359);
+  --thumb: light-dark(#ffffff, #2e3830);
+}
+[data-palette='ink'] {
+  --paper: light-dark(#ffffff, #0b0b0c);
+  --panel: light-dark(#f5f5f5, #060607);
+  --raise: light-dark(#ffffff, #151517);
+  --ink: light-dark(#111111, #f5f5f5);
+  --ink-soft: light-dark(#3b3b3b, #c8c8c8);
+  --mute: light-dark(#6d6d6d, #8d8d8d);
+  --faint: light-dark(#9e9e9e, #5a5a5a);
+  --thumb: light-dark(#ffffff, #2c2c30);
+}
+[data-palette] {
+  --line: color-mix(in srgb, var(--ink) 8%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 15%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 4.5%, transparent);
+  --fill: color-mix(in srgb, var(--ink) 6.5%, transparent);
+  --press: color-mix(in srgb, var(--ink) 10.5%, transparent);
 }
 
 /* 强调色。不只对根元素生效：设置页的色块自己带一个 data-accent，颜色就在这里取，不用另抄一份 */

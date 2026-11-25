@@ -1,8 +1,9 @@
 import { Badge, Button, Dot, Row, Section, Segmented, Toggle } from '../../components.tsx';
-import { ACCENTS, DEFAULT_PREFS, FONTS, FONT_SIZES, THEMES, setPrefs, usePrefs, type Prefs } from '../../appearance.ts';
+import { ACCENTS, DEFAULT_PREFS, FONTS, FONT_SIZES, PALETTES, THEMES, setPrefs, usePrefs, type Prefs } from '../../appearance.ts';
 import { cx } from '../../format.ts';
+import { IconCheck } from '../../icons.tsx';
 
-// 外观：主题、强调色、字号、字体、动效。改了立刻生效，下次打开还是这样；不用点保存。
+// 外观：明暗主题、多套配色风格、强调色、字号、字体、动效。改了立刻生效，下次打开保持。
 
 export function AppearanceSettings() {
   const p = usePrefs();
@@ -10,8 +11,51 @@ export function AppearanceSettings() {
   return (
     <>
       <Section title="外观" hint="改了立刻生效，下次打开还是这样。" actions={changed ? <Button small variant="ghost" onClick={() => void setPrefs(DEFAULT_PREFS)}>恢复默认</Button> : undefined}>
-        <Row label="主题" hint="跟随系统时，系统切到深色它也切">
+        <Row label="明暗模式" hint="跟随系统时，系统切到深色它也切">
           <Segmented value={p.theme} onChange={(theme) => void setPrefs({ theme })} options={THEMES} />
+        </Row>
+        <Row stack label="配色风格" hint="默认是清透中性灰白，可按喜好切换不同色温，深浅模式均已适配">
+          <div role="radiogroup" className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+            {PALETTES.map((item) => {
+              const active = p.palette === item.value;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  title={item.desc}
+                  onClick={() => void setPrefs({ palette: item.value })}
+                  className={cx(
+                    'no-drag group flex flex-col overflow-hidden rounded-xl border text-left transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.98]',
+                    active ? 'border-accent ring-1 ring-accent' : 'border-line hover:border-line-strong',
+                  )}
+                >
+                  {/* 用该风格自身的 CSS 变量画一张真实缩略界面，深浅模式自动跟随 */}
+                  <div data-palette={item.value} className="flex h-12 w-full bg-paper">
+                    <div className="flex w-[32%] flex-col gap-1 border-r border-line bg-panel p-1.5">
+                      <span className="h-1.5 w-4 rounded-full bg-ink/70" />
+                      <span className="h-1 w-full rounded-full bg-ink/15" />
+                      <span className="h-1 w-3/4 rounded-full bg-ink/10" />
+                    </div>
+                    <div className="flex flex-1 flex-col gap-1.5 p-1.5">
+                      <div className="flex items-center gap-1">
+                        <span className="size-1.5 rounded-full bg-brand" />
+                        <span className="h-1.5 w-8 rounded-full bg-ink/60" />
+                      </div>
+                      <div className="flex-1 rounded-md border border-line bg-raise p-1">
+                        <span className="block h-1 w-2/3 rounded-full bg-ink/25" />
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 border-t border-line bg-raise px-2.5 py-1.5">
+                    <span className={cx('truncate text-xs', active ? 'font-semibold text-ink' : 'text-ink-soft')}>{item.label}</span>
+                    {active && <IconCheck size={12} className="shrink-0 text-accent" />}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </Row>
         <Row label="强调色" hint="主要按钮、开关和未读数字的颜色">
           <div role="radiogroup" className="flex items-center gap-2.5">

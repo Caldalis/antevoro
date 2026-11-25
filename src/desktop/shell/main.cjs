@@ -31,7 +31,7 @@ let control = null;
 
 const bridge = startBridge({ onEvent: (e) => { if (win && !win.isDestroyed()) win.webContents.send('antevoro:event', e); } });
 
-const paper = () => prefsFile.PAPER[nativeTheme.shouldUseDarkColors ? 'dark' : 'light'];
+const paper = () => prefsFile.paperColor(prefs?.palette, nativeTheme.shouldUseDarkColors);
 
 /** 确保上次记住的位置仍在某块可见屏幕内，避免外接屏拔掉后窗口跑出视野 */
 function initialBounds() {
@@ -127,6 +127,7 @@ ipcMain.on('antevoro:prefs:get', (e) => { e.returnValue = { prefs, dark: nativeT
 ipcMain.handle('antevoro:prefs:set', (_e, patch) => {
   prefs = prefsFile.save({ ...prefs, ...(patch && typeof patch === 'object' ? patch : {}) });
   nativeTheme.themeSource = prefs.theme;
+  if (win && !win.isDestroyed()) win.setBackgroundColor(paper());
   return { prefs, dark: nativeTheme.shouldUseDarkColors };
 });
 
