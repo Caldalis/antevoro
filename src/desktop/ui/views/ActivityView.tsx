@@ -4,7 +4,7 @@ import { Badge, Button, Empty, Label, Loading, PageHeader, Segmented, Tabs } fro
 import { Dialog } from '../overlays.tsx';
 import { Markdown } from '../Markdown.tsx';
 import { ENDED_LABEL, HAND_STATE_LABEL, ago, clock, cx, seconds, summarizeArgs, tokens } from '../format.ts';
-import { IconActivity, IconChevronDown, IconChevronRight, IconGlobe } from '../icons.tsx';
+import { IconChevronDown, IconChevronRight } from '../icons.tsx';
 import type { Hand, ToolCallRecord, TriggerView, WakeRecord, WebCallView } from '../../api.ts';
 
 // 活动：醒来、后台任务（手）、约好的唤醒、工具调用与联网记录。
@@ -53,7 +53,7 @@ export function ActivityView({ tab, detail, go }: { tab: string; detail: string 
       <div className="min-h-0 flex-1 overflow-auto">
         {current === 'web' ? (
           wq.loading && !wq.data ? <Loading /> : !webCalls.length ? (
-            <Empty icon={<IconGlobe size={20} />} title="还没有联网记录">它上网查资料或读网页时，每一次搜索词和网址都会记在这里。</Empty>
+            <Empty title="还没有联网记录">它上网查资料或读网页时，每一次搜索词和网址都会记在这里。</Empty>
           ) : (
             <div key="web" className="mx-auto max-w-5xl animate-rise space-y-0.5 px-5 py-4">
               {wq.data && (
@@ -67,10 +67,10 @@ export function ActivityView({ tab, detail, go }: { tab: string; detail: string 
           )
         ) : q.loading && !d ? <Loading /> : !d ? <Empty title="读不到活动记录" action={<Button onClick={q.reload}>再试一次</Button>}>{q.error}</Empty> : (
           <div key={current} className="mx-auto max-w-5xl animate-rise space-y-0.5 px-5 py-4">
-            {current === 'wakes' && (d.wakes.length ? d.wakes.map((w) => <WakeRow key={w.id} wake={w} onClick={() => go(`activity/wakes/${w.id}`)} />) : <Empty icon={<IconActivity size={20} />} title="它还没醒过" />)}
-            {current === 'hands' && (d.hands.length ? d.hands.map((h) => <HandRow key={h.id} hand={h} onClick={() => setHand(h)} />) : <Empty icon={<IconActivity size={20} />} title="还没派过任务">它会在隔离的副本里派出“手”来改代码、跑测试和查资料。</Empty>)}
-            {current === 'triggers' && (d.triggers.length ? d.triggers.map((t) => <TriggerRow key={t.trigger.id} view={t} />) : <Empty icon={<IconActivity size={20} />} title="没有约好的唤醒" />)}
-            {current === 'tools' && (d.toolCalls.length ? d.toolCalls.map((c) => <ToolRow key={c.id} call={c} onClick={() => setInspectWake(c.wakeId)} showWake />) : <Empty icon={<IconActivity size={20} />} title="还没有工具调用" />)}
+            {current === 'wakes' && (d.wakes.length ? d.wakes.map((w) => <WakeRow key={w.id} wake={w} onClick={() => go(`activity/wakes/${w.id}`)} />) : <Empty title="它还没醒过" />)}
+            {current === 'hands' && (d.hands.length ? d.hands.map((h) => <HandRow key={h.id} hand={h} onClick={() => setHand(h)} />) : <Empty title="还没派过任务">它会在隔离的副本里派出“手”来改代码、跑测试和查资料。</Empty>)}
+            {current === 'triggers' && (d.triggers.length ? d.triggers.map((t) => <TriggerRow key={t.trigger.id} view={t} />) : <Empty title="没有约好的唤醒" />)}
+            {current === 'tools' && (d.toolCalls.length ? d.toolCalls.map((c) => <ToolRow key={c.id} call={c} onClick={() => setInspectWake(c.wakeId)} showWake />) : <Empty title="还没有工具调用" />)}
           </div>
         )}
       </div>

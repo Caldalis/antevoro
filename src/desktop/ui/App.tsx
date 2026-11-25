@@ -6,7 +6,7 @@ import { Dialog, Toasts, useToast } from './overlays.tsx';
 import { Logo, Mark, Wordmark, finishBoot } from './brand.tsx';
 import { Composer, TellEcho } from './Composer.tsx';
 import { ago, clock, cx, plainDetail } from './format.ts';
-import { IconActivity, IconCheckCircle, IconInbox, IconMemory, IconMessage, IconMetrics, IconOverview, IconSettings, IconStop, IconTarget } from './icons.tsx';
+import { IconCheckCircle } from './icons.tsx';
 import { loadTellHistory, saveTellHistory, tellSummary, type TellEntry, type TellState } from './tell.ts';
 import { InboxView } from './views/InboxView.tsx';
 import { OverviewView } from './views/OverviewView.tsx';
@@ -20,13 +20,13 @@ import type { Overview, TellResult } from '../api.ts';
 // 外框：左边是固定像素宽的侧栏（避免大字号挤压主内容区），右边是页面。
 // ⌘K 对它说一句、⌘1–6 切页面、⌘, 开设置。
 
-const PAGES: Array<{ id: string; label: string; Icon: typeof IconInbox }> = [
-  { id: 'inbox', label: '收件箱', Icon: IconInbox },
-  { id: 'overview', label: '总览', Icon: IconOverview },
-  { id: 'goals', label: '目标', Icon: IconTarget },
-  { id: 'activity', label: '活动', Icon: IconActivity },
-  { id: 'memory', label: '记忆', Icon: IconMemory },
-  { id: 'metrics', label: '指标', Icon: IconMetrics },
+const PAGES: Array<{ id: string; label: string }> = [
+  { id: 'inbox', label: '收件箱' },
+  { id: 'overview', label: '总览' },
+  { id: 'goals', label: '目标' },
+  { id: 'activity', label: '活动' },
+  { id: 'memory', label: '记忆' },
+  { id: 'metrics', label: '指标' },
 ];
 
 export function App() {
@@ -143,20 +143,19 @@ function Shell() {
             disabled={!ready}
             className="no-drag flex h-9 w-full items-center gap-2 rounded-xl border border-line bg-raise/90 px-3 text-sm text-ink-soft shadow-xs transition-[background-color,border-color,color,transform] duration-150 enabled:hover:border-line-strong enabled:hover:bg-raise enabled:hover:text-ink enabled:active:scale-[0.99] disabled:opacity-45"
           >
-            {tell.waiting ? <Dot tone="brand" live /> : <IconMessage size={14} className="shrink-0 text-mute" />}
+            {tell.waiting && <Dot tone="brand" live />}
             <span className="min-w-0 flex-1 truncate text-left">{tell.waiting ? '它在想你说的话' : '对它说一句'}</span>
             <Kbd>⌘K</Kbd>
           </button>
         </div>
-        <nav className="mt-3.5 flex-1 space-y-0.5 overflow-auto px-3">
+        <nav className="mt-4 flex-1 space-y-0.5 overflow-auto px-3">
           {!ready && (
-            <NavItem label="开始使用" Icon={IconOverview} active={page !== 'settings'} hint="" onClick={() => go('inbox')} count={0} />
+            <NavItem label="开始使用" active={page !== 'settings'} hint="" onClick={() => go('inbox')} count={0} />
           )}
           {PAGES.map((n, k) => (
             <NavItem
               key={n.id}
               label={n.label}
-              Icon={n.Icon}
               active={ready && page === n.id}
               disabled={!ready}
               hint={`⌘${k + 1}`}
@@ -166,7 +165,7 @@ function Shell() {
           ))}
         </nav>
         <div className="px-3 pb-2.5">
-          <NavItem label="设置" Icon={IconSettings} active={page === 'settings'} hint="⌘," onClick={() => go('settings')} count={0} />
+          <NavItem label="设置" active={page === 'settings'} hint="⌘," onClick={() => go('settings')} count={0} />
         </div>
         <Status o={o} thinking={tell.waiting} onHalt={() => setHaltOpen(true)} onResume={() => void resume()} onGoService={() => go('settings/service')} />
       </aside>
@@ -221,8 +220,8 @@ function TellBridge({ onOpen }: { onOpen: (prefill?: string) => void }) {
   return null;
 }
 
-function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
-  label: string; Icon: typeof IconInbox; active: boolean; disabled?: boolean; hint: string; count: number; onClick: () => void;
+function NavItem({ label, active, disabled, hint, count, onClick }: {
+  label: string; active: boolean; disabled?: boolean; hint: string; count: number; onClick: () => void;
 }) {
   return (
     <button
@@ -233,7 +232,7 @@ function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
       aria-current={active ? 'page' : undefined}
       aria-keyshortcuts={hint ? hint.replace('⌘', 'Meta+') : undefined}
       className={cx(
-        'no-drag group flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-sm transition-[background-color,color,box-shadow] duration-150',
+        'no-drag group relative flex h-8 w-full items-center gap-2 rounded-xl px-3 text-left text-sm transition-[background-color,color,box-shadow] duration-150',
         active
           ? 'bg-raise font-medium text-ink shadow-xs ring-1 ring-line'
           : disabled
@@ -241,7 +240,7 @@ function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
             : 'text-ink-soft hover:bg-hover hover:text-ink active:bg-press',
       )}
     >
-      <Icon size={16} className={cx('shrink-0 transition-colors', active ? 'text-ink' : 'text-mute/90 group-hover:text-ink-soft')} />
+      {active && <span aria-hidden="true" className="absolute left-1 top-1/2 h-3.5 w-[2.5px] -translate-y-1/2 rounded-full bg-accent" />}
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {count > 0
         ? <span className="min-w-5 rounded-full bg-accent px-1.5 text-center text-2xs font-semibold leading-5 tabular-nums text-accent-ink">{count}</span>
@@ -261,11 +260,7 @@ function Status({ o, thinking, onHalt, onResume, onGoService }: { o: Overview | 
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{label}</span>
         {o?.halt
           ? <Button small onClick={onResume}>解除</Button>
-          : o?.hasData && (
-            <button type="button" onClick={onHalt} title="紧急停止" className="no-drag inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-bad transition-colors hover:bg-bad-soft active:scale-[0.98]">
-              <IconStop size={13} />停止
-            </button>
-          )}
+          : o?.hasData && <Button small variant="dangerSoft" className="-mr-1.5" onClick={onHalt}>紧急停止</Button>}
       </div>
       {detail && (
         state === 'down'

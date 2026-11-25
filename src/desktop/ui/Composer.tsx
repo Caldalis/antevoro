@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { Badge, Button, Dot, Kbd } from './components.tsx';
 import { TYPE_LABEL, clock, cx } from './format.ts';
-import { IconArrowUp, IconChevronRight } from './icons.tsx';
+import { IconChevronRight } from './icons.tsx';
 import { tellSummary, type TellEntry, type TellState } from './tell.ts';
 import type { ItemType } from '../api.ts';
 
@@ -40,9 +40,7 @@ export function Composer({ draft, setDraft, onSay, waiting, daemonUp, autoFocus,
           {waiting ? '它正在处理上一句，你可以继续草拟下一句' : daemonUp ? '发出去后会立刻醒来想一次，通常一到几分钟' : 'antevoro 没在运行：话会留着，它启动后看到'}
         </span>
         <span className="hidden shrink-0 items-center gap-1.5 text-2xs text-faint sm:flex"><Kbd>↵</Kbd>发送<Kbd>⇧↵</Kbd>换行</span>
-        <Button variant="primary" small disabled={!draft.trim() || waiting} onClick={send} aria-label="发送">
-          <IconArrowUp size={13} />发送
-        </Button>
+        <Button variant="primary" small disabled={!draft.trim() || waiting} onClick={send} aria-label="发送">发送</Button>
       </div>
     </div>
   );

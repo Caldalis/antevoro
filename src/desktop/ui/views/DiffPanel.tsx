@@ -3,7 +3,7 @@ import { call } from '../bridge.ts';
 import { Button, Loading, Notice } from '../components.tsx';
 import { Dialog } from '../overlays.tsx';
 import { cx } from '../format.ts';
-import { IconCheck, IconChevronDown, IconChevronRight, IconCopy, IconDiff, IconExpand } from '../icons.tsx';
+import { IconCheck, IconChevronDown, IconChevronRight, IconCopy } from '../icons.tsx';
 import type { DiffData } from '../../api.ts';
 
 // 改动预览组件：把 git diff 拆成按文件折叠、带行号和增删统计的阅读视图，支持详情内联展开与全屏弹窗。
@@ -132,7 +132,6 @@ export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOp
   return (
     <div className="mt-5 overflow-hidden rounded-2xl border border-line bg-raise shadow-card">
       <div className="flex items-center gap-2.5 px-4 py-3">
-        <IconDiff size={15} className="shrink-0 text-mute" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-sm font-medium text-ink">
             <span>改动文件</span>
@@ -150,9 +149,7 @@ export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOp
         <Button small variant="ghost" disabled={state.loading} onClick={() => setExpanded((v) => !v)}>
           {expanded ? '收起代码' : '展开预览'}
         </Button>
-        <Button small variant="ghost" onClick={onOpenFull} title="放大查看改动 (D)">
-          <IconExpand size={13} />全屏
-        </Button>
+        <Button small variant="ghost" onClick={onOpenFull} title="放大查看改动 (D)">全屏</Button>
       </div>
       {!state.loading && files.length > 0 && !expanded && (
         <div className="border-t border-line/70 px-4 py-2.5">

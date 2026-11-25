@@ -61,6 +61,7 @@ export function SettingsView({ section, go }: { section: string; go: (to: string
                       active ? 'bg-raise font-medium text-ink shadow-xs ring-1 ring-line' : 'text-ink-soft hover:bg-hover hover:text-ink active:bg-press',
                     )}
                   >
+                    {active && <span aria-hidden="true" className="absolute left-1 top-1/2 h-3.5 w-[2.5px] -translate-y-1/2 rounded-full bg-accent" />}
                     <span className="truncate">{i.label}</span>
                   </button>
                 );
