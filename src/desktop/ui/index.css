@@ -40,6 +40,7 @@
 
   --ui-font: system-ui, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
   --ease-swift: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-silk: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 :root[data-theme='light'] { color-scheme: light; }
@@ -198,36 +199,95 @@ input[type='datetime-local']::-webkit-calendar-picker-indicator { display: none;
 /* 换主题、换字号时整页淡过去 */
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.24s; }
 
-/* 启动画面：标志的琥珀点先亮起来、荡开一圈，光标跟着落位、开始呼吸。界面准备好了它淡出去，界面升上来。
-   写在静态页面里，脚本加载之前的第一帧就是它。 */
+/* 启动画面：antevoro 字标与光标亮相定格，再纯 GPU 合成丝滑收拢为黑白带边框 Logo，最后柔和揭示界面 */
 #boot {
   position: fixed; inset: 0; z-index: 100; display: grid; place-items: center;
   background: var(--paper); -webkit-app-region: drag;
-  transition: opacity 0.36s ease, visibility 0s linear 0.36s;
+  will-change: opacity;
+  transition: opacity 0.52s var(--ease-swift), visibility 0s linear 0.52s;
 }
-#boot.boot-out { opacity: 0; visibility: hidden; }
-.boot-mark { position: relative; width: 150px; height: 150px; transition: transform 0.36s var(--ease-swift); }
-#boot.boot-out .boot-mark { transform: scale(1.08); }
-.boot-dot {
-  position: absolute; left: 28.2%; top: 27.6%; width: 16%; height: 16%; border-radius: 50%; background: var(--brand);
-  animation: boot-dot 0.62s var(--ease-swift) both;
-}
-.boot-dot::after {
-  content: ''; position: absolute; inset: 0; border-radius: 50%; background: inherit;
-  animation: boot-ring 1.15s var(--ease-swift) 0.22s both;
-}
-.boot-cursor {
-  position: absolute; left: 53%; top: 48.2%; width: 11.9%; height: 26.3%; background: var(--cursor);
-  animation: boot-cursor 0.5s var(--ease-swift) 0.26s both, boot-breathe 1.3s ease-in-out 0.95s infinite;
-}
-@keyframes boot-dot { from { opacity: 0; transform: scale(0.3); } }
-@keyframes boot-ring { from { opacity: 0.42; transform: scale(1); } to { opacity: 0; transform: scale(3.4); } }
-@keyframes boot-cursor { from { opacity: 0; transform: translateY(32%); } }
-@keyframes boot-breathe { 0%, 100% { opacity: 1; } 50% { opacity: 0.22; } }
+#boot.boot-out { opacity: 0; visibility: hidden; pointer-events: none; }
 
-/* 启动画面还在的时候界面先不露面；它一走，侧栏和内容一起升上来 */
+.boot-stage {
+  position: relative; width: 380px; height: 96px;
+  will-change: transform, opacity;
+  transition: transform 0.52s var(--ease-silk), opacity 0.44s var(--ease-swift);
+}
+#boot.boot-out .boot-stage { opacity: 0; transform: scale3d(1.06, 1.06, 1); }
+
+.boot-word {
+  position: absolute; left: 50%; top: 50%;
+  display: inline-flex; align-items: center; gap: 14px;
+  color: var(--ink);
+  will-change: transform, opacity;
+  animation: boot-word-morph 1.62s linear 0.16s both;
+}
+.boot-wordmark { height: 44px; width: auto; display: block; }
+.boot-word-cursor {
+  width: 12px; height: 40px; border-radius: 2.5px; margin-top: 5px;
+  background: currentColor; opacity: 0.92;
+  will-change: opacity;
+  animation: boot-breathe 0.96s ease-in-out 0.62s 1;
+}
+
+.boot-badge {
+  position: absolute; left: 50%; top: 50%;
+  width: 102px; height: 82px; border-radius: 17px;
+  border: 4.5px solid var(--ink); background: var(--hover); color: var(--ink);
+  display: inline-flex; align-items: center; justify-content: center;
+  will-change: transform, opacity;
+  animation: boot-badge-morph 0.72s var(--ease-silk) 1.5s both;
+}
+.boot-badge svg { width: 62px; height: 54px; display: block; }
+.boot-badge-dot {
+  transform-box: fill-box; transform-origin: center;
+  will-change: transform, opacity;
+  animation: boot-dot-in 0.54s var(--ease-silk) 1.58s both;
+}
+.boot-badge-bar {
+  will-change: transform, opacity;
+  animation: boot-bar-in 0.56s var(--ease-silk) 1.64s both;
+}
+
+@keyframes boot-word-morph {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, calc(-50% + 10px), 0) scale3d(0.95, 0.95, 1);
+    animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  40% {
+    opacity: 1;
+    transform: translate3d(-50%, -50%, 0) scale3d(1, 1, 1);
+    animation-timing-function: linear;
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(-50%, -50%, 0) scale3d(1, 1, 1);
+    animation-timing-function: cubic-bezier(0.45, 0, 0.25, 1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale3d(0.56, 0.92, 1);
+  }
+}
+@keyframes boot-badge-morph {
+  from {
+    opacity: 0;
+    transform: translate3d(-50%, -50%, 0) scale3d(1.26, 0.86, 1);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(-50%, -50%, 0) scale3d(1, 1, 1);
+  }
+}
+@keyframes boot-dot-in { from { opacity: 0; transform: scale3d(0.68, 0.68, 1); } }
+@keyframes boot-bar-in { from { opacity: 0; transform: translate3d(0, 5px, 0); } }
+@keyframes boot-breathe { 0%, 100% { opacity: 0.92; } 50% { opacity: 0.28; } }
+@keyframes boot-reveal { from { opacity: 0; transform: translate3d(0, 6px, 0); } }
+
+/* 启动画面还在的时候界面先不露面；它一走，侧栏和内容柔和浮现 */
 :root:not([data-boot='done']) #root { opacity: 0; }
-:root[data-boot='done'] #root { animation: rise 0.5s var(--ease-swift) backwards; }
+:root[data-boot='done'] #root { animation: boot-reveal 0.56s var(--ease-silk) backwards; }
 
 /* 系统开了"减弱动态效果"，或在设置里关了动效：所有动画和过渡直接到位 */
 @media (prefers-reduced-motion: reduce) {

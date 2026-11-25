@@ -31,8 +31,9 @@ export function Logo({ className }: { className?: string }) {
   );
 }
 
-// 启动画面的退场。入场动画要走完才好看，所以界面再快也让它至少露面这么久；关了动效就立刻让开
-const BOOT_MIN_MS = 950;
+// 启动画面的退场。让 antevoro 亮相与收拢为 Logo 的整段动画完整走完并停留片刻；关了动效就立刻让开
+const BOOT_MIN_MS = 2750;
+const bootStart = performance.now();
 let finished = false;
 export function finishBoot(): void {
   if (finished) return;
@@ -42,7 +43,7 @@ export function finishBoot(): void {
     document.documentElement.dataset.boot = 'done';
     if (!boot) return;
     boot.classList.add('boot-out');
-    setTimeout(() => boot.remove(), 600);
+    setTimeout(() => boot.remove(), 680);
   };
-  if (motionOn()) setTimeout(leave, Math.max(0, BOOT_MIN_MS - performance.now())); else leave();
+  if (motionOn()) setTimeout(leave, Math.max(0, BOOT_MIN_MS - (performance.now() - bootStart))); else leave();
 }
