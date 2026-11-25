@@ -15,6 +15,9 @@ const BUILTIN: Array<{ match: (s: Signal) => boolean; reason: (s: Signal) => str
   { id: 'builtin:system.started', match: (s) => s.type === 'system.started', reason: (s) => s.summary },
   // D72：收件箱里一条准备好的改动跟不上已经前进的目标分支（冲突，或跟上后验证红了），只有心智能决定重做还是撤
   { id: 'builtin:decide.stale', match: (s) => s.type === 'decide.stale', reason: (s) => s.summary },
+  // 默认的眼睛，不靠心智自己想起来订阅：有人单独 @ 你（@所有人太多，不算）；日程快开始（会前要用的东西要在会前备好）。显著度 1、不插队，守卫的每小时上限照管
+  { id: 'builtin:lark.mentioned', match: (s) => s.type === 'lark.mentioned', reason: (s) => s.summary },
+  { id: 'builtin:calendar.starting', match: (s) => s.type === 'calendar.starting', reason: (s) => s.summary },
 ];
 
 export function matchBuiltinWakes(signals: Signal[]): TriggerMatch[] {
