@@ -1,9 +1,46 @@
 import type { TellResult } from '../api.ts';
 import { clock } from './format.ts';
 
-// 对它说一句之后的回音：等的时候、有结果的时候，侧栏、总览、对话框说的是同一句话
+// 对它说一句之后的回音：保留本次打开桌面端以来的多轮记录，切换页面不丢上下文
 
-export interface TellState { text: string; waiting: boolean; result: TellResult | null }
+export interface TellEntry {
+  id: number;
+  text: string;
+  at: string;
+  waiting: boolean;
+  startedAt: number;
+  liveHint?: string;
+  result: TellResult | null;
+}
+
+export interface TellState {
+  text: string;
+  waiting: boolean;
+  result: TellResult | null;
+  history: TellEntry[];
+}
+
+const STORAGE_KEY = 'antevoro:tell-history:v1';
+const MAX_ENTRIES = 16;
+
+export function loadTellHistory(): TellEntry[] {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x) => x && typeof x.text === 'string').slice(-MAX_ENTRIES).map((x) => ({ ...x, waiting: false }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveTellHistory(entries: TellEntry[]): void {
+  try {
+    const settled = entries.filter((e) => !e.waiting).slice(-MAX_ENTRIES);
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify(settled));
+  } catch { /* ignore */ }
+}
 
 export function tellSummary(r: TellResult): string {
   switch (r.state) {
