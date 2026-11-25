@@ -27,6 +27,7 @@ import * as launchd from '../daemon/launchd.ts';
 import { fileLogger } from '../daemon/logfile.ts';
 import { Guard } from '../daemon/guard.ts';
 import { describeCeiling } from '../daemon/record.ts';
+import { BYPASS_RISKS, TRUST_HELP, TRUST_LABEL } from '../shared/trust.ts';
 import { reviewMemory } from '../daemon/memory-review.ts';
 import { DEFAULT_GUARD } from '../shared/types.ts';
 import { existsSync, readFileSync } from 'node:fs';
@@ -252,6 +253,7 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
     const guard = new Guard(store, loadConfig(ANTEVORO_HOME).guard);
     const v = guard.values() as unknown as Record<string, unknown>;
     const c = guard.ceiling(new Date());
+    console.log(`权限模式：${TRUST_LABEL[v.trustMode as keyof typeof TRUST_LABEL] ?? String(v.trustMode)}（${String(v.trustMode)}）`);
     console.log(c ? describeCeiling(c) : '权威上限：无');
     for (const k of Object.keys(DEFAULT_GUARD)) if (!k.startsWith('authorityCeiling')) console.log(`${k} = ${JSON.stringify(v[k])}`);
     store.close();
@@ -281,7 +283,16 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
     try { value = JSON.parse(raw); } catch { console.log(`${raw} 不是合法 JSON（字符串要带引号）`); process.exit(1); }
     values = { [key]: value };
     note = why.join(' ');
-  } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard set <键> <JSON> [为什么]'); process.exit(1); }
+  } else if (sub === 'mode') {
+    const [mode, ...rest] = args;
+    if (mode !== 'auto' && mode !== 'open' && mode !== 'bypass') { console.log('用法：antevoro guard mode <auto|open|bypass> [为什么]；auto 按目标的等级走（默认）；open 全部放开，落地仍每次问你；bypass 落地不问（危险，要加 --yes）'); process.exit(1); }
+    if (mode === 'bypass' && !args.includes('--yes')) {
+      console.log(`落地不问：${TRUST_HELP.bypass}\n${BYPASS_RISKS.map((r) => `- ${r}`).join('\n')}\n不建议开启。看明白了仍要开：antevoro guard mode bypass --yes`);
+      process.exit(1);
+    }
+    values = { trustMode: mode };
+    note = rest.filter((a) => a !== '--yes').join(' ');
+  } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard mode <auto|open|bypass> [为什么] | guard set <键> <JSON> [为什么]'); process.exit(1); }
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'guard_set', values, note }, 15_000);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log');
 }
