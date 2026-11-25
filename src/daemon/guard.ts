@@ -88,6 +88,22 @@ export class Guard {
     return now.getTime() - new Date(lastWakeTs).getTime() >= v.maxChiefSilenceHours * 3_600_000;
   }
 
+  // 巡航（接管）：不管有没有事发生，按用户此刻的注意状态定的间隔，身体主动叫醒心智一次。
+  // 从没醒过的归冷启动管；安静时段、预算用完、本小时已醒够时不算到期：到期了也叫不成，每拍挡一次只会刷屏
+  cruiseDue(ctx: GuardContext, lastWakeTs: string | null): boolean {
+    const v = this.values();
+    const every = v.cruiseEveryMin[ctx.attention];
+    if (!lastWakeTs || !every || every <= 0) return false;
+    if (this.inQuietHours(ctx.now, v) || ctx.dayTokensUsed >= v.dailyTokens || ctx.monthTokensUsed >= v.monthlyTokens || ctx.wakesThisHour >= v.maxChiefWakesPerHour) return false;
+    return ctx.now.getTime() - new Date(lastWakeTs).getTime() >= every * 60_000;
+  }
+
+  // daemon 重启（开发循环、崩溃重拉）距上次醒太近就不算事件：11-25 一次连着重启十几次，叫醒了十几次，白烧 4M token
+  restartIsNoise(now: Date, lastWakeTs: string | null): boolean {
+    const m = this.values().restartQuietMin;
+    return m > 0 && !!lastWakeTs && now.getTime() - new Date(lastWakeTs).getTime() < m * 60_000;
+  }
+
   maxNudgeTier(attention: Attention): number {
     return this.values().maxNudgeTierByAttention[attention];
   }

@@ -151,6 +151,8 @@ export interface GuardValues {
   maxUrgentWakesPerDay: number;
   maxNudgesPerDay: { 3: number; 4: number };
   maxNudgeTierByAttention: { focused: Nudge; gap: Nudge; away: Nudge };   // 第 4 档是兜底提醒，不受这条限制，只受每日一条
+  cruiseEveryMin: { focused: number; gap: number; away: number };   // 巡航：按用户此刻的注意状态，隔多少分钟身体主动叫醒心智一次；0 即这一档不巡航
+  restartQuietMin: number;          // 距上次醒不到这么多分钟的 daemon 重启不算事件、不叫醒心智；0 即每次重启都叫醒
   maxChiefSilenceHours: number;     // 超过这么久没醒，身体叫一次（§4.7 兜底心跳）
   maxToolCallsPerWake: number;      // 一次唤醒的工具调用上限
   minTrialDays: number;             // 新小目标的试用期长度（只记在目标上，不再限制改向）
@@ -174,6 +176,8 @@ export const DEFAULT_GUARD: GuardValues = {
   maxUrgentWakesPerDay: 6,
   maxNudgesPerDay: { 3: 3, 4: 1 },
   maxNudgeTierByAttention: { focused: 1, gap: 3, away: 3 },
+  cruiseEveryMin: { focused: 60, gap: 30, away: 20 },
+  restartQuietMin: 30,
   maxChiefSilenceHours: 6,
   maxToolCallsPerWake: 80,
   minTrialDays: 3,
