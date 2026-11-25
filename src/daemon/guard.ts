@@ -94,8 +94,14 @@ export class Guard {
     const v = this.values();
     const every = v.cruiseEveryMin[ctx.attention];
     if (!lastWakeTs || !every || every <= 0) return false;
-    if (this.inQuietHours(ctx.now, v) || ctx.dayTokensUsed >= v.dailyTokens || ctx.monthTokensUsed >= v.monthlyTokens || ctx.wakesThisHour >= v.maxChiefWakesPerHour) return false;
+    if (!this.canWakeNow(ctx)) return false;
     return ctx.now.getTime() - new Date(lastWakeTs).getTime() >= every * 60_000;
+  }
+
+  // 此刻叫得成心智吗：安静时段、预算用完、本小时已醒够都叫不成。身体主动叫之前先问一句，免得每拍被挡一次、刷屏
+  canWakeNow(ctx: GuardContext): boolean {
+    const v = this.values();
+    return !(this.inQuietHours(ctx.now, v) || ctx.dayTokensUsed >= v.dailyTokens || ctx.monthTokensUsed >= v.monthlyTokens || ctx.wakesThisHour >= v.maxChiefWakesPerHour);
   }
 
   // daemon 重启（开发循环、崩溃重拉）距上次醒太近就不算事件：11-25 一次连着重启十几次，叫醒了十几次，白烧 4M token
