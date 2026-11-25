@@ -35,7 +35,7 @@ import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type SpoolRequest, type SpoolSignal, type TellRequest } from './sources/spool.ts';
 import { SocketServer } from './socket.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
-import { DocSources } from './sources/docs.ts';
+import { DocSources, recentDocs } from './sources/docs.ts';
 import { LarkSources } from './sources/lark.ts';
 import { Workspace } from './workspace.ts';
 import { NudgeDeliverer } from './nudge.ts';
@@ -457,7 +457,7 @@ export class Daemon {
   private wakeContext(flags: WakeFlags, now: Date) {
     const lastTs = this.store.lastSettledWake()?.ts ?? this.store.lastWakeTs();
     return {
-      attention: this.attentionCache, repos: this.sources.snapshot(lastTs), goalReview: reviewGoals(this.store, now, this.guard.values()),
+      attention: this.attentionCache, repos: this.sources.snapshot(lastTs), docs: recentDocs(this.workspace, lastTs ? Date.parse(lastTs) : now.getTime() - 7 * 86_400_000), goalReview: reviewGoals(this.store, now, this.guard.values()),
       activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), lark: this.lark.snapshot(),
       // 整理时才算记忆的账与自省的账：平时心智要看就调 introspect
       memoryReview: flags.consolidation ? reviewMemory(this.store, now, this.workspace.roots) : null,
