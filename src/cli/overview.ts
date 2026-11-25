@@ -78,7 +78,7 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
   // 下次会醒
   const next = nextWake(store, now);
   L.push(`## 下次会醒`);
-  L.push(next ? `${localTime(new Date(next.at))}：${next.why}` : '（没有约醒：等信号或兜底心跳）');
+  L.push(next ? `${localTime(new Date(next.at))}：${next.why}` : '（没有约好的醒：身体会按你的状态定期巡航，有事发生时也会醒）');
   const mine = store.listTriggers({ state: 'active' }).filter((t) => t.by === 'chief' && isLive(t, now.getTime()));
   const kinds = groupBy(mine, (t) => whenKind(t));
   if (kinds.size) L.push(`心智约的触发器 ${mine.length} 条：${[...kinds.entries()].map(([k, v2]) => `${k} ${v2.length}`).join('、')}`);

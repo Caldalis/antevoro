@@ -82,7 +82,7 @@ export function ActivityView({ tab, detail, go }: { tab: string; detail: string 
 }
 
 function WakeRow({ wake, onClick }: { wake: WakeRecord; onClick: () => void }) {
-  const flags = [wake.urgent && '插队', wake.flags.consolidation && '每日整理', wake.flags.heartbeat && '太久没醒', wake.flags.bootstrap && '首次启动', wake.flags.rebuilt && '换了新线程'].filter(Boolean) as string[];
+  const flags = [wake.urgent && '插队', wake.flags.consolidation && '每日整理', wake.flags.cruise && '巡航', wake.flags.heartbeat && '太久没醒', wake.flags.bootstrap && '首次启动', wake.flags.rebuilt && '换了新线程'].filter(Boolean) as string[];
   return (
     <button type="button" onClick={onClick} className={ROW}>
       <span className="mt-0.5 w-24 shrink-0 text-xs tabular-nums text-mute">{clock(wake.ts)}</span>

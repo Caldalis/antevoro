@@ -10,7 +10,7 @@ export function OverviewView({ o, go, tell, draft, setDraft, onSay }: { o: Overv
   const byType = TYPE_ORDER.filter((t) => o.inbox.byType[t]).map((t) => `${TYPE_LABEL[t]} ${o.inbox.byType[t]}`).join('、');
   const attention = `${ATTENTION_LABEL[o.attention.state] ?? o.attention.state}${o.attention.idleMinutes !== null && o.attention.state !== 'focused' ? `，键鼠空闲 ${o.attention.idleMinutes} 分钟` : ''}`;
   const headline = o.halt ? '它停着，等你解除' : !o.daemon.up ? '它没在运行' : o.inbox.open ? `有 ${o.inbox.open} 件事等你拿主意` : '现在没有等你的事';
-  const next = o.halt || !o.daemon.up ? '' : o.chief.awake ? '它正在想' : o.nextWake ? `下次 ${clock(o.nextWake.at)} 醒（${until(o.nextWake.at)}）` : '有事发生时它会自己醒来';
+  const next = o.halt || !o.daemon.up ? '' : o.chief.awake ? '它正在想' : o.nextWake ? `下次 ${clock(o.nextWake.at)} 醒（${until(o.nextWake.at)}）` : '它会按你的状态定期巡航，有事发生时也会醒来';
 
   return (
     <div className="flex h-full flex-col">
@@ -42,7 +42,7 @@ export function OverviewView({ o, go, tell, draft, setDraft, onSay }: { o: Overv
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <Section title="此刻">
               <Line label="上次醒来">{o.chief.lastWake ? <>{clock(o.chief.lastWake.ts)} · {o.chief.awake ? '还在想' : ENDED_LABEL[o.chief.lastWake.endedWith ?? ''] ?? '被中断'}{o.chief.lastWake.outcome ? <span className="block text-mute">{o.chief.lastWake.outcome}</span> : null}</> : '还没醒过'}</Line>
-              <Line label="下次会醒">{o.nextWake ? <>{clock(o.nextWake.at)}（{until(o.nextWake.at)}）<span className="block text-mute">{o.nextWake.why}</span></> : '没有约好的时间：等有事发生，或太久没醒时自己醒一次'}</Line>
+              <Line label="下次会醒">{o.nextWake ? <>{clock(o.nextWake.at)}（{until(o.nextWake.at)}）<span className="block text-mute">{o.nextWake.why}</span></> : '没有约好的时间：它会按你的状态定期巡航，有事发生时也会醒'}</Line>
               {o.ceiling && <Line label="权限上限">{o.ceiling.level}{o.ceiling.until ? `，到 ${clock(o.ceiling.until)} 自动解除` : '，直到你解除'}</Line>}
               {o.pending.length > 0 && <Line label="排队等它">{o.pending.slice(0, 4).map((p) => <span key={p.reason} className="block">{p.reason}<span className="text-mute">（{p.tries ? `出错 ${p.tries} 次，${clock(p.notBefore)} 再试` : p.why || '节奏限制'}）</span></span>)}</Line>}
             </Section>
