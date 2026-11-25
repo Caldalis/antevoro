@@ -1,4 +1,5 @@
 import { motionOn } from './appearance.ts';
+import { cx } from './format.ts';
 
 // 品牌：标志是一个琥珀点加一个块状光标，字标是小写的 antevoro。形状取自 assets/ 里的封面，不另画。
 
@@ -18,13 +19,15 @@ export function Mark({ className }: { className?: string }) {
   );
 }
 
-// 只有图案：点和竖杠，没有方块。画布裁到图案本身，给侧栏这种小地方用；比例和 Mark 一样
+// 侧栏小标志：黑白粗框紧凑徽标，与官网顶栏一致
 export function Logo({ className }: { className?: string }) {
   return (
-    <svg viewBox="28 27 37 48" className={className} aria-hidden="true">
-      <circle cx="36.2" cy="35.6" r="8" fill="var(--brand)" />
-      <rect x="53" y="48.2" width="11.9" height="26.3" fill="var(--cursor)" />
-    </svg>
+    <span className={cx('inline-flex h-6 w-[1.875rem] items-center justify-center rounded-[5px] border-2 border-ink bg-hover text-ink', className)} aria-hidden="true">
+      <svg viewBox="24 22 50 56" className="h-4 w-[1.125rem]">
+        <circle cx="36.2" cy="35.6" r="8.5" fill="currentColor" />
+        <rect x="52.5" y="47.8" width="12.6" height="27.2" rx="1.5" fill="currentColor" />
+      </svg>
+    </span>
   );
 }
 

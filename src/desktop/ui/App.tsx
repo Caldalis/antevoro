@@ -92,8 +92,8 @@ function Shell() {
       <aside className="flex w-58 shrink-0 flex-col border-r border-line bg-panel">
         {/* 左上角留给红绿灯，标志在它下面一行 */}
         <div className="drag h-[46px] shrink-0" />
-        <div className="drag flex items-center gap-2 px-6 pb-4">
-          <Logo className="h-5 w-auto shrink-0" />
+        <div className="drag flex items-center gap-2.5 px-6 pb-4">
+          <Logo className="shrink-0" />
           <Wordmark className="h-[13px] text-ink" />
         </div>
         <div className="px-3">
