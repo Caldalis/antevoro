@@ -35,6 +35,7 @@ import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type SpoolRequest, type SpoolSignal, type TellRequest } from './sources/spool.ts';
 import { SocketServer } from './socket.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
+import { DocSources } from './sources/docs.ts';
 import { LarkSources } from './sources/lark.ts';
 import { Workspace } from './workspace.ts';
 import { NudgeDeliverer } from './nudge.ts';
@@ -107,6 +108,7 @@ export class Daemon {
   private spool: SpoolSource;
   private socket: SocketServer;
   private sources: WorkspaceSources;
+  private docSources: DocSources;
   private lark: LarkSources;
   private tickTimer: NodeJS.Timeout | null = null;
   private spoolTimer: NodeJS.Timeout | null = null;
@@ -156,6 +158,7 @@ export class Daemon {
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r).then((reply) => writeAtomic(join(repliesDir(join(this.home, 'spool')), `${r.id}.json`), JSON.stringify(reply))); });
     this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s), events: this.events, status: () => this.snapshot() });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
+    this.docSources = new DocSources(this.workspace, this.bus, this.log);
     this.lark = new LarkSources({ home: this.home, config: this.cfg.lark, store: this.store, bus: this.bus, log: this.log });
   }
 
@@ -198,6 +201,7 @@ export class Daemon {
     this.inbox.renderBadge();
     this.watchMemory();
     this.sources.start();
+    this.docSources.start();
     await this.perception.start();
     void this.lark.start().catch((e) => this.log(`[lark] start failed: ${e instanceof Error ? e.message : e}`));
     this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: firstRun ? 'antevoro 第一次启动' : 'daemon 重启了', salience: 2 });
@@ -208,7 +212,7 @@ export class Daemon {
     this.scheduleTick(1000);
   }
 
-  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => this.sources.noteLanded(repo), discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow(), refresh: (item: InboxItem) => this.refresher.refresh(item) }; }
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => { this.sources.noteLanded(repo); this.docSources.noteLanded(repo); }, discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow(), refresh: (item: InboxItem) => this.refresher.refresh(item) }; }
 
   // 给 socket 的 status / subscribe：壳一连上就能画
   private snapshot(): Record<string, unknown> {
@@ -311,6 +315,7 @@ export class Daemon {
     this.socket.stop();
     this.perception.stop();
     this.sources.stop();
+    this.docSources.stop();
     this.appServer?.stop();
     this.store.close();
     this.log('[daemon] stopped');
@@ -495,6 +500,7 @@ export class Daemon {
     if (gap > SLEEP_GAP_MS) this.onSystemWake(gap - TICK_MS, '拍间隔');
     try {
       this.sources.poll();
+      this.docSources.poll();
       this.perception.poll(now);
       void this.lark.poll(now).catch((e) => this.log(`[lark] poll failed: ${e instanceof Error ? e.message : e}`));
       const signals = this.bus.drain();

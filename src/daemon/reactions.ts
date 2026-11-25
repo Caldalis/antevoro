@@ -151,6 +151,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       if (recipe.kind === 'fs.apply') deps.discardCopy?.(recipe.from);
       bumpRecord(store, item.goalId, 'Y', now);
       if ('repo' in recipe) deps.onLanded?.(recipe.repo);
+      if (recipe.kind === 'fs.apply') deps.onLanded?.(recipe.to);
       const granted = nod === 'user' && need && item.capability ? grantOnNod(store, item.goalId, item.capability, need, `用户对「${item.title.slice(0, 40)}」点了头`, now) : [];
       return { ok: true, detail: `已落地，${followed?.ok && followed.note ? `${followed.note}；` : ''}${r.detail}；后置条件：${r.postcondition}。${r.undo ? '撤销：antevoro undo' : '无撤销'}${granted.length ? `。你点了头，等级跟着升：${granted.join('，')}` : ''}` };
     }
