@@ -11,14 +11,30 @@ const SKIP_DIR = /^(\.|node_modules$|target$|dist$|build$|vendor$|__pycache__$|L
 const SCAN_DEPTH = 2;
 const RESCAN_MS = 10 * 60_000;
 
+const normalize = (roots: string[]): string[] => [...new Set(roots.map((r) => resolve(r)))];
+
 export class Workspace {
-  readonly roots: string[];
+  private list: string[];
   private cache: RepoInfo[] | null = null;
   private scannedAt = 0;
 
   constructor(roots: string[]) {
-    this.roots = [...new Set(roots.map((r) => resolve(r)))];
+    this.list = normalize(roots);
   }
+
+  // 返回副本：外面改不动它，要改走 setRoots、addRoot
+  get roots(): string[] { return [...this.list]; }
+
+  // 热加载（加目录、改配置不用重启）：范围变了才清掉仓库缓存，监听与摘要下一拍按新范围走。返回有没有变
+  setRoots(roots: string[]): boolean {
+    const next = normalize(roots);
+    if (next.length === this.list.length && next.every((r, i) => r === this.list[i])) return false;
+    this.list = next;
+    this.cache = null;
+    return true;
+  }
+
+  addRoot(path: string): boolean { return this.setRoots([...this.list, path]); }
 
   // 路径在某个 root 之内（含 root 本身）
   contains(path: string): boolean {
