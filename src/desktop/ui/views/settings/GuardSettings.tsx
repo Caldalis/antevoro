@@ -5,6 +5,7 @@ import { useToast } from '../../overlays.tsx';
 import { CEILING_HELP, CEILING_LABEL, clock, cx } from '../../format.ts';
 import { SaveBar, useConfigDraft, useGuardDraft, RestartHint, type GuardDraft } from './common.tsx';
 import type { GuardValues, Level } from '../../../api.ts';
+import { TRUST_LABEL } from '../../../../shared/trust.ts';
 
 // 权限上限、节奏与预算、提醒：守卫值立刻生效，配置文件需重启生效。提醒页合并为单一保存条避免双浮条冲突。
 
@@ -58,6 +59,7 @@ export function CeilingSettings() {
   };
   return (
     <Section title="权限上限" hint="一个总开关：不管哪个目标、哪类动作，它被信任的程度都不超过这一档。刚开始用、或者想让它只看不动的时候设上。上限压着的动作，你点了同意也不会落地。">
+      {active && g.values.trustMode !== 'auto' && <div className="mb-3"><Notice tone="warn" title="这条上限现在暂停着">权限模式是{TRUST_LABEL[g.values.trustMode]}，上限不生效；切回自动后恢复。</Notice></div>}
       {active
         ? <Notice tone="warn" title={`现在的上限：${CEILING_LABEL[current as Level] ?? current}`} action={<Button small busy={busy} onClick={() => void apply({ authorityCeiling: '', authorityCeilingUntil: '' }, '在桌面端解除')}>解除上限</Button>}>{until ? `到 ${clock(until)} 自动解除` : '一直有效，直到你解除'}</Notice>
         : <Notice tone="neutral" title="现在没有上限">每个目标按它自己的等级来。</Notice>}

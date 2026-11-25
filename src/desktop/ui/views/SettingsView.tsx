@@ -2,6 +2,7 @@ import { PageHeader } from '../components.tsx';
 import { cx } from '../format.ts';
 import { AppearanceSettings } from './settings/AppearanceSettings.tsx';
 import { CeilingSettings, NudgeSettings, RhythmSettings } from './settings/GuardSettings.tsx';
+import { TrustSettings } from './settings/TrustSettings.tsx';
 import { LarkSettings, ModelSettings, PerceptionSettings, ReachSettings, WebSettings, WorkspaceSettings } from './settings/ConfigSettings.tsx';
 import { SecretSettings, ServiceSettings } from './settings/SystemSettings.tsx';
 
@@ -21,6 +22,7 @@ const GROUPS: Array<{ title: string; items: Array<{ id: string; label: string }>
   {
     title: '边界',
     items: [
+      { id: 'trust', label: '权限模式' },
       { id: 'ceiling', label: '权限上限' },
       { id: 'rhythm', label: '节奏与预算' },
       { id: 'nudge', label: '提醒' },
@@ -76,6 +78,7 @@ export function SettingsView({ section, go }: { section: string; go: (to: string
             {current.id === 'secrets' && <SecretSettings go={go} />}
             {current.id === 'models' && <ModelSettings />}
             {current.id === 'workspace' && <WorkspaceSettings go={go} />}
+            {current.id === 'trust' && <TrustSettings />}
             {current.id === 'ceiling' && <CeilingSettings />}
             {current.id === 'rhythm' && <RhythmSettings />}
             {current.id === 'nudge' && <NudgeSettings />}
