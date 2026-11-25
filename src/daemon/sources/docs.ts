@@ -124,6 +124,9 @@ export class DocSources {
   // 每拍调一次，真正重扫最多每分钟一次（列目录要碰盘）
   poll(): void { this.sync(false); }
 
+  // 工作区范围刚变了：不等一分钟，立刻按新范围重扫
+  resync(): void { this.sync(true); }
+
   watching(): DocTarget[] {
     return [...this.sources.values()].map((s) => ({ dir: s.dir, recursive: s.recursive })).sort((a, b) => a.dir.localeCompare(b.dir));
   }

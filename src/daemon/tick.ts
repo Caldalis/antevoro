@@ -38,6 +38,7 @@ import { WorkspaceSources } from './sources/workspace.ts';
 import { DocSources, recentDocs } from './sources/docs.ts';
 import { LarkSources } from './sources/lark.ts';
 import { Workspace } from './workspace.ts';
+import { reloadWorkspaceRoots } from './workspace-reload.ts';
 import { NudgeDeliverer } from './nudge.ts';
 import { Refresher } from './refresh.ts';
 import { Waker } from './waker.ts';
@@ -113,6 +114,8 @@ export class Daemon {
   private tickTimer: NodeJS.Timeout | null = null;
   private spoolTimer: NodeJS.Timeout | null = null;
   private memWatcher: FSWatcher | null = null;
+  private cfgWatcher: FSWatcher | null = null;
+  private fallbackRoots: string[];
   private waker: Waker;                    // 把叫醒心智的原因送到心智手里：门禁、排队、出错补跑、给等回音的人答复
   private restarting = false;
   private stopped = false;
@@ -126,6 +129,7 @@ export class Daemon {
     this.cfg = opts.config;
     this.home = opts.config.home;
     this.workspace = new Workspace(opts.workspaceRoots);
+    this.fallbackRoots = opts.workspaceRoots;
     this.log = opts.log ?? ((l) => console.log(l));
     setHandNetworkPolicy({ proxy: this.cfg.hands.networkProxy, unixSockets: this.cfg.hands.allowUnixSockets });
     this.store = new Store(join(this.home, 'store.sqlite'));
@@ -200,6 +204,7 @@ export class Daemon {
     this.memory.renderViews();
     this.inbox.renderBadge();
     this.watchMemory();
+    this.watchConfig();
     this.sources.start();
     this.docSources.start();
     await this.perception.start();
@@ -312,6 +317,7 @@ export class Daemon {
     if (this.tickTimer) clearTimeout(this.tickTimer);
     if (this.spoolTimer) clearInterval(this.spoolTimer);
     this.memWatcher?.close();
+    this.cfgWatcher?.close();
     this.socket.stop();
     this.perception.stop();
     this.sources.stop();
@@ -445,6 +451,30 @@ export class Daemon {
     } catch (e) {
       this.log(`[daemon] cannot watch memory dir: ${e instanceof Error ? e.message : e}`);
     }
+  }
+
+  // 设置页或手改 config.toml 后工作区立刻生效，不用重启；只管 [workspaces] roots，其余配置仍要重启
+  private watchConfig(): void {
+    let timer: NodeJS.Timeout | null = null;
+    try {
+      this.cfgWatcher = watch(this.home, (_e, name) => {
+        if (name !== 'config.toml') return;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => this.reloadWorkspace(), 1000);
+      });
+    } catch (e) {
+      this.log(`[daemon] cannot watch config: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
+  private reloadWorkspace(): void {
+    const r = reloadWorkspaceRoots(this.workspace, this.home, this.fallbackRoots);
+    if (r.error) { this.log(`[daemon] workspace reload skipped: ${r.error}`); return; }
+    if (!r.changed) return;
+    this.log(`[daemon] workspace reloaded: ${this.workspace.describe()}`);
+    this.sources.poll();
+    this.docSources.resync();
+    this.bus.emit({ id: `ws-${Date.now()}`, ts: new Date().toISOString(), source: 'user', type: 'user.configured', summary: `工作区范围改了（这是在调设置，不是在给你的做法反馈）：${this.workspace.describe()}`, salience: 1 });
   }
 
   private scheduleTick(ms: number): void {
