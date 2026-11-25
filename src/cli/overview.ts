@@ -1,12 +1,14 @@
 import type { Store } from '../store/repo.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
-import type { Goal, Trigger } from '../shared/types.ts';
+import type { Attention, Goal, GuardValues, Trigger } from '../shared/types.ts';
 import { Guard } from '../daemon/guard.ts';
 import { readHalt } from '../daemon/halt.ts';
 import { describeCeiling } from '../daemon/record.ts';
 import { computeMetrics } from '../daemon/metrics.ts';
 import { isLive, nextDue, parseDuration } from '../daemon/triggers.ts';
 import { Workspace } from '../daemon/workspace.ts';
+import { deriveAttention } from '../daemon/attention.ts';
+import { readLark, readPerception } from './status.ts';
 import { localTime, humanMs } from '../shared/time.ts';
 
 // antevoro overview（2026-11-17，架构 §13 阶段 II 列的"总览页"）：一页看完它的状态、目标、手、收件箱、账。
@@ -76,7 +78,8 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
   L.push('');
 
   // 下次会醒
-  const next = nextWake(store, now);
+  const attention = deriveAttention(store, now, readPerception(cfg.home), !!readLark(cfg.home)?.meetings.active).state;
+  const next = nextWake(store, now, halt ? null : cruiseOf(v, attention));
   L.push(`## 下次会醒`);
   L.push(next ? `${localTime(new Date(next.at))}：${next.why}` : '（没有约好的醒：身体会按你的状态定期巡航，有事发生时也会醒）');
   const mine = store.listTriggers({ state: 'active' }).filter((t) => t.by === 'chief' && isLive(t, now.getTime()));
@@ -99,8 +102,14 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
   return L.join('\n');
 }
 
-export function nextWake(store: Store, now: Date): { at: number; why: string } | null {
+// 巡航的下一次：上次醒的时刻加按用户此刻的状态定的间隔；已经到期的这一拍就会叫（身体每 30 秒一拍）。这一档关了巡航、或从没醒过就没有
+export const cruiseOf = (v: GuardValues, state: Attention): { everyMin: number; state: Attention } => ({ everyMin: v.cruiseEveryMin[state], state });
+const STATE_WORD: Record<Attention, string> = { focused: '在专注', gap: '有空档', away: '不在电脑前' };
+
+export function nextWake(store: Store, now: Date, cruise: { everyMin: number; state: Attention } | null = null): { at: number; why: string } | null {
   const out: Array<{ at: number; why: string }> = [];
+  const last = store.lastWakeTs();
+  if (cruise && cruise.everyMin > 0 && last) out.push({ at: Math.max(new Date(last).getTime() + cruise.everyMin * 60_000, now.getTime() + 30_000), why: `巡航：你${STATE_WORD[cruise.state]}时每 ${cruise.everyMin} 分钟看一次` });
   for (const t of store.listTriggers({ state: 'active' })) {
     if (!isLive(t, now.getTime())) continue;
     const when = t.when;

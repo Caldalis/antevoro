@@ -18,7 +18,7 @@ import { listReplays, renderReplay } from '../../daemon/replay/index.ts';
 import { listSecrets } from '../../daemon/secrets.ts';
 import * as launchd from '../../daemon/launchd.ts';
 import { readPerception, describePerception, readLark, describeLark } from '../../cli/status.ts';
-import { nextWake } from '../../cli/overview.ts';
+import { nextWake, cruiseOf } from '../../cli/overview.ts';
 import { collectChecks } from '../../cli/doctor.ts';
 import { renderWebCall } from '../../cli/web.ts';
 import type { WebData, WebCallView } from '../api.ts';
@@ -95,7 +95,7 @@ export class Queries {
       const published = open.filter((i) => i.status === 'published');
       const byType: Overview['inbox']['byType'] = {};
       for (const i of published) byType[i.type] = (byType[i.type] ?? 0) + 1;
-      const next = nextWake(store, now);
+      const next = nextWake(store, now, halt ? null : cruiseOf(v, attention.state));
       const m = computeMetrics(store, new Date(now.getTime() - 7 * 86_400_000).toISOString(), now.toISOString());
       const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');
       return {
