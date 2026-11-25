@@ -288,7 +288,7 @@ export interface WakeRecord {
   ts: string;
   reason: unknown;
   urgent: boolean;
-  flags: { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean };
+  flags: { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean };
   selfNote: string | null;
   tokens: number | null;
   durationMs: number | null;

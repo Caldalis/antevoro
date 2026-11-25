@@ -117,6 +117,7 @@ export function wakeCause(w: WakeRecord): string {
   if (w.endedWith === 'error') return '出错结束';
   if (f.consolidation) return '每日整理';
   if (f.bootstrap) return '冷启动';
+  if (f.cruise) return '巡航';
   if (f.heartbeat) return '兜底心跳';
   const reasons = Array.isArray(w.reason) ? (w.reason as unknown[]).map(String) : [String(w.reason ?? '')];
   const text = reasons.join('；');

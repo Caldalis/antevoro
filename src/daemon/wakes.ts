@@ -1,4 +1,5 @@
-import type { Signal } from '../shared/types.ts';
+import type { Signal, Attention } from '../shared/types.ts';
+import type { Guard, GuardContext } from './guard.ts';
 import type { TriggerMatch } from './triggers.ts';
 
 // 内建唤醒：闭合清单（architecture-v3 §4.7，D56）。加一条要加一条 D。
@@ -27,5 +28,16 @@ export function matchBuiltinWakes(signals: Signal[]): TriggerMatch[] {
 }
 
 export const HEARTBEAT: TriggerMatch = { triggerId: 'builtin:heartbeat', reason: '太久没醒，身体确认一下你还在', deliver: 'chief', coalesceMs: 0, salience: 1 };
+
+// 巡航（接管）：按用户的注意状态定的间隔，不管有没有事发生，身体主动叫醒心智一次（Guard.cruiseDue）。原因里带着距上次醒多久和他此刻的状态
+export const CRUISE: TriggerMatch = { triggerId: 'builtin:cruise', reason: '巡航', deliver: 'chief', coalesceMs: 0, salience: 1 };
+const ATTENTION_WORD: Record<Attention, string> = { focused: '在专注', gap: '有空档', away: '不在电脑前' };
+export const cruiseMatch = (attention: Attention, sinceMin: number): TriggerMatch => ({ ...CRUISE, reason: `巡航：距上次醒 ${sinceMin} 分钟，用户此刻${ATTENTION_WORD[attention]}` });
+
+// 没有别的原因叫醒时身体自己判的唤醒：巡航到期先巡航，否则看 6 小时心跳。紧急停止中不巡航（心跳照旧到点，由闸门挡下并记一笔）
+export function idleWake(guard: Pick<Guard, 'cruiseDue' | 'heartbeatDue'>, ctx: GuardContext, lastWakeTs: string | null, halted: boolean): TriggerMatch | null {
+  if (!halted && lastWakeTs && guard.cruiseDue(ctx, lastWakeTs)) return cruiseMatch(ctx.attention, Math.round((ctx.now.getTime() - new Date(lastWakeTs).getTime()) / 60_000));
+  return guard.heartbeatDue(ctx.now, lastWakeTs) ? HEARTBEAT : null;
+}
 
 export const isBuiltin = (triggerId: string): boolean => triggerId.startsWith('builtin:');

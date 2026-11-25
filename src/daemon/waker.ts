@@ -10,7 +10,7 @@ import { Outage } from './outage.ts';
 import { PendingWakes, URGENT_RETRY_MS, type WakeBatch } from './pending.ts';
 import { Tells, summarizeWake } from './tell.ts';
 import { announceOutage, clearOutage, announceBudgetStop, announceGiveUp } from './announce.ts';
-import { HEARTBEAT, isBuiltin } from './wakes.ts';
+import { HEARTBEAT, CRUISE, isBuiltin } from './wakes.ts';
 import { usesLatch } from './triggers.ts';
 import { BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from './init.ts';
 
@@ -169,6 +169,7 @@ export class Waker {
           bootstrap: batch.triggers.includes(BOOTSTRAP_TRIGGER_ID),
           consolidation: batch.triggers.includes(CONSOLIDATION_TRIGGER_ID),
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
+          cruise: batch.triggers.includes(CRUISE.triggerId),
           urgent,
         };
         // 整理去重：今天已经成功整理过一次，排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）。同一批里别的原因照常叫醒
@@ -192,7 +193,7 @@ export class Waker {
           this.pending.fly(batch, now);
           this.tells.carried(said);
           // 现场在真正醒来时现取：被限流推迟过的唤醒看到的是醒来那一刻，不是当初触发那一刻
-          const framing = await this.d.framing(batch.triggers, now, !!flags.heartbeat).catch((e: unknown) => { this.d.log(`[daemon] framing failed: ${e instanceof Error ? e.message : e}`); return []; });
+          const framing = await this.d.framing(batch.triggers, now, !!(flags.heartbeat || flags.cruise)).catch((e: unknown) => { this.d.log(`[daemon] framing failed: ${e instanceof Error ? e.message : e}`); return []; });
           await chief.wake({ ...this.d.context(flags, now), reasons: attached ? [...batch.reasons, TELL_WAITING] : batch.reasons, flags, guardCtx, terminalAttached: attached, ...(framing.length ? { framing } : {}) });
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
