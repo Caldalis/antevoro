@@ -82,7 +82,7 @@ export function RhythmSettings() {
   const g = useGuardDraft();
   if (g.loading || !g.values) return <Loading />;
   const quiet = g.get('quietHours');
-  const n = (key: 'maxChiefWakesPerHour' | 'maxUrgentWakesPerDay' | 'maxChiefSilenceHours' | 'maxToolCallsPerWake' | 'maxCandidatesPerDay' | 'minTrialDays' | 'handStallMinutes' | 'handMaxHours' | 'restartQuietMin', min: number, max: number) => <NumberInput value={g.get(key)} min={min} max={max} onChange={(v) => g.set(key, Math.round(v))} />;
+  const n = (key: 'maxChiefWakesPerHour' | 'maxUrgentWakesPerDay' | 'maxChiefSilenceHours' | 'maxToolCallsPerWake' | 'maxCandidatesPerDay' | 'minTrialDays' | 'handStallMinutes' | 'handMaxHours' | 'restartQuietMin' | 'settleWakeMin', min: number, max: number) => <NumberInput value={g.get(key)} min={min} max={max} onChange={(v) => g.set(key, Math.round(v))} />;
   return (
     <>
       <Section title="什么时候可以醒" hint="有事发生、到了约好的时间、或到了巡航的间隔，它就醒来想一次。">
@@ -102,6 +102,7 @@ export function RhythmSettings() {
         <Row label="每天最多插队几次" hint="你说话、你的反应这类急事可以不排队，一天这么多次">{n('maxUrgentWakesPerDay', 0, 100)}</Row>
         <Row stack label="巡航：隔多久主动醒一次" hint="分钟，0 即这一档不巡航。不管有没有事发生，它按你此刻的状态隔这么久主动看一眼、备点东西：你不在时放手做，你在用电脑时也做，只是不抢键鼠和焦点。"><Triple g={g} field="cruiseEveryMin" min={0} max={1440} /></Row>
         <Row label="重启后多久内不叫醒" hint="分钟。刚醒过不久就重启（比如你在改它）不算事件；0 即每次重启都叫醒">{n('restartQuietMin', 0, 240)}</Row>
+        <Row label="你停手后多久叫醒它" hint="分钟。你的文件改动或提交停下来这么久，它醒一次，趁一段活干完备东西；0 即不看">{n('settleWakeMin', 0, 240)}</Row>
         <Row label="太久没醒就自己醒一次" hint="小时。确认它还在、没有漏掉什么">{n('maxChiefSilenceHours', 1, 168)}</Row>
         <Row label="每天整理的时刻" hint="它每天整理一次记忆和账，挑你不在的时候"><TimeInput value={g.get('consolidationAt')} onChange={(v) => g.set('consolidationAt', v)} /></Row>
       </Section>
