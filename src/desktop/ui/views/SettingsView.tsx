@@ -1,39 +1,38 @@
 import { PageHeader } from '../components.tsx';
 import { cx } from '../format.ts';
-import { IconBell, IconClock, IconCompass, IconCpu, IconEye, IconFolder, IconGlobe, IconKey, IconMessage, IconPalette, IconPower, IconShield } from '../icons.tsx';
 import { AppearanceSettings } from './settings/AppearanceSettings.tsx';
 import { CeilingSettings, NudgeSettings, RhythmSettings } from './settings/GuardSettings.tsx';
 import { LarkSettings, ModelSettings, PerceptionSettings, ReachSettings, WebSettings, WorkspaceSettings } from './settings/ConfigSettings.tsx';
 import { SecretSettings, ServiceSettings } from './settings/SystemSettings.tsx';
 
-// 设置：固定像素宽的轻量分组栏，带极简线性图标，避免与外侧栏产生压迫感。
+// 设置：二级分组保持纯净文字排版，避免与外侧主导航并排堆叠双列图标。
 
-const GROUPS: Array<{ title: string; items: Array<{ id: string; label: string; Icon: typeof IconPalette }> }> = [
+const GROUPS: Array<{ title: string; items: Array<{ id: string; label: string }> }> = [
   {
     title: '基本',
     items: [
-      { id: 'appearance', label: '外观', Icon: IconPalette },
-      { id: 'service', label: '运行', Icon: IconPower },
-      { id: 'secrets', label: '密钥', Icon: IconKey },
-      { id: 'models', label: '模型', Icon: IconCpu },
-      { id: 'workspace', label: '工作区', Icon: IconFolder },
+      { id: 'appearance', label: '外观' },
+      { id: 'service', label: '运行' },
+      { id: 'secrets', label: '密钥' },
+      { id: 'models', label: '模型' },
+      { id: 'workspace', label: '工作区' },
     ],
   },
   {
     title: '边界',
     items: [
-      { id: 'ceiling', label: '权限上限', Icon: IconShield },
-      { id: 'rhythm', label: '节奏与预算', Icon: IconClock },
-      { id: 'nudge', label: '提醒', Icon: IconBell },
-      { id: 'reach', label: '执行范围', Icon: IconCompass },
+      { id: 'ceiling', label: '权限上限' },
+      { id: 'rhythm', label: '节奏与预算' },
+      { id: 'nudge', label: '提醒' },
+      { id: 'reach', label: '执行范围' },
     ],
   },
   {
     title: '信号',
     items: [
-      { id: 'perception', label: '感知', Icon: IconEye },
-      { id: 'web', label: '联网', Icon: IconGlobe },
-      { id: 'lark', label: '飞书', Icon: IconMessage },
+      { id: 'perception', label: '感知' },
+      { id: 'web', label: '联网' },
+      { id: 'lark', label: '飞书' },
     ],
   },
 ];
@@ -45,13 +44,12 @@ export function SettingsView({ section, go }: { section: string; go: (to: string
     <div className="flex h-full flex-col">
       <PageHeader title="设置"><div className="text-xs text-mute">{current.label}</div></PageHeader>
       <div className="flex min-h-0 flex-1">
-        <nav className="w-[172px] shrink-0 overflow-auto border-r border-line bg-paper/55 px-2.5 py-3">
+        <nav className="w-[164px] shrink-0 overflow-auto border-r border-line bg-paper/55 px-2.5 py-3.5">
           {GROUPS.map((g) => (
             <div key={g.title} className="mb-4 space-y-0.5 last:mb-0">
-              <div className="px-2.5 pb-1 text-2xs font-medium text-faint">{g.title}</div>
+              <div className="px-3 pb-1 text-2xs font-medium text-faint">{g.title}</div>
               {g.items.map((i) => {
                 const active = current.id === i.id;
-                const Icon = i.Icon;
                 return (
                   <button
                     key={i.id}
@@ -59,11 +57,10 @@ export function SettingsView({ section, go }: { section: string; go: (to: string
                     onClick={() => go(`settings/${i.id}`)}
                     aria-current={active ? 'page' : undefined}
                     className={cx(
-                      'no-drag group flex h-8 w-full items-center gap-2 rounded-xl px-2.5 text-left text-sm transition-[background-color,color,box-shadow] duration-150',
+                      'no-drag relative flex h-8 w-full items-center rounded-xl px-3 text-left text-sm transition-[background-color,color,box-shadow] duration-150',
                       active ? 'bg-raise font-medium text-ink shadow-xs ring-1 ring-line' : 'text-ink-soft hover:bg-hover hover:text-ink active:bg-press',
                     )}
                   >
-                    <Icon size={14} className={cx('shrink-0 transition-colors', active ? 'text-ink' : 'text-mute group-hover:text-ink-soft')} />
                     <span className="truncate">{i.label}</span>
                   </button>
                 );

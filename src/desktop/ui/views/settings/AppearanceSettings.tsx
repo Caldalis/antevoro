@@ -31,21 +31,11 @@ export function AppearanceSettings() {
                     active ? 'border-accent ring-1 ring-accent' : 'border-line hover:border-line-strong',
                   )}
                 >
-                  {/* 用该风格自身的 CSS 变量画一张真实缩略界面，深浅模式自动跟随 */}
-                  <div data-palette={item.value} className="flex h-12 w-full bg-paper">
-                    <div className="flex w-[32%] flex-col gap-1 border-r border-line bg-panel p-1.5">
-                      <span className="h-1.5 w-4 rounded-full bg-ink/70" />
-                      <span className="h-1 w-full rounded-full bg-ink/15" />
-                      <span className="h-1 w-3/4 rounded-full bg-ink/10" />
-                    </div>
-                    <div className="flex flex-1 flex-col gap-1.5 p-1.5">
-                      <div className="flex items-center gap-1">
-                        <span className="size-1.5 rounded-full bg-brand" />
-                        <span className="h-1.5 w-8 rounded-full bg-ink/60" />
-                      </div>
-                      <div className="flex-1 rounded-md border border-line bg-raise p-1">
-                        <span className="block h-1 w-2/3 rounded-full bg-ink/25" />
-                      </div>
+                  {/* 用该风格自身的双色底色拼接展示真实色温，简洁直观 */}
+                  <div data-palette={item.value} className="relative flex h-10 w-full bg-paper">
+                    <div className="w-[36%] border-r border-line bg-panel" />
+                    <div className="flex flex-1 items-center justify-end pr-2.5">
+                      <span className="size-2 rounded-full bg-ink/25" />
                     </div>
                   </div>
                   <div className="flex items-center justify-between gap-1 border-t border-line bg-raise px-2.5 py-1.5">

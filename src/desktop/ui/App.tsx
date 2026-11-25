@@ -241,7 +241,7 @@ function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
             : 'text-ink-soft hover:bg-hover hover:text-ink active:bg-press',
       )}
     >
-      <Icon size={15} className={cx('shrink-0 transition-colors', active ? 'text-ink' : 'text-mute group-hover:text-ink-soft')} />
+      <Icon size={16} className={cx('shrink-0 transition-colors', active ? 'text-ink' : 'text-mute/90 group-hover:text-ink-soft')} />
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {count > 0
         ? <span className="min-w-5 rounded-full bg-accent px-1.5 text-center text-2xs font-semibold leading-5 tabular-nums text-accent-ink">{count}</span>
