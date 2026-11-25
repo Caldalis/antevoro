@@ -212,11 +212,6 @@ function Shell() {
   );
 }
 
-// 轻量事件桥：让子视图无需层层透传即可拉起“对它说一句”并预填文本
-export function openTell(prefill?: string): void {
-  window.dispatchEvent(new CustomEvent('antevoro:tell', { detail: prefill }));
-}
-
 function TellBridge({ onOpen }: { onOpen: (prefill?: string) => void }) {
   useEffect(() => {
     const handler = (e: Event) => onOpen((e as CustomEvent<string | undefined>).detail);

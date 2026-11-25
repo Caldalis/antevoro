@@ -4,6 +4,7 @@ import { useQuery, useUnsaved } from '../hooks.ts';
 import { Badge, Button, Empty, Label, ListInput, Loading, Notice, Page, Section, Select, TextInput } from '../components.tsx';
 import { Dialog, useToast } from '../overlays.tsx';
 import { CAPABILITIES, CAPABILITY_LABEL, GOAL_STATE_LABEL, LEVELS, LEVEL_HELP, LEVEL_LABEL, clock, cx, plainDetail } from '../format.ts';
+import { IconPause, IconPlay, IconTarget } from '../icons.tsx';
 import type { ActionResult, Capability, CeilingView, Goal, Level } from '../../api.ts';
 
 // 目标：你立的总目标、它拆出来的小目标，以及每个目标在每类动作上被信任到哪一步。
@@ -42,9 +43,9 @@ export function GoalsView() {
         </div>
       </Section>
 
-      {!live.length && <Empty title="还没有目标">立一个总目标，它才知道该为你做什么。</Empty>}
+      {!live.length && <Empty icon={<IconTarget size={20} />} title="还没有目标">立一个总目标，它才知道该为你做什么。</Empty>}
       {(tops.length > 0 || orphans.length > 0) && (
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           {tops.map((t) => <GoalCard key={t.id} goal={t} kids={smalls.filter((s) => s.serves.includes(t.id))} ceiling={q.data?.ceiling ?? null} report={report} />)}
           {orphans.map((s) => <GoalCard key={s.id} goal={s} kids={[]} ceiling={q.data?.ceiling ?? null} report={report} />)}
         </div>
@@ -53,8 +54,8 @@ export function GoalsView() {
       {old.length > 0 && (
         <Section title={`已结束的目标 ${old.length}`} actions={<Button small variant="ghost" onClick={() => setShowOld(!showOld)}>{showOld ? '收起' : '展开'}</Button>} flush>
           {showOld
-            ? old.map((g) => <div key={g.id} className="flex items-center gap-3 border-b border-line px-4 py-2.5 last:border-b-0"><Badge>{GOAL_STATE_LABEL[g.state] ?? g.state}</Badge><span className="selectable min-w-0 flex-1 truncate text-sm text-ink-soft">{g.statement}</span><Tally goal={g} /></div>)
-            : <div className="px-4 py-2.5 text-sm text-mute">归档和完成的目标收在这里，记录和战绩都留着。</div>}
+            ? old.map((g) => <div key={g.id} className="flex items-center gap-3 border-b border-line px-5 py-3 last:border-b-0"><Badge>{GOAL_STATE_LABEL[g.state] ?? g.state}</Badge><span className="selectable min-w-0 flex-1 truncate text-sm text-ink-soft">{g.statement}</span><Tally goal={g} /></div>)
+            : <div className="px-5 py-3 text-sm text-mute">归档和完成的目标收在这里，记录和战绩都留着。</div>}
         </Section>
       )}
     </Page>
@@ -67,29 +68,45 @@ function Tally({ goal }: { goal: Goal }) {
 }
 
 function GoalCard({ goal, kids, ceiling, report }: { goal: Goal; kids: Goal[]; ceiling: CeilingView | null; report: Report }) {
+  const toast = useToast();
   const [panel, setPanel] = useState<'authority' | 'history' | null>(null);
   const [archive, setArchive] = useState<Goal | null>(null);
-  // 权限的草稿放在卡片上：切去看变更记录再切回来，改到一半的东西还在
+  const [toggling, setToggling] = useState(false);
   const [draft, setDraft] = useState<Draft>({});
   const dirty = Object.keys(draft).length > 0;
   useUnsaved(dirty);
+
+  const togglePause = async () => {
+    const next = goal.state === 'paused' ? 'active' : 'paused';
+    setToggling(true);
+    try { report(await call('goals.patch', { goalId: goal.id, state: next, note: next === 'paused' ? '在桌面端暂停' : '在桌面端恢复' }), next === 'paused' ? '目标已暂停' : '目标已恢复'); } catch (e) { toast({ tone: 'bad', title: '没有更新', detail: (e as Error).message }); }
+    setToggling(false);
+  };
+
   const tab = (id: 'authority' | 'history', label: string) => (
-    <button type="button" onClick={() => setPanel(panel === id ? null : id)} aria-expanded={panel === id} className={cx('no-drag h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150', panel === id ? 'bg-fill text-ink' : 'text-mute hover:bg-hover hover:text-ink active:bg-press')}>{label}</button>
+    <button type="button" onClick={() => setPanel(panel === id ? null : id)} aria-expanded={panel === id} className={cx('no-drag h-7 rounded-lg px-2.5 text-xs font-medium transition-colors duration-150', panel === id ? 'bg-fill text-ink' : 'text-mute hover:bg-hover hover:text-ink active:bg-press')}>{label}</button>
   );
+
   return (
-    <section className="overflow-hidden rounded-xl border border-line bg-raise">
-      <div className="px-5 pb-3 pt-4">
-        <div className="flex items-center gap-2 text-xs text-mute">
-          <span className="font-medium text-ink-soft">{goal.kind === 'top' ? '总目标' : '小目标'}</span>
-          <span>· {GOAL_STATE_LABEL[goal.state] ?? goal.state}</span>
-          {goal.by === 'system' && <span>· 默认</span>}
+    <section className={cx('rounded-2xl border border-line bg-raise shadow-card', goal.state === 'paused' && 'opacity-80')}>
+      <div className="px-5 pb-3.5 pt-4">
+        <div className="flex flex-wrap items-center gap-2 text-xs text-mute">
+          <Badge tone={goal.state === 'paused' ? 'warn' : 'neutral'}>{goal.kind === 'top' ? '总目标' : '小目标'} · {GOAL_STATE_LABEL[goal.state] ?? goal.state}</Badge>
+          {goal.by === 'system' && <span>默认</span>}
           <span className="ml-auto"><Tally goal={goal} /></span>
         </div>
-        <div className="selectable mt-1.5 text-lg font-semibold leading-snug tracking-tight text-ink">{goal.statement}</div>
-        <div className="-ml-2.5 mt-3 flex items-center gap-1">
-          {tab('authority', dirty ? '权限（没保存）' : '权限')}
+        <div className="selectable mt-2 text-lg font-semibold leading-snug tracking-tight text-ink">{goal.statement}</div>
+        <div className="-ml-2.5 mt-3 flex flex-wrap items-center gap-1">
+          {tab('authority', dirty ? '权限（未保存）' : '权限')}
           {tab('history', `变更记录 ${goal.history.length}`)}
-          {goal.by !== 'system' && <Button small variant="ghost" className="-mr-2.5 ml-auto" onClick={() => setArchive(goal)}>归档</Button>}
+          {goal.by !== 'system' && (
+            <div className="-mr-2 ml-auto flex items-center gap-1">
+              <Button small variant="ghost" busy={toggling} onClick={() => void togglePause()}>
+                {goal.state === 'paused' ? <><IconPlay size={12} />恢复</> : <><IconPause size={12} />暂停</>}
+              </Button>
+              <Button small variant="ghost" onClick={() => setArchive(goal)}>归档</Button>
+            </div>
+          )}
         </div>
       </div>
       {panel === 'authority' && <Authority goal={goal} ceiling={ceiling} report={report} draft={draft} setDraft={setDraft} />}
@@ -100,15 +117,15 @@ function GoalCard({ goal, kids, ceiling, report }: { goal: Goal; kids: Goal[]; c
         </div>
       )}
       {kids.length > 0 && (
-        <div className="border-t border-line bg-hover">
+        <div className="overflow-hidden rounded-b-2xl border-t border-line bg-paper/55">
           {kids.map((k) => (
             <div key={k.id} className="flex items-start gap-3 border-b border-line px-5 py-3 last:border-b-0">
               <span className="mt-0.5"><Badge tone={k.state === 'trial' ? 'warn' : 'neutral'}>{GOAL_STATE_LABEL[k.state] ?? k.state}</Badge></span>
               <div className="min-w-0 flex-1">
-                <div className="selectable text-base text-ink">{k.statement}</div>
+                <div className="selectable text-sm font-medium text-ink">{k.statement}</div>
                 {k.hypothesis && <div className="selectable mt-0.5 text-xs leading-relaxed text-mute">它的理由：{k.hypothesis}{k.state === 'trial' && k.trialUntil ? ` · 试用到 ${clock(k.trialUntil)}` : ''}</div>}
               </div>
-              <span className="mt-0.5"><Tally goal={k} /></span>
+              <span className="mt-0.5 hidden sm:inline"><Tally goal={k} /></span>
               <Button small variant="ghost" className="-mr-2" onClick={() => setArchive(k)}>归档</Button>
             </div>
           ))}
@@ -124,14 +141,21 @@ function Authority({ goal, ceiling, report, draft, setDraft }: { goal: Goal; cei
   const [scopeOf, setScopeOf] = useState<Capability | null>(null);
   const toast = useToast();
   const dirty = Object.keys(draft).length > 0;
-  const save = async () => {
+
+  const save = async (thenScope?: Capability) => {
     setSaving(true);
-    try { report(await call('goals.patch', { goalId: goal.id, authority: draft, note: '在桌面端调整' }), '权限已更新'); setDraft(() => ({})); } catch (e) { toast({ tone: 'bad', title: '没有保存', detail: (e as Error).message }); }
+    try {
+      const r = await call('goals.patch', { goalId: goal.id, authority: draft, note: '在桌面端调整' });
+      report(r, '权限已更新');
+      setDraft(() => ({}));
+      if (thenScope && (r.ok || r.queued)) setScopeOf(thenScope);
+    } catch (e) { toast({ tone: 'bad', title: '没有保存', detail: (e as Error).message }); }
     setSaving(false);
   };
+
   return (
     <div className="animate-fade border-t border-line px-5 py-4">
-      <p className="text-xs leading-relaxed text-mute">等级记的是你在这类动作上点过头的最高一档。你平时不用手动调：对一条具体的动作点了同意，等级会自己跟上去；出过事（撤销、复核不过）会自己降一级。</p>
+      <p className="text-xs leading-relaxed text-mute">等级记的是你在这类动作上点过头的最高一档。平时不用手动调：对具体动作点同意会自动跟上；出过事会自动降一级。</p>
       {ceiling && <div className="mt-3"><Notice tone="warn">现在有权限上限 {ceiling.level}：高于它的等级暂时按 {ceiling.level} 算。</Notice></div>}
       <div className="mt-2">
         {CAPABILITIES.map((cap) => {
@@ -140,18 +164,22 @@ function Authority({ goal, ceiling, report, draft, setDraft }: { goal: Goal; cei
           const capped = ceiling && rank(value) > rank(ceiling.level);
           const options = LEVELS.filter((l) => cap !== 'payments_publishing' || l !== 'L4').map((l) => ({ value: l, label: `${l}　${LEVEL_LABEL[l]}` }));
           return (
-            <div key={cap} className="flex items-center gap-4 border-b border-line py-2 last:border-b-0">
+            <div key={cap} className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-line py-2.5 last:border-b-0">
               <div className="w-24 shrink-0 text-sm text-ink">{CAPABILITY_LABEL[cap]}</div>
               <Select value={value} options={options} className="w-48 shrink-0" onChange={(l) => setDraft((d) => { const n = { ...d }; if (l === own) delete n[cap]; else n[cap] = l; return n; })} />
-              <div className={cx('min-w-0 flex-1 text-xs leading-relaxed', capped ? 'text-warn' : 'text-mute')}>{capped ? `被上限压到 ${ceiling.level}` : LEVEL_HELP[value]}</div>
-              {own === 'L4' && <Button small variant="ghost" onClick={() => setScopeOf(cap)}>{goal.scopes?.[cap] ? '范围' : '还没设范围'}</Button>}
+              <div className={cx('min-w-44 flex-1 text-xs leading-relaxed', capped ? 'text-warn' : 'text-mute')}>{capped ? `被上限压到 ${ceiling.level}` : LEVEL_HELP[value]}</div>
+              {value === 'L4' && (
+                own === 'L4'
+                  ? <Button small variant="ghost" onClick={() => setScopeOf(cap)}>{goal.scopes?.[cap] ? '调整范围' : '去设范围'}</Button>
+                  : <Button small variant="ghost" busy={saving} onClick={() => void save(cap)}>保存并设范围</Button>
+              )}
             </div>
           );
         })}
       </div>
       {dirty && (
         <div className="mt-3 flex animate-rise items-center gap-2">
-          <span className="mr-auto text-xs text-warn">{Object.values(draft).includes('L4') ? '调到"不问就做"之后要再设一个范围，没有范围它什么都不会自动做。' : ''}</span>
+          <span className="mr-auto text-xs text-warn">{Object.values(draft).includes('L4') ? '调到“不问就做”后需要再设一个范围，没有范围它什么都不会自动做。' : ''}</span>
           <Button onClick={() => setDraft(() => ({}))}>放弃</Button>
           <Button variant="primary" busy={saving} onClick={() => void save()}>保存权限</Button>
         </div>
@@ -161,7 +189,6 @@ function Authority({ goal, ceiling, report, draft, setDraft }: { goal: Goal; cei
   );
 }
 
-// "不问就做"的范围：机器按这里的通配符核对，范围外的照常问你
 function ScopeDialog({ goal, capability, onClose, report }: { goal: Goal; capability: Capability; onClose: () => void; report: Report }) {
   const cur = goal.scopes?.[capability];
   const [paths, setPaths] = useState(cur?.paths ?? []);

@@ -42,6 +42,10 @@ export function saveTellHistory(entries: TellEntry[]): void {
   } catch { /* ignore */ }
 }
 
+export function openTell(prefill?: string): void {
+  window.dispatchEvent(new CustomEvent('antevoro:tell', { detail: prefill }));
+}
+
 export function tellSummary(r: TellResult): string {
   switch (r.state) {
     case 'done': return [r.did.length ? `它做了：${r.did.join('；')}` : '这次没有动手', r.said ? `它说：${r.said}` : '', r.items.length ? `有 ${r.items.length} 条放进了收件箱` : ''].filter(Boolean).map((s) => s.replace(/[。.！!？?\s]+$/, '')).join('。') + '。';

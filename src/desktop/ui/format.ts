@@ -9,7 +9,7 @@ export const CAPABILITIES: Capability[] = ['files_code', 'git', 'terminal', 'bro
 export const CAPABILITY_LABEL: Record<Capability, string> = { files_code: '文件与代码', git: 'Git', terminal: '终端命令', browser: '浏览器', messaging: '消息', calendar: '日历', desktop_gui: '桌面操作', payments_publishing: '支付与发布' };
 
 export const LEVELS: Level[] = ['L0', 'L1', 'L2', 'L3', 'L4'];
-export const LEVEL_LABEL: Record<Level, string> = { L0: '还没点过头', L1: '还没点过头', L2: '批过可撤销的', L3: '批过有代价的', L4: '不问就做' };
+export const LEVEL_LABEL: Record<Level, string> = { L0: '只观察（未批过）', L1: '需复核（未批过）', L2: '批过可撤销的', L3: '批过有代价的', L4: '不问就做' };
 export const LEVEL_HELP: Record<Level, string> = {
   L0: '这类动作你还没批过。它照样能看、能准备、能端给你，端之前先过一遍复核',
   L1: '这类动作你还没批过，或上次出过事被降了级。端给你之前先过一遍复核',
@@ -18,7 +18,14 @@ export const LEVEL_HELP: Record<Level, string> = {
   L4: '限定范围内的可撤销动作不问就做，做完留一条带撤销的记录',
 };
 
-// 权威上限：所有目标、全部类别的等级都不超过它
+// 权限上限：所有目标、全部类别的等级都不超过它
+export const CEILING_LABEL: Record<Level, string> = {
+  L0: 'L0　只观察',
+  L1: 'L1　仅准备不落地',
+  L2: 'L2　仅限可撤销',
+  L3: 'L3　均需确认',
+  L4: 'L4　不设上限',
+};
 export const CEILING_HELP: Record<Level, string> = {
   L0: '只能看：不建议、不准备、不落地',
   L1: '可以看、建议、准备；任何改动你点了头也不落地',
@@ -86,3 +93,20 @@ export const plainDetail = (s: string): string => CLI_HINTS.reduce((t, [re, to])
 export const plainHints = (s: string): string => CLI_HINTS.slice(0, -1).reduce((t, [re, to]) => t.replace(re, to), s).replace(/要你单独 confirm，批量 Y 不执行/g, '要你单独确认').trim();
 
 export const cx = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(' ');
+
+// 把工具调用参数缩成人类易读的短摘要，避免一行堆满原始 JSON
+export function summarizeArgs(args: unknown): string {
+  if (!args || typeof args !== 'object') return args ? String(args) : '';
+  const entries = Object.entries(args as Record<string, unknown>).filter(([, v]) => v !== null && v !== undefined && v !== '');
+  if (!entries.length) return '';
+  const prefer = ['title', 'what', 'why', 'text', 'statement', 'query', 'reason', 'note', 'item_id', 'goal_id', 'hand_id'];
+  const sorted = [...entries].sort(([a], [b]) => {
+    const ia = prefer.indexOf(a), ib = prefer.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  return sorted.slice(0, 3).map(([k, v]) => {
+    const raw = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : JSON.stringify(v);
+    const short = raw.length > 64 ? `${raw.slice(0, 63)}…` : raw;
+    return sorted.length === 1 && typeof v === 'string' ? short : `${k}: ${short}`;
+  }).join(' · ');
+}
