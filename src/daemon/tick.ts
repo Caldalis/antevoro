@@ -154,7 +154,7 @@ export class Daemon {
     this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner() };
     this.inbox = new Inbox({
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, deniedHosts: this.cfg.landing.deniedHosts, log: this.log,
-      snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now) => landItem(this.reactionDeps(), item, now),
+      snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now, nod) => landItem(this.reactionDeps(), item, now, nod),
       halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, deniedApps: [...this.cfg.landing.deniedApps, ...this.cfg.perception.excludedApps], accessibility: () => this.perception.snapshot().accessibility,
       onChange: () => this.pushInbox(), cli: CLI_BIN,
     });

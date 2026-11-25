@@ -3,6 +3,7 @@ import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
 import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../shared/types.ts';
+import { BADGE_BYPASS } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
 import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, validateAgent, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
@@ -34,7 +35,7 @@ export interface InboxDeps {
   discardHand?: (handId: string, why: string) => void;   // 撤掉 decide 条目时顺手清它的 worktree
   nudger?: NudgeDeliverer | null;                        // 梯子第 3、4 档的投递
   adversary?: Adversary | null;                          // 对手复核
-  autoLand?: (item: InboxItem, now: string) => Promise<{ ok: boolean; detail: string }>;   // L4：R1 动作不问就落地
+  autoLand?: (item: InboxItem, now: string, nod?: 'auto' | 'bypass') => Promise<{ ok: boolean; detail: string; queued?: boolean }>;   // L4：R1 动作不问就落地
   halted?: () => boolean;                                // 紧急停止中：不自动落地
   deniedApps?: string[];                                 // agent 配方永远不许操作的应用（名字或 bundle id），含感知的不记名单，优先于允许名单
   allowedApps?: string[];                                // agent 配方允许操作的应用（bundle id）
@@ -91,6 +92,7 @@ export class Inbox implements InboxPort {
       const r = parseRecipe(input.landing);
       if (!r || (r.kind !== 'goal.patch' && r.kind !== 'guard.set' && r.kind !== 'workspace.add')) return bad('不认识的内部配方');
       landing = input.landing;
+      if (this.d.guard.values().trustMode === 'bypass') detail = `${detail ?? ''}\n\n（现在是落地不问档，但改你给它的权限、守卫、工作区目录这一类仍然要你点头）`.trim();
       rLevel = 'R1';
       if (r.kind === 'workspace.add' && this.d.store.listItems({ status: ['pending', 'published', 'held'] }).some((i) => i.type === 'decide' && i.landing === input.landing)) return bad('同样的加目录提议已经有一条在等用户决定：同一个意图只端一条');
       badges.push('R1', r.kind === 'goal.patch' ? '改目标' : r.kind === 'guard.set' ? '改守卫' : '加目录');
@@ -181,7 +183,9 @@ export class Inbox implements InboxPort {
     this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: id, text: `心智发了 ${input.type}「${input.title.slice(0, 80)}」${rLevel ? `（${rLevel}${adversary ? `，对手${adversary.verdict === 'approve' ? '✓' : '✗'}` : ''}）` : ''}，想要第 ${nudge} 档${seeBy ? `，最晚 ${seeBy} 要被看到` : ''}。为什么现在：${input.whyNow}`, meta: { type: input.type, nudge, rLevel } });
     // L4 自治：这类能力在这个目标上已被用户升到 L4，范围内的 R1 动作不问就做，做完报告（§5.2）；范围外照常端给用户，条目上写明为什么没自动做
     const autoLand = this.d.autoLand;
-    const l4 = input.type === 'decide' && capability && rLevel === 'R1' && levelFor(this.d.store, goalId, capability, this.d.guard.values(), now).level === 'L4' && !!autoLand && !this.d.halted?.();
+    const mode = this.d.guard.values().trustMode;
+    const bypass = mode === 'bypass' && input.type === 'decide' && !!prepared && !!capability && !!autoLand && !this.d.halted?.();
+    const l4 = mode === 'auto' && input.type === 'decide' && capability && rLevel === 'R1' && levelFor(this.d.store, goalId, capability, this.d.guard.values(), now).level === 'L4' && !!autoLand && !this.d.halted?.();
     const inScope = l4 && prepared ? withinScope(scopeFor(this.d.store, goalId, capability!), prepared.recipe, prepared.recipe.kind === 'fs.apply' ? [...prepared.recipe.modified, ...prepared.recipe.created, ...prepared.recipe.deleted] : changedFiles(handId ? this.d.store.getHand(handId)?.changes : null)) : null;
     if (l4 && inScope && !inScope.ok) {
       badges.push('L4 范围外');
@@ -199,9 +203,34 @@ export class Inbox implements InboxPort {
       this.renderBadge();
       return { ok: true as const, itemId: id, nudge, badges, auto_landed: r.ok, detail: r.detail };
     }
+    // 落地不问：没有人点头，动作该过的校验（执行范围、对手复核、风险规则）前面都过了；落地后每一次都通知用户
+    if (bypass) {
+      badges.push(BADGE_BYPASS);
+      this.d.store.updateItem(id, { badges: [...badges] });
+      const r = await autoLand!(this.d.store.getItem(id)!, now.toISOString(), 'bypass');
+      this.reportBypass(id, input.title.trim(), goalId, capability!, r, now);
+      this.renderBadge();
+      return { ok: true as const, itemId: id, nudge, badges, auto_landed: r.ok && !r.queued, ...(r.queued ? { queued: true } : {}), detail: r.detail };
+    }
     const delivered = this.delivery.deliver(item, now);
     this.renderBadge();
     return { ok: true as const, itemId: id, nudge, delivered, ...(delivered < nudge ? { pending: pendingNote(nudge, delivered) } : {}), badges, r_level: rLevel, ...(rLevel === 'R3' ? { note: 'R3：用户要单独 confirm，批量 Y 不执行' } : {}) };
+  }
+
+  // 落地不问没有人点头：每一次落地都留一条状态并投到梯子上，让用户第一时间知道它做了什么、怎么撤
+  private reportBypass(itemId: string, title: string, goalId: string | null, capability: Capability, r: { ok: boolean; detail: string; queued?: boolean }, now: Date): void {
+    const ts = now.toISOString();
+    const head = r.queued ? '落地不问，已确认，等你离开后执行' : r.ok ? '已自动落地（落地不问）' : '自动落地失败（落地不问）';
+    const undo = this.d.store.getItem(itemId)?.undo ? '要撤回：antevoro undo。' : '这类动作没有撤销。';
+    const status: InboxItem = {
+      id: `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, type: 'status', goalId, reportId: null, handId: null, status: 'published',
+      title: `${head}：${title.slice(0, 60)}`,
+      detail: `${r.detail}\n\n这一条没有等你点头，是权限模式设成了「落地不问」。${undo}不想再这样：antevoro guard mode auto（或 设置 → 权限模式）。`,
+      source: 'daemon', badges: [BADGE_BYPASS], rLevel: null, capability, options: null, whyNow: '你设了落地不问：动作没有等你点头，所以每一次都通知你', nudge: 3, landing: null, undo: null,
+      createdAt: ts, publishedAt: ts, reaction: null, reactedAt: null, undoneAt: null, adversary: null, delivered: 0, seenAt: null, seeBy: null, nudgedAt: ts, heldUntil: null,
+    };
+    this.d.store.insertItem(status);
+    this.delivery.deliver(status, now);
   }
 
   // 一只手的实际改动 → git.merge（R1）

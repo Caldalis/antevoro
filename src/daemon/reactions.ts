@@ -10,12 +10,15 @@ import { bumpRecord, downgrade, propagateAuthority, grantOnNod, ceilingBlocks, d
 import { parseScope, describeScope } from './scope.ts';
 import { HALT_DENIAL } from './halt.ts';
 import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, GuardSetRequest } from './sources/spool.ts';
-import { CAPABILITIES, DEFAULT_GUARD, type Capability, type Level, type Attention } from '../shared/types.ts';
+import { BADGE_BYPASS, CAPABILITIES, DEFAULT_GUARD, type Capability, type Level, type Attention } from '../shared/types.ts';
 import { BADGE_INTERRUPTED, type Takeover } from './takeover.ts';
 import type { RefreshOutcome } from './refresh.ts';
 
 // 反应的执行（architecture-v3 §8.3）。确定性，不调模型；daemon 是唯一调用者。
 // 每个字母都变成经历；心智在整理时把它们提炼成经验（§3.1）。字母也改战绩与权威（product-design §5.3、§6.3）。
+
+// 谁点的头：user 是用户的 Y 或 confirm；auto 是 L4 的自动落地，等级要够；bypass 是权限模式「落地不问」，没有人点头，也不看等级
+export type Nod = 'user' | 'auto' | 'bypass';
 
 export interface ReactOutcome { itemId: string; title: string; reaction: string; ok: boolean; detail: string }
 
@@ -89,14 +92,20 @@ export async function applyConfirm(deps: ReactionDeps, req: ConfirmRequest): Pro
 // confirm 过的条目真正执行：confirm 当场、confirm … now、或用户离开后由接管层来
 export async function landConfirmed(deps: ReactionDeps, item: InboxItem, now: string, how: 'confirm' | 'now' | 'takeover'): Promise<{ ok: boolean; detail: string }> {
   const { store } = deps;
-  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now);
-  if (r.ok) noteReactionDelay(store, item.id);
-  store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户单独确认了 R3「${item.title.slice(0, 80)}」${how === 'takeover' ? '，用户离开后执行' : how === 'now' ? '并要求现在就跑' : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok, how } });
+  // 落地不问排进闲时队列的桌面操作，到点才由接管层来跑：这一刻权限模式已不是落地不问，就没有人点过头，留给用户
+  const viaBypass = item.badges.includes(BADGE_BYPASS);
+  if (viaBypass && deps.guard.values().trustMode !== 'bypass') {
+    store.updateItem(item.id, { badges: item.badges.filter((b) => b !== BADGE_BYPASS) });
+    return { ok: false, detail: '权限模式已经不是落地不问，这条没有人点过头，没有执行；留在收件箱等你决定' };
+  }
+  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now, viaBypass ? 'bypass' : 'user');
+  if (r.ok) { noteReactionDelay(store, item.id); if (viaBypass) store.updateItem(item.id, { reaction: 'auto' }); }
+  store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `${viaBypass ? '落地不问，没有人点头，自动执行了' : '用户单独确认了'} R3「${item.title.slice(0, 80)}」${how === 'takeover' ? '，用户离开后执行' : how === 'now' ? '并要求现在就跑' : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok, how } });
   return r;
 }
 
 // nod：这一下是谁点的头。user 是用户的 Y 或 confirm，点头就是授权（D73）；auto 是 L4 的自动落地，没有人点头，等级必须本来就够
-async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string, nod: 'user' | 'auto' = 'user'): Promise<{ ok: boolean; detail: string }> {
+async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['picks'][number], now: string, nod: Nod = 'user'): Promise<{ ok: boolean; detail: string }> {
   const { store } = deps;
   const close = (reaction: string, extra: Partial<InboxItem> = {}) => store.updateItem(item.id, { status: 'reacted', reaction, reactedAt: now, seenAt: item.seenAt ?? now, ...extra });
 
@@ -105,6 +114,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
     if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now, seenAt: now, heldUntil: null }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
+      if (nod !== 'user' && (recipe.kind === 'goal.patch' || recipe.kind === 'guard.set' || recipe.kind === 'workspace.add')) return { ok: false, detail: '改权限、守卫、工作区目录的提议只有用户点头才生效，不自动落地' };
       // 等级不拦用户的点头；能拦的只有他自己设的阶段门（权威上限）。条目仍开着，解除后再点
       const need = item.capability && item.rLevel && recipe.kind !== 'goal.patch' && recipe.kind !== 'guard.set' ? levelNeeded(item.rLevel) : null;
       if (need && item.capability) {
@@ -209,10 +219,17 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
 }
 
 // L4 自治：daemon 替用户 Y。走和 Y 一样的路，反应记 'auto'
-export async function landItem(deps: ReactionDeps, item: InboxItem, now: string): Promise<{ ok: boolean; detail: string }> {
-  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now, 'auto');
+export async function landItem(deps: ReactionDeps, item: InboxItem, now: string, nod: 'auto' | 'bypass' = 'auto'): Promise<{ ok: boolean; detail: string; queued?: boolean }> {
+  if (deps.halted?.()) return { ok: false, detail: HALT_DENIAL };
+  // 落地不问也不抢键鼠：桌面操作和 confirm 走同一条闲时接管，你在电脑前就排队，离开后才动手
+  if (nod === 'bypass' && deps.takeover && parseRecipe(item.landing)?.kind === 'agent') {
+    const hold = deps.attention?.() !== 'away' ? '你在电脑前' : deps.takeover.holdReason();
+    if (hold) return { ok: true, queued: true, detail: deps.takeover.enqueue(item, new Date(now), hold) };
+    return deps.takeover.runNow(item, new Date(now), 'away');
+  }
+  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now, nod);
   if (r.ok) deps.store.updateItem(item.id, { reaction: 'auto' });
-  deps.store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `L4 自动落地「${item.title.slice(0, 80)}」：${r.ok ? r.detail : `没有成功：${r.detail}`}`, meta: { reaction: 'auto', itemId: item.id, goalId: item.goalId, ok: r.ok } });
+  deps.store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `${nod === 'bypass' ? '落地不问，自动落地' : 'L4 自动落地'}「${item.title.slice(0, 80)}」：${r.ok ? r.detail : `没有成功：${r.detail}`}`, meta: { reaction: 'auto', itemId: item.id, goalId: item.goalId, ok: r.ok } });
   return r;
 }
 
@@ -266,6 +283,7 @@ export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: b
     const current = (DEFAULT_GUARD as unknown as Record<string, unknown>)[key];
     if (key === 'authorityCeiling' && !(value === '' || /^L[0-4]$/.test(String(value)))) return { ok: false, detail: 'authorityCeiling 只能是 L0 到 L4，或空串表示没有上限' };
     if (key === 'authorityCeilingUntil' && value !== '' && Number.isNaN(new Date(String(value)).getTime())) return { ok: false, detail: 'authorityCeilingUntil 要是 ISO 时刻，或空串' };
+    if (key === 'trustMode' && !['auto', 'open', 'bypass'].includes(String(value))) return { ok: false, detail: 'trustMode 只能是 auto、open 或 bypass' };
     if (typeof value !== typeof current || Array.isArray(value) !== Array.isArray(current)) return { ok: false, detail: `${key} 的值应为 ${Array.isArray(current) ? 'array' : typeof current}` };
     checked.push([key as keyof typeof DEFAULT_GUARD, value]);
   }
@@ -283,7 +301,6 @@ export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: b
 export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{ ok: boolean; itemId: string | null; title: string; detail: string }> {
   const { store, bus } = deps;
   const now = new Date().toISOString();
-    if (key === 'trustMode' && !['auto', 'open', 'bypass'].includes(String(value))) return { ok: false, detail: 'trustMode 只能是 auto、open 或 bypass' };
   const item = req.itemId ? store.getItem(req.itemId) : latestLanded(store);
   if (!item) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
   if (!['Y', 'auto'].includes(item.reaction ?? '')) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过' };
