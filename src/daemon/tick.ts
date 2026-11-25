@@ -13,7 +13,7 @@ import { WorktreeManager } from './worktree.ts';
 import { CopyManager } from './copydir.ts';
 import { matchTriggers, coalesce, TriggerPort, type TriggerMatch, type TriggerEvalCtx } from './triggers.ts';
 import { ScriptTriggers } from './trigger-script.ts';
-import { matchBuiltinWakes, idleWake, toldReason } from './wakes.ts';
+import { matchBuiltinWakes, idleWake, dropRestartNoise, toldReason } from './wakes.ts';
 import { deriveAttention, hidIdleSeconds } from './attention.ts';
 import { applyReactions, applyUndo, applyGoalPatch, applyGuardSet, applyConfirm, landItem, landConfirmed, addUserGoal } from './reactions.ts';
 import { Events } from './events.ts';
@@ -562,7 +562,7 @@ export class Daemon {
       // state/script 触发器：边沿触发，闩记在触发器行上；脚本按 every 在后台跑，跑完下一拍参与求值
       this.scripts.kick(active, now);
       const evalCtx: TriggerEvalCtx = { stateDir: join(this.home, 'state'), scripts: this.scripts.results(), unlatch: (id) => this.store.updateTrigger(id, { latched: false }), signalsSince: (since) => this.store.drainSignals(since) };
-      const due: TriggerMatch[] = [...matchBuiltinWakes(signals), ...matchTriggers(active, now, signals, evalCtx)];
+      const due: TriggerMatch[] = [...matchBuiltinWakes(dropRestartNoise(signals, this.guard, now, this.store.lastWakeTs())), ...matchTriggers(active, now, signals, evalCtx)];
       if (!due.length && !this.waker.waiting && !this.chief.awake) {
         // 没有别的原因时：巡航到期先巡航，否则看 6 小时心跳
         const idle = idleWake(this.guard, this.guard.context(now, this.attentionCache.state), this.store.lastWakeTs(), this.halt !== null);

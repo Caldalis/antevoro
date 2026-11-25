@@ -40,4 +40,10 @@ export function idleWake(guard: Pick<Guard, 'cruiseDue' | 'heartbeatDue'>, ctx: 
   return guard.heartbeatDue(ctx.now, lastWakeTs) ? HEARTBEAT : null;
 }
 
+// daemon 重启（开发循环、崩溃重拉）距上次醒太近不算事件：信号照常进库，只是不变成唤醒原因。第一次启动、隔得久的重启照常叫醒
+export function dropRestartNoise(signals: Signal[], guard: Pick<Guard, 'restartIsNoise'>, now: Date, lastWakeTs: string | null): Signal[] {
+  if (!guard.restartIsNoise(now, lastWakeTs)) return signals;
+  return signals.filter((s) => s.type !== 'system.started');
+}
+
 export const isBuiltin = (triggerId: string): boolean => triggerId.startsWith('builtin:');
