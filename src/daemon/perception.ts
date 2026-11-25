@@ -18,7 +18,13 @@ export const HELPER_SOURCE = fileURLToPath(new URL('../../perception/main.swift'
 export const DESKTOP_SOURCE = fileURLToPath(new URL('../../perception/desktop.swift', import.meta.url));
 export const LOOK_SOURCE = fileURLToPath(new URL('../../perception/look.swift', import.meta.url));
 
-export interface Front { app: string; bundle: string; excluded: boolean; fullscreen: boolean; title: string | null; host: string | null }
+// doc：前台窗口正在编辑的文件路径（助手读 AXDocument，要辅助功能权限与 titles 开着）；没有或不是本地文件就是 null
+export interface Front { app: string; bundle: string; excluded: boolean; fullscreen: boolean; title: string | null; host: string | null; doc?: string | null }
+
+export function fileUrlPath(v: unknown): string | null {
+  if (typeof v !== 'string' || !v.startsWith('file://')) return null;
+  try { return fileURLToPath(v); } catch { return null; }
+}
 export interface PerceptionSnapshot {
   alive: boolean;
   reason: string | null;            // 助手没起来的原因
@@ -155,7 +161,7 @@ export class Perception {
         const host = tab?.url ? hostOf(tab.url) : null;
         const hostExcluded = !!host && this.d.config.excludedHosts.some((h) => host === h || host.endsWith(`.${h}`));
         const winTitle = typeof e.title === 'string' && e.title ? e.title.slice(0, 120) : null;   // 窗口标题（辅助功能权限）；浏览器用标签标题
-        this.state.front = { app: e.app, bundle: String(e.bundle ?? ''), excluded: false, fullscreen: !!e.fullscreen, title: hostExcluded ? null : (tab?.title?.slice(0, 120) ?? winTitle), host: hostExcluded ? null : host };
+        this.state.front = { app: e.app, bundle: String(e.bundle ?? ''), excluded: false, fullscreen: !!e.fullscreen, title: hostExcluded ? null : (tab?.title?.slice(0, 120) ?? winTitle), host: hostExcluded ? null : host, doc: hostExcluded ? null : fileUrlPath(e.doc) };
         const idle = this.state.idleSeconds ?? 0;
         if (!this.state.locked && !this.state.asleep && idle < ACTIVE_IDLE_MAX_S && !hostExcluded) this.account(ts, this.state.front);
         this.flush(false, ts);

@@ -72,6 +72,17 @@ func windowTitle(pid: pid_t) -> String? {
   return String(t.prefix(160))
 }
 
+// 前台窗口正在编辑的文件（Word、Excel、Pages、Preview 等给 AXDocument，一个 file:// URL）。要辅助功能权限，读不到就算了
+func windowDocument(pid: pid_t) -> String? {
+  guard axTrusted() else { return nil }
+  let app = AXUIElementCreateApplication(pid)
+  var win: AnyObject?
+  guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win else { return nil }
+  var doc: AnyObject?
+  guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXDocumentAttribute as CFString, &doc) == .success, let s = doc as? String, s.hasPrefix("file://") else { return nil }
+  return String(s.prefix(1024))
+}
+
 func isExcluded(name: String?, bundle: String?) -> Bool {
   let n = (name ?? "").lowercased(), b = (bundle ?? "").lowercased()
   return opts.excluded.contains { !$0.isEmpty && (n == $0 || b == $0 || n.contains($0) || b.hasSuffix("." + $0)) }
@@ -219,6 +230,7 @@ func sample() {
       f["fullscreen"] = frontIsFullscreen(pid: app.processIdentifier)
       if let tab = browserTab(bundle: app.bundleIdentifier ?? "") { f["tab"] = tab }
       else if opts.titles, let t = windowTitle(pid: app.processIdentifier) { f["title"] = t }
+      if opts.titles, let d = windowDocument(pid: app.processIdentifier) { f["doc"] = d }
     }
   }
   emit("sample", f)
