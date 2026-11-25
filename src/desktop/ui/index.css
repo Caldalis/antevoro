@@ -2,49 +2,61 @@
 
 /* 配色只有一份：每个颜色用 light-dark() 同时写出浅色和深色的值，由根元素的 color-scheme 决定用哪个。
    脚本还没跑的第一帧跟着壳设好的系统主题；之后 appearance.ts 在根元素上写明 data-theme。
-   界面是单色的：字是墨色的几个深浅，面是墨色的几档透明度。带颜色的只有品牌的琥珀点、三种状态色和你选的强调色。 */
+   底色带轻微暖纸感，与品牌封面一致；层次靠面色差和轻阴影，减少生硬的细线切割。 */
 :root {
   color-scheme: light dark;
-  --paper: light-dark(#fafafa, #131313);
-  --panel: light-dark(#f2f2f3, #0d0d0d);
-  --raise: light-dark(#ffffff, #1c1c1d);
-  --ink: light-dark(#1d1f21, #f2f2f2);
-  --ink-soft: light-dark(#3d4348, #c6c7c9);
-  --mute: light-dark(#666a72, #9a9b9e);
-  --faint: light-dark(#9da5ab, #646568);
-  --brand: light-dark(#e58a00, #f5a524);
-  --cursor: light-dark(#18181a, #e9e9e4);
-  --ok: light-dark(#3f7d2f, #7aae66);
-  --warn: light-dark(#94690a, #d4b545);
-  --bad: light-dark(#c4382f, #ef7a72);
-  --info: light-dark(#2f6fdb, #7ea6ff);
-  --add: light-dark(#e3f2e6, #16291c);
-  --del: light-dark(#fae7e5, #321b19);
-  --shade: light-dark(rgb(0 0 0 / 0.26), rgb(0 0 0 / 0.58));
-  --thumb: light-dark(#ffffff, #3a3a3c);
-  --danger: #c4382f;
+  --paper: light-dark(#f7f5f0, #141312);
+  --panel: light-dark(#efece5, #0f0e0d);
+  --raise: light-dark(#ffffff, #1d1c1a);
+  --ink: light-dark(#1e1d1a, #f0ede6);
+  --ink-soft: light-dark(#44403a, #c7c3ba);
+  --mute: light-dark(#767067, #8f8a81);
+  --faint: light-dark(#a49e94, #5f5b54);
+  --brand: light-dark(#e08500, #f5a524);
+  --cursor: light-dark(#1c1b18, #eae6dc);
+  --ok: light-dark(#327532, #78b570);
+  --warn: light-dark(#9a6708, #dfba4e);
+  --bad: light-dark(#c23b32, #f07d75);
+  --info: light-dark(#2a69cf, #7ea8ff);
+  --add: light-dark(#e3f1e5, #172a1c);
+  --del: light-dark(#fae6e4, #331c1a);
+  --shade: light-dark(rgb(24 22 18 / 0.24), rgb(0 0 0 / 0.56));
+  --thumb: light-dark(#ffffff, #34322e);
+  --danger: #c23b32;
 
-  --line: color-mix(in srgb, var(--ink) 9%, transparent);
-  --line-strong: color-mix(in srgb, var(--ink) 17%, transparent);
-  --hover: color-mix(in srgb, var(--ink) 5%, transparent);
-  --fill: color-mix(in srgb, var(--ink) 7%, transparent);
-  --press: color-mix(in srgb, var(--ink) 11%, transparent);
-  --ok-soft: color-mix(in srgb, var(--ok) 13%, transparent);
-  --warn-soft: color-mix(in srgb, var(--warn) 14%, transparent);
-  --bad-soft: color-mix(in srgb, var(--bad) 12%, transparent);
-  --info-soft: color-mix(in srgb, var(--info) 12%, transparent);
+  --line: color-mix(in srgb, var(--ink) 8%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 15%, transparent);
+  --hover: color-mix(in srgb, var(--ink) 4.5%, transparent);
+  --fill: color-mix(in srgb, var(--ink) 6.5%, transparent);
+  --press: color-mix(in srgb, var(--ink) 10.5%, transparent);
+  --ok-soft: color-mix(in srgb, var(--ok) 12%, transparent);
+  --warn-soft: color-mix(in srgb, var(--warn) 13%, transparent);
+  --bad-soft: color-mix(in srgb, var(--bad) 11%, transparent);
+  --info-soft: color-mix(in srgb, var(--info) 11%, transparent);
+  --brand-soft: color-mix(in srgb, var(--brand) 12%, transparent);
 
   --accent: var(--ink);
   --accent-ink: var(--paper);
-  --ring: color-mix(in srgb, var(--accent) 42%, transparent);
+  --ring: color-mix(in srgb, var(--accent) 38%, transparent);
 
-  --ui-font: system-ui, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
+  --card-shadow: 0 1px 2px rgb(30 28 24 / 0.04);
+  --xs-shadow: 0 1px 2px rgb(30 28 24 / 0.06);
+  --float-shadow: 0 2px 6px rgb(30 28 24 / 0.06), 0 12px 28px -8px rgb(30 28 24 / 0.14);
+  --dialog-shadow: 0 4px 12px rgb(30 28 24 / 0.08), 0 24px 60px -12px rgb(30 28 24 / 0.28);
+
+  --ui-font: system-ui, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Helvetica Neue', sans-serif;
   --ease-swift: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-silk: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 :root[data-theme='light'] { color-scheme: light; }
-:root[data-theme='dark'] { color-scheme: dark; }
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --card-shadow: 0 1px 2px rgb(0 0 0 / 0.24);
+  --xs-shadow: 0 1px 2px rgb(0 0 0 / 0.32);
+  --float-shadow: 0 2px 8px rgb(0 0 0 / 0.32), 0 14px 32px -8px rgb(0 0 0 / 0.54);
+  --dialog-shadow: 0 6px 18px rgb(0 0 0 / 0.4), 0 28px 64px -12px rgb(0 0 0 / 0.68);
+}
 
 /* 强调色。不只对根元素生效：设置页的色块自己带一个 data-accent，颜色就在这里取，不用另抄一份 */
 [data-accent='graphite'] { --accent: var(--ink); --accent-ink: var(--paper); }
@@ -66,6 +78,7 @@
   --color-mute: var(--mute);
   --color-faint: var(--faint);
   --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-hover: var(--hover);
@@ -108,22 +121,30 @@
   --text-2xl: 1.5rem;
   --text-2xl--line-height: 2rem;
 
-  --shadow-float: 0 1px 2px rgb(0 0 0 / 0.06), 0 8px 24px -6px rgb(0 0 0 / 0.16);
-  --shadow-dialog: 0 2px 6px rgb(0 0 0 / 0.08), 0 24px 60px -12px rgb(0 0 0 / 0.36);
+  --shadow-card: var(--card-shadow);
+  --shadow-xs: var(--xs-shadow);
+  --shadow-float: var(--float-shadow);
+  --shadow-dialog: var(--dialog-shadow);
 
   --ease-swift: cubic-bezier(0.22, 1, 0.36, 1);
 
-  --animate-rise: rise 0.32s var(--ease-swift) both;
-  --animate-fade: fade 0.18s ease-out both;
-  --animate-pop: pop 0.22s var(--ease-swift) both;
-  --animate-slide: slide 0.26s var(--ease-swift) both;
+  --animate-rise: rise 0.24s var(--ease-swift) both;
+  --animate-fade: fade 0.16s ease-out both;
+  --animate-fade-out: fade-out 0.13s ease-in both;
+  --animate-pop: pop 0.2s var(--ease-swift) both;
+  --animate-pop-out: pop-out 0.13s ease-in both;
+  --animate-slide: slide 0.24s var(--ease-swift) both;
+  --animate-slide-out: slide-out 0.16s ease-in both;
   --animate-ring: ring 2.4s var(--ease-swift) infinite;
   --animate-turn: turn 0.7s linear infinite;
 
-  @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+  @keyframes rise { from { opacity: 0; transform: translateY(4px); } }
   @keyframes fade { from { opacity: 0; } }
-  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
-  @keyframes slide { from { opacity: 0; transform: translateX(14px); } }
+  @keyframes fade-out { to { opacity: 0; } }
+  @keyframes pop { from { opacity: 0; transform: translateY(6px) scale(0.985); } }
+  @keyframes pop-out { to { opacity: 0; transform: translateY(4px) scale(0.985); } }
+  @keyframes slide { from { opacity: 0; transform: translateX(12px); } }
+  @keyframes slide-out { to { opacity: 0; transform: translateX(12px); } }
   @keyframes ring { 0% { transform: scale(1); opacity: 0.5; } 70%, 100% { transform: scale(2.8); opacity: 0; } }
   @keyframes turn { to { transform: rotate(360deg); } }
 }
@@ -177,15 +198,15 @@ body {
 }
 
 input[type='checkbox'] { accent-color: var(--accent); }
-/* 时间输入框自带的小钟表不要 */
+/* 保留时间/日期选择器图标，淡化到合适对比度方便点选 */
 input[type='time']::-webkit-calendar-picker-indicator,
-input[type='datetime-local']::-webkit-calendar-picker-indicator { display: none; }
-
-/* 下拉框右边的小箭头：两条边画出来的，跟着文字颜色走 */
-.chevron::after {
-  content: ''; position: absolute; right: 0.7rem; top: 50%; width: 0.4rem; height: 0.4rem; margin-top: -0.32rem;
-  border-right: 1.5px solid var(--mute); border-bottom: 1.5px solid var(--mute); transform: rotate(45deg); pointer-events: none;
+input[type='datetime-local']::-webkit-calendar-picker-indicator {
+  opacity: 0.5; cursor: pointer; transition: opacity 0.15s ease;
 }
+input[type='time']::-webkit-calendar-picker-indicator:hover,
+input[type='datetime-local']::-webkit-calendar-picker-indicator:hover { opacity: 0.9; }
+:root[data-theme='dark'] input[type='time']::-webkit-calendar-picker-indicator,
+:root[data-theme='dark'] input[type='datetime-local']::-webkit-calendar-picker-indicator { filter: invert(0.85); }
 
 /* 读取中的占位条 */
 .skeleton {

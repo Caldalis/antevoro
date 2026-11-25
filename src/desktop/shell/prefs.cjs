@@ -21,7 +21,7 @@ const ALLOWED = {
 };
 
 // 窗口底色要和界面的 --paper 一致：界面画出第一帧之前，窗口露出来的就是它
-const PAPER = { light: '#fafafa', dark: '#131313' };
+const PAPER = { light: '#f7f5f0', dark: '#141312' };
 
 // electron 用到时才取：核对偏好的那部分（clean）不依赖它，测试里能直接跑
 const file = () => path.join(require('electron').app.getPath('userData'), 'appearance.json');

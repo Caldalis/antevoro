@@ -41,18 +41,22 @@ media.addEventListener('change', () => { dark = media.matches; paint(); });
 export const motionOn = (): boolean => prefs.motion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export async function setPrefs(patch: Partial<Prefs>): Promise<void> {
+  const prevDark = dark;
   prefs = { ...prefs, ...patch };
+  if (patch.theme === 'light') dark = false;
+  else if (patch.theme === 'dark') dark = true;
+  else if (patch.theme === 'system') dark = media.matches;
   for (const l of listeners) l();
-  // 壳先存下并换好系统主题，再回头改页面：这样"跟随系统"切过去的那一下就是最终的颜色。
-  // 以壳核对后存下的为准：它不认的值会退回去，界面跟着退，不会出现"看着改了、重开又变回去"
+  const smooth = ('theme' in patch && dark !== prevDark) || 'font' in patch;
+  if (smooth && motionOn() && 'startViewTransition' in document) document.startViewTransition(paint); else paint();
+  // 异步同步给壳落盘；若壳修正了不合法值再回滚对齐，保证点下去零延迟
   try {
     const saved = await window.antevoro.setPrefs(patch);
+    const changed = saved.dark !== dark || JSON.stringify(saved.prefs) !== JSON.stringify(prefs);
     dark = saved.dark;
     prefs = { ...prefs, ...saved.prefs };
-    for (const l of listeners) l();
+    if (changed) { for (const l of listeners) l(); paint(); }
   } catch { /* 存不上也照样换，下次启动回到旧值 */ }
-  // 整页淡过去，而不是一下子跳过去
-  if (motionOn() && 'startViewTransition' in document) document.startViewTransition(paint); else paint();
 }
 
 export function usePrefs(): Prefs {
