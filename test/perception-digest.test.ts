@@ -25,7 +25,7 @@ test('摘要：前台打开的文件在工作区里就给路径，不在就说�
   assert.ok(inside.includes(`打开的文件 ${join(root, 'notes', '预算.xlsx')}`));
   assert.ok(!inside.includes('不在工作区里'));
   const out = digestWithFront(root, join(outside, '报价.xlsx'));
-  assert.ok(out.includes(`打开的文件 ${join(outside, '报价.xlsx')}（不在工作区里，read_doc 读不到）`));
+  assert.ok(out.includes(`打开的文件 ${join(outside, '报价.xlsx')}（不在工作区里，read_doc 读不到；值得读的话用 propose_workspace_dir`));
   const none = digestWithFront(root, null);
   assert.ok(!none.includes('打开的文件'));
 });

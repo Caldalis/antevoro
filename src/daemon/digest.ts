@@ -218,7 +218,7 @@ function docNote(doc: string | null | undefined, d: DigestInput): string {
   if (!doc) return '';
   const home = homedir();
   const shown = doc.startsWith(home + '/') ? `~${doc.slice(home.length)}` : doc;
-  return `；打开的文件 ${shown}${d.workspace.contains(doc) ? '' : '（不在工作区里，read_doc 读不到）'}`;
+  return `；打开的文件 ${shown}${d.workspace.contains(doc) ? '' : '（不在工作区里，read_doc 读不到；值得读的话用 propose_workspace_dir 提议把所在目录加进工作区）'}`;
 }
 
 function goalLine(g: Goal, store: Store): string {
