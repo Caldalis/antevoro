@@ -21,7 +21,7 @@ export function AppearanceSettings() {
             ))}
           </div>
         </Row>
-        <Row label="字体大小" hint="文字、控件和间距一起按比例变">
+        <Row label="字体大小" hint="正文和控件按比例缩放，侧栏保持舒适宽度">
           <Segmented value={p.fontSize} onChange={(fontSize) => void setPrefs({ fontSize })} options={FONT_SIZES} />
         </Row>
         <Row label="字体" hint="衬线用的是宋体和 Charter">
@@ -33,16 +33,19 @@ export function AppearanceSettings() {
       </Section>
 
       <Section title="预览" hint="收件箱里的一条大概是这个样子。">
-        <div aria-hidden="true" className="pointer-events-none flex items-start gap-3 py-1">
+        <div aria-hidden="true" className="pointer-events-none flex items-start gap-3 rounded-xl bg-paper/65 p-3.5">
           <span className="flex h-6 items-center"><Dot tone="brand" /></span>
           <div className="min-w-0 flex-1">
-            <div className="text-md font-medium text-ink">把“链接过期”合进 main</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-md font-medium text-ink">把“链接过期”合进 main</span>
+              <Badge tone="ok">验证通过</Badge>
+            </div>
             <div className="mt-0.5 text-xs text-mute">要你决定 · 可撤销 · 33 分钟前</div>
-            <div className="mt-2 text-base leading-relaxed text-ink-soft">手刚做完，测试全过；访问统计要在它上面接着做。</div>
+            <div className="mt-2 text-sm leading-relaxed text-ink-soft">手刚做完，测试全过；访问统计要在它上面接着做。</div>
             <div className="mt-3 flex items-center gap-1.5">
-              <Button variant="primary" tabIndex={-1}>同意</Button>
-              <Button tabIndex={-1}>不要</Button>
-              <span className="ml-2"><Badge tone="ok">验证通过</Badge></span>
+              <Button small variant="primary" tabIndex={-1}>同意</Button>
+              <Button small tabIndex={-1}>不要</Button>
+              <Button small variant="ghost" tabIndex={-1}>全屏改动</Button>
             </div>
           </div>
         </div>

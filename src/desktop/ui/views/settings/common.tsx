@@ -17,9 +17,12 @@ export const markRestartNeeded = (): void => setRestartNeeded(true);
 export function RestartHint() {
   const needed = useSyncExternalStore(restartStore.subscribe, restartStore.get);
   const service = useQuery('service.get', null);
+  const overview = useQuery('overview', null);
   const toast = useToast();
   const [busy, setBusy] = useState(false);
-  if (!needed) return null;
+  const running = !!service.data?.running || !!overview.data?.daemon.up;
+  // 首次安装尚未启动时，无需反复提示“重启后生效”
+  if (!needed || !running) return null;
   const restart = async () => {
     setBusy(true);
     try {
@@ -139,8 +142,8 @@ export function SaveBar({ dirty, saving, onSave, onDiscard, hint }: { dirty: num
   });
   if (!dirty) return null;
   return (
-    <div className="sticky bottom-5 z-10 flex animate-rise items-center gap-2 rounded-2xl border border-line bg-raise py-2.5 pl-4 pr-2.5 shadow-float">
-      <span className="mr-auto text-sm text-ink-soft">改了 {dirty} 项，还没保存{hint ? `。${hint}` : ''}</span>
+    <div className="sticky bottom-5 z-10 flex animate-rise items-center gap-2 rounded-2xl border border-line bg-raise/95 py-2.5 pl-4 pr-2.5 shadow-float backdrop-blur-md">
+      <span className="mr-auto text-sm text-ink-soft">改了 {dirty} 项，还没保存{hint ? ` · ${hint}` : ''}</span>
       <span className="flex items-center gap-1 pr-1 text-2xs text-faint"><Kbd>⌘S</Kbd></span>
       <Button onClick={onDiscard}>放弃</Button>
       <Button variant="primary" busy={saving} onClick={onSave}>保存</Button>

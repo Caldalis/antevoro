@@ -2,11 +2,11 @@ import { useState } from 'react';
 import { call } from '../../bridge.ts';
 import { Button, FIELD, Loading, Notice, NumberInput, Row, Section, Select, TextInput } from '../../components.tsx';
 import { useToast } from '../../overlays.tsx';
-import { CEILING_HELP, clock, cx } from '../../format.ts';
+import { CEILING_HELP, CEILING_LABEL, clock, cx } from '../../format.ts';
 import { SaveBar, useConfigDraft, useGuardDraft, RestartHint, type GuardDraft } from './common.tsx';
 import type { GuardValues, Level } from '../../../api.ts';
 
-// 权限上限、节奏与预算、提醒：这三页改的都是"守卫"——它自己绕不过去的硬限制。改了立刻生效。
+// 权限上限、节奏与预算、提醒：守卫值立刻生效，配置文件需重启生效。提醒页合并为单一保存条避免双浮条冲突。
 
 type Attention = 'focused' | 'gap' | 'away';
 const ATTENTION: Array<{ key: Attention; label: string }> = [{ key: 'focused', label: '你专注时' }, { key: 'gap', label: '你有空档时' }, { key: 'away', label: '你不在时' }];
@@ -18,10 +18,10 @@ const TimeInput = ({ value, onChange }: { value: string; onChange: (v: string) =
 function Triple({ g, field, min, max }: { g: GuardDraft; field: 'maxHandsByAttention' | 'maxNudgeTierByAttention'; min: number; max: number }) {
   const v = g.get(field) as Record<Attention, number>;
   return (
-    <div className="flex gap-4">
+    <div className="flex flex-wrap gap-4">
       {ATTENTION.map((a) => (
         <label key={a.key} className="flex items-center gap-2 text-sm text-ink-soft">{a.label}
-          <NumberInput value={v[a.key]} min={min} max={max} className="w-14" onChange={(n) => g.set(field, { ...v, [a.key]: Math.round(n) } as GuardValues[typeof field])} />
+          <NumberInput value={v[a.key]} min={min} max={max} className="w-16" onChange={(n) => g.set(field, { ...v, [a.key]: Math.round(n) } as GuardValues[typeof field])} />
         </label>
       ))}
     </div>
@@ -47,7 +47,7 @@ export function CeilingSettings() {
     setBusy(true);
     try {
       const r = await call('guard.set', { values, note: why });
-      toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? (values.authorityCeiling ? `上限已设为 ${values.authorityCeiling}` : '上限已解除') : r.queued ? '已排队' : '没有生效', detail: r.ok ? undefined : r.detail });
+      toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? (values.authorityCeiling ? `权限上限已设为 ${values.authorityCeiling}` : '权限上限已解除') : r.queued ? '已排队' : '没有生效', detail: r.ok ? undefined : r.detail });
     } catch (e) { toast({ tone: 'bad', title: '没有生效', detail: (e as Error).message }); }
     setBusy(false);
     g.reload();
@@ -57,26 +57,24 @@ export function CeilingSettings() {
     void apply({ authorityCeiling: level, authorityCeilingUntil: end }, note.trim());
   };
   return (
-    <>
-      <Section title="权限上限" hint="一个总开关：不管哪个目标、哪类动作，它被信任的程度都不超过这一档。刚开始用、或者想让它只看不动的时候设上。上限压着的动作，你点了同意也不会落地。">
-        {active
-          ? <Notice tone="warn" title={`现在的上限：${current}　${CEILING_HELP[current as Level]}`} action={<Button small busy={busy} onClick={() => void apply({ authorityCeiling: '', authorityCeilingUntil: '' }, '在桌面端解除')}>解除上限</Button>}>{until ? `到 ${clock(until)} 自动解除` : '一直有效，直到你解除'}</Notice>
-          : <Notice tone="neutral" title="现在没有上限">每个目标按它自己的等级来。</Notice>}
-        <div className="mt-2">
-          <Row label="设为" hint={CEILING_HELP[level]}>
-            <Select value={level} onChange={setLevel} className="w-44" options={(['L0', 'L1', 'L2', 'L3'] as Level[]).map((l) => ({ value: l, label: l }))} />
-          </Row>
-          <Row label="持续多久">
-            {duration === 'at' && <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} className={cx(FIELD, 'tabular-nums')} />}
-            <Select value={duration} onChange={setDuration} className="w-44" options={DURATIONS} />
-          </Row>
-          <Row label="为什么（可以不写）" hint="会记进它的经历，它醒来能看到">
-            <TextInput value={note} onChange={setNote} placeholder="比如：第一周先只读" className="w-72" />
-          </Row>
-        </div>
-        <div className="mt-3 flex justify-end"><Button variant="primary" busy={busy} disabled={duration === 'at' && Number.isNaN(new Date(at).getTime())} onClick={set}>{active ? '改成这个上限' : '设上限'}</Button></div>
-      </Section>
-    </>
+    <Section title="权限上限" hint="一个总开关：不管哪个目标、哪类动作，它被信任的程度都不超过这一档。刚开始用、或者想让它只看不动的时候设上。上限压着的动作，你点了同意也不会落地。">
+      {active
+        ? <Notice tone="warn" title={`现在的上限：${CEILING_LABEL[current as Level] ?? current}`} action={<Button small busy={busy} onClick={() => void apply({ authorityCeiling: '', authorityCeilingUntil: '' }, '在桌面端解除')}>解除上限</Button>}>{until ? `到 ${clock(until)} 自动解除` : '一直有效，直到你解除'}</Notice>
+        : <Notice tone="neutral" title="现在没有上限">每个目标按它自己的等级来。</Notice>}
+      <div className="mt-3">
+        <Row label="设为" hint={CEILING_HELP[level]}>
+          <Select value={level} onChange={setLevel} className="w-52" options={(['L0', 'L1', 'L2', 'L3'] as Level[]).map((l) => ({ value: l, label: CEILING_LABEL[l] }))} />
+        </Row>
+        <Row label="持续多久">
+          {duration === 'at' && <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} className={cx(FIELD, 'tabular-nums')} />}
+          <Select value={duration} onChange={setDuration} className="w-44" options={DURATIONS} />
+        </Row>
+        <Row label="为什么（可以不写）" hint="会记进它的经历，它醒来能看到">
+          <TextInput value={note} onChange={setNote} placeholder="比如：第一周先只读" className="w-full sm:w-64" />
+        </Row>
+      </div>
+      <div className="mt-3 flex justify-end"><Button variant="primary" busy={busy} disabled={duration === 'at' && Number.isNaN(new Date(at).getTime())} onClick={set}>{active ? '改成这个上限' : '设上限'}</Button></div>
+    </Section>
   );
 }
 
@@ -91,7 +89,7 @@ export function RhythmSettings() {
         <Row stack label="安静时段" hint="这段时间里一律不叫醒它，你对它说话也一样：话会记下，但要等它之后醒来才看到。已经在排队的事留到时段结束。">
           <div className="space-y-2">
             {quiet.map((q, k) => (
-              <div key={k} className="flex items-center gap-2 text-sm text-ink-soft">
+              <div key={k} className="flex flex-wrap items-center gap-2 text-sm text-ink-soft">
                 从 <TimeInput value={q.from} onChange={(v) => g.set('quietHours', quiet.map((x, i) => (i === k ? { ...x, from: v } : x)))} />
                 到 <TimeInput value={q.to} onChange={(v) => g.set('quietHours', quiet.map((x, i) => (i === k ? { ...x, to: v } : x)))} />
                 <Button small variant="ghost" onClick={() => g.set('quietHours', quiet.filter((_, i) => i !== k))}>移除</Button>
@@ -112,7 +110,7 @@ export function RhythmSettings() {
         <Row label="每次醒来最多调用几次工具" hint="防止一次想太久">{n('maxToolCallsPerWake', 5, 1000)}</Row>
       </Section>
 
-      <Section title="手" hint="手是它派出去干活的进程。">
+      <Section title="后台任务（手）" hint="手是它派出去在隔离副本里干活的进程。">
         <Row stack label="同时最多几只" hint="你在用电脑时少派一些，不抢你的机器"><Triple g={g} field="maxHandsByAttention" min={0} max={32} /></Row>
         <Row label="多久没进展就打断" hint="分钟">{n('handStallMinutes', 1, 600)}</Row>
         <Row label="一只手最长跑多久" hint="小时">{n('handMaxHours', 1, 72)}</Row>
@@ -136,6 +134,14 @@ export function NudgeSettings() {
   if (g.loading || !g.values || c.loading || !c.data) return <Loading />;
   const perDay = g.get('maxNudgesPerDay');
   const tier3 = c.get<string>('nudge', 'tier3');
+  const totalDirty = g.dirty + c.dirty;
+  const saveAll = async () => {
+    if (g.dirty) await g.save();
+    if (c.dirty) await c.save();
+  };
+  const discardAll = () => { g.discard(); c.discard(); };
+  const hint = g.dirty && c.dirty ? '提醒上限立刻生效，投递方式重启后生效' : c.dirty ? '重启后生效' : '保存后立刻生效';
+
   return (
     <>
       <RestartHint />
@@ -152,7 +158,6 @@ export function NudgeSettings() {
         <Row label="第 3 档每天最多几条"><NumberInput value={perDay[3]} min={0} max={50} onChange={(v) => g.set('maxNudgesPerDay', { ...perDay, 3: Math.round(v) })} /></Row>
         <Row label="第 4 档每天最多几条"><NumberInput value={perDay[4]} min={0} max={10} onChange={(v) => g.set('maxNudgesPerDay', { ...perDay, 4: Math.round(v) })} /></Row>
       </Section>
-      <SaveBar dirty={g.dirty} saving={g.saving} onSave={() => void g.save()} onDiscard={g.discard} hint="保存后立刻生效" />
       <Section title="第 3 档发到哪里" hint="重启后生效">
         {c.data.error && <Notice tone="bad" title="配置文件读不了">{c.data.error}</Notice>}
         <Row label="方式"><Select value={tier3} onChange={(v) => c.set('nudge', 'tier3', v)} options={[{ value: 'notification', label: '系统通知（静默）' }, { value: 'lark', label: '飞书私聊' }]} /></Row>
@@ -163,7 +168,7 @@ export function NudgeSettings() {
           </>
         )}
       </Section>
-      <SaveBar dirty={c.dirty} saving={c.saving} onSave={() => void c.save()} onDiscard={c.discard} hint="重启后生效" />
+      <SaveBar dirty={totalDirty} saving={g.saving || c.saving} onSave={() => void saveAll()} onDiscard={discardAll} hint={hint} />
     </>
   );
 }

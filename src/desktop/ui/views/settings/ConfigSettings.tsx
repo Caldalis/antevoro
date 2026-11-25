@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { call } from '../../bridge.ts';
+import { call, pickDir } from '../../bridge.ts';
 import { useQuery } from '../../hooks.ts';
 import { Badge, Button, ListInput, Loading, Notice, NumberInput, Row, Section, Select, TextInput, Toggle } from '../../components.tsx';
 import { Dialog, useToast } from '../../overlays.tsx';
@@ -29,7 +29,9 @@ function Frame({ c, children }: { c: ConfigDraft; children: React.ReactNode }) {
 }
 
 const Bool = ({ c, section, name, disabled }: { c: ConfigDraft; section: string; name: string; disabled?: boolean }) => <Toggle value={!!c.get<boolean>(section, name)} disabled={disabled} onChange={(v) => c.set(section, name, v)} />;
-const List = ({ c, section, name, placeholder, mono = true }: { c: ConfigDraft; section: string; name: string; placeholder: string; mono?: boolean }) => <ListInput value={c.get<string[]>(section, name) ?? []} onChange={(v) => c.set(section, name, v)} placeholder={placeholder} mono={mono} />;
+const List = ({ c, section, name, placeholder, mono = true, onPick }: { c: ConfigDraft; section: string; name: string; placeholder: string; mono?: boolean; onPick?: () => Promise<string | null> }) => (
+  <ListInput value={c.get<string[]>(section, name) ?? []} onChange={(v) => c.set(section, name, v)} placeholder={placeholder} mono={mono} onPick={onPick} />
+);
 
 export function ModelSettings() {
   const c = useConfigDraft();
@@ -37,8 +39,8 @@ export function ModelSettings() {
     <Frame c={c}>
       {ROLES.map((r) => (
         <Section key={r.key} title={r.label} hint={r.hint}>
-          <Row label="模型"><TextInput mono className="w-72" value={c.get<string>(`models.${r.key}`, 'model') ?? ''} onChange={(v) => c.set(`models.${r.key}`, 'model', v.trim())} /></Row>
-          <Row label="模型服务" hint="服务的名字。密钥在 密钥 一页里填"><TextInput mono className="w-72" value={c.get<string>(`models.${r.key}`, 'provider') ?? ''} onChange={(v) => c.set(`models.${r.key}`, 'provider', v.trim())} /></Row>
+          <Row label="模型"><TextInput mono className="w-full sm:w-64" value={c.get<string>(`models.${r.key}`, 'model') ?? ''} onChange={(v) => c.set(`models.${r.key}`, 'model', v.trim())} /></Row>
+          <Row label="模型服务" hint="服务的名字。密钥在 密钥 一页里填"><TextInput mono className="w-full sm:w-64" value={c.get<string>(`models.${r.key}`, 'provider') ?? ''} onChange={(v) => c.set(`models.${r.key}`, 'provider', v.trim())} /></Row>
           <Row label="思考强度" hint="越高想得越久、越贵"><Select value={c.get<string>(`models.${r.key}`, 'effort') ?? ''} options={EFFORT} className="w-40" onChange={(v) => c.set(`models.${r.key}`, 'effort', v || null)} /></Row>
         </Section>
       ))}
@@ -51,14 +53,22 @@ export function ModelSettings() {
   );
 }
 
-export function WorkspaceSettings() {
+export function WorkspaceSettings({ go }: { go: (to: string) => void }) {
   const c = useConfigDraft();
   const o = useQuery('overview', null);
   const repos = o.data?.repos ?? [];
+  const roots = c.get<string[]>('workspaces', 'roots') ?? [];
+  const onboardingReady = o.data && !o.data.hasData && c.data?.exists && roots.length > 0 && c.dirty === 0;
+
   return (
     <Frame c={c}>
-      <Section title="工作区" hint="它只看、只动这些目录里的 Git 仓库。目录可以用 ~ 开头。">
-        <List c={c} section="workspaces" name="roots" placeholder="~/work" />
+      {onboardingReady && (
+        <Notice tone="ok" title="工作区已设好" action={<Button small variant="primary" onClick={() => go('settings/service')}>下一步：安装运行</Button>}>
+          接着把 Antevoro 装成常驻服务，它就可以开始盯着这些仓库了。
+        </Notice>
+      )}
+      <Section title="工作区" hint="它只看、只动这些目录里的 Git 仓库。可以直接从访达选择目录，或手填 ~ 开头的路径。">
+        <List c={c} section="workspaces" name="roots" placeholder="~/work" onPick={pickDir} />
       </Section>
       <Section title={`现在找到的仓库（${repos.length}）`} hint="按已保存的工作区扫出来的">
         {repos.length ? <div className="flex flex-wrap gap-1.5">{repos.map((r) => <Badge key={r}>{r}</Badge>)}</div> : <div className="text-sm text-mute">工作区里还没有 Git 仓库。</div>}
@@ -131,7 +141,7 @@ export function LarkSettings() {
     <Frame c={c}>
       <Section title="现在的状态" actions={<Button onClick={() => void grant()}>{missing.length ? '去授权' : '重新授权'}</Button>}>
         <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft">{(l.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
-        {missing.length > 0 && <div className="mt-2"><Notice tone="warn" title="缺授权的那一路现在不跑">点"去授权"会打开终端，按提示在飞书里点一次同意。授权完半小时内自动接上。</Notice></div>}
+        {missing.length > 0 && <div className="mt-2"><Notice tone="warn" title="缺授权的那一路现在不跑">点“去授权”会打开终端，按提示在飞书里点一次同意。授权完半小时内自动接上。</Notice></div>}
       </Section>
       <Section title="从飞书读什么" hint="只读，用你自己的身份。要先装好并登录 lark-cli。">
         <Row label="飞书"><Bool c={c} section="lark" name="enabled" /></Row>
@@ -182,11 +192,11 @@ export function ReachSettings() {
       {picker && (
         <Dialog title="正在运行的应用" wide onClose={() => setPicker(null)}>
           {picker.error ? <Notice tone="warn" title="没有拿到列表">{picker.error}</Notice> : picker.apps.length === 0 ? <div className="py-6 text-center text-sm text-mute">现在没有开着的有界面的应用</div> : (
-            <div className="max-h-[60vh] space-y-1 overflow-auto">
+            <div className="max-h-[60vh] space-y-1.5 overflow-auto">
               {picker.apps.map((a) => (
-                <div key={a.bundle} className="flex items-center gap-3 rounded-lg bg-fill px-3 py-2">
+                <div key={a.bundle} className="flex items-center gap-3 rounded-xl bg-fill/80 px-3.5 py-2.5">
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm text-ink">{a.name}</div>
+                    <div className="truncate text-sm font-medium text-ink">{a.name}</div>
                     <div className="truncate font-mono text-xs text-mute">{a.bundle}</div>
                   </div>
                   <Button small disabled={apps.includes(a.bundle)} onClick={() => { add('allowed_apps', a.bundle); toast({ tone: 'ok', title: '已加进草稿', detail: '保存后生效' }); }}>允许</Button>
@@ -203,12 +213,10 @@ export function ReachSettings() {
 
 const WEB_STATUS: Record<string, string> = { error: '失败', rejected: '被拒' };
 
-// 联网：心智与手的 web_search、web_fetch。查询词与网址都记着，下面能逐条看
-export function WebSettings() {
+export function WebSettings({ go }: { go: (to: string) => void }) {
   const c = useConfigDraft();
   const w = useQuery('web.get', null, ['wake', 'hands']);
   const [open, setOpen] = useState<string | null>(null);
-  const shown = useQuery('web.show', { id: open ?? '' });
   const on = !!c.get<boolean>('web', 'enabled');
   const calls = w.data?.calls ?? [];
   return (
@@ -222,11 +230,15 @@ export function WebSettings() {
       <Section title="不去的网站" hint="按域名挡，example.com 也挡它的子域名。搜索结果里这些网站的来源会被去掉。">
         <List c={c} section="web" name="blocked_domains" placeholder="example.com" />
       </Section>
-      <Section title={`查过什么${w.data ? `（今天 ${w.data.usedToday} / ${w.data.cap}）` : ''}`} hint="搜索词和网址由它自己生成，会离开这台电脑，全部记在这里。点一条看结果原文。">
+      <Section
+        title={`最近查过什么${w.data ? `（今天 ${w.data.usedToday} / ${w.data.cap}）` : ''}`}
+        hint="搜索词和网址由它自己生成，会离开这台电脑，全部记在这里。点一条看结果原文。"
+        actions={<Button small variant="ghost" onClick={() => go('activity/web')}>在活动页查看全部</Button>}
+      >
         {!on && <div className="mb-2 text-sm text-mute">联网关着：它查不了，下面是以前的记录。</div>}
         {calls.length ? (
-          <div className="-mx-2 max-h-96 overflow-auto">
-            {calls.map((r) => (
+          <div className="-mx-2 max-h-80 overflow-auto">
+            {calls.slice(0, 30).map((r) => (
               <button key={r.id} type="button" onClick={() => setOpen(r.id)} className="no-drag flex w-full items-baseline gap-3 rounded-lg px-2 py-1.5 text-left text-sm transition-colors duration-150 hover:bg-hover active:bg-press">
                 <span className="w-24 shrink-0 tabular-nums text-faint">{clock(r.ts)}</span>
                 <span className="w-10 shrink-0 text-mute">{r.by === 'chief' ? '思考' : '干活'}</span>
@@ -237,11 +249,16 @@ export function WebSettings() {
           </div>
         ) : <div className="text-sm text-mute">还没有联网记录。</div>}
       </Section>
-      {open && (
-        <Dialog title="联网记录" wide onClose={() => setOpen(null)}>
-          {shown.loading ? <Loading /> : <pre className="selectable max-h-[60vh] overflow-auto whitespace-pre-wrap text-xs leading-relaxed text-ink-soft">{shown.data?.text ?? '找不到这一条'}</pre>}
-        </Dialog>
-      )}
+      {open && <WebRecordDialog id={open} onClose={() => setOpen(null)} />}
     </Frame>
+  );
+}
+
+function WebRecordDialog({ id, onClose }: { id: string; onClose: () => void }) {
+  const shown = useQuery('web.show', { id });
+  return (
+    <Dialog title="联网记录" wide onClose={onClose}>
+      {shown.loading ? <Loading /> : <pre className="selectable max-h-[60vh] overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-ink-soft">{shown.data?.text ?? '找不到这一条'}</pre>}
+    </Dialog>
   );
 }
