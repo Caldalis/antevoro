@@ -4,11 +4,12 @@ import type { InboxItem } from '../shared/types.ts';
 import { parseRecipe, describeRecipe } from './landing/index.ts';
 import { localTime } from '../shared/time.ts';
 import { levelNeeded, levelRank, type Ceiling } from './record.ts';
+import type { TrustMode } from '../shared/types.ts';
 
 // 菜单栏（architecture-v3 §8.4，D71）：身体把整份 SwiftBar 菜单渲染成 state/menubar.txt，插件只管 cat。
 // 单步反应后台静默执行并用系统通知回执；看全貌、R3 确认、看改动、自己写答案和总览都直接打开桌面端对应页面，不弹终端。
 
-export interface MenubarInput { items: InboxItem[]; more: number; held: InboxItem[]; ambient: number; halted: boolean; cli: string; ceiling?: Ceiling | null }
+export interface MenubarInput { items: InboxItem[]; more: number; held: InboxItem[]; ambient: number; halted: boolean; cli: string; ceiling?: Ceiling | null; trust?: TrustMode }
 
 const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
 
@@ -33,6 +34,8 @@ export function renderMenubar(m: MenubarInput): string {
   else L.push(`| templateImage=${MARK}`);
   L.push('---');
   if (m.halted) L.push('紧急停止中：不唤醒、不派手、不落地 | color=red');
+  if (m.trust === 'bypass') { L.push('落地不问中：动作不等你点头就落地，每次都会通知你 | color=red'); L.push(open('改回自动', 'settings/trust', '')); }
+  else if (m.trust === 'open') L.push('权限模式：全部放开（落地仍每次问你） | color=gray');
   if (!m.items.length) L.push('收件箱空，没什么等你');
   for (const i of m.items) {
     L.push(`${(i.delivered ?? 0) < 1 ? '· ' : ''}[${TYPE_LABEL[i.type]}] ${clean(i.title, 70)}`);

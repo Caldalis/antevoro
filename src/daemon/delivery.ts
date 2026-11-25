@@ -155,7 +155,7 @@ export class Delivery {
       mkdirSync(this.d.stateDir, { recursive: true });
       writeFileSync(join(this.d.stateDir, 'badge.txt'), badge + (badge ? '\n' : ''));
       writeFileSync(join(this.d.stateDir, 'line.txt'), line + (line ? '\n' : ''));
-      writeFileSync(join(this.d.stateDir, 'menubar.txt'), renderMenubar({ items: shown, more: open.length - shown.length, held, ambient: ambient.length, halted, cli: this.d.cli ?? 'antevoro', ceiling: ceilingAt(this.d.guard.values(), now) }));
+      writeFileSync(join(this.d.stateDir, 'menubar.txt'), renderMenubar({ items: shown, more: open.length - shown.length, held, ambient: ambient.length, halted, cli: this.d.cli ?? 'antevoro', ceiling: ceilingAt(this.d.guard.values(), now), trust: this.d.guard.values().trustMode }));
       writeFileSync(join(this.d.stateDir, 'alive'), `${now.toISOString()}\n`);
     } catch { /* 写不了就下一拍再写 */ }
     this.d.onChange?.(badge, counts);

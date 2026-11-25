@@ -4,6 +4,7 @@ import type { Attention, Goal, GuardValues, Trigger } from '../shared/types.ts';
 import { Guard } from '../daemon/guard.ts';
 import { readHalt } from '../daemon/halt.ts';
 import { describeCeiling } from '../daemon/record.ts';
+import { TRUST_LABEL } from '../shared/trust.ts';
 import { computeMetrics } from '../daemon/metrics.ts';
 import { isLive, nextDue, parseDuration } from '../daemon/triggers.ts';
 import { Workspace } from '../daemon/workspace.ts';
@@ -29,6 +30,7 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
   const thread = store.getChief('thread_id');
   L.push(`心智线程 ${thread?.slice(0, 8) ?? '（无）'}，换新 ${store.getChief('rotations') ?? 0} 次；上次唤醒 ${lastWake ? `${localTime(lastWake.ts)} ${lastWake.endedWith ?? '进行中'}` : '（无）'}`);
   const ceiling = guard.ceiling(now);
+  if (v.trustMode !== 'auto') L.push(`权限模式：${TRUST_LABEL[v.trustMode]}${v.trustMode === 'bypass' ? '（动作不等你点头就落地，每次都会通知你；antevoro guard mode auto 改回）' : ''}${v.authorityCeiling ? `；权威上限 ${v.authorityCeiling} 暂停中` : ''}`);
   if (ceiling) L.push(`阶段门：${describeCeiling(ceiling)}`);
   L.push('');
 

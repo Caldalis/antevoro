@@ -3,6 +3,7 @@ import { Guard } from '../daemon/guard.ts';
 import { deriveAttention } from '../daemon/attention.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import { describeCeiling } from '../daemon/record.ts';
+import { TRUST_LABEL } from '../shared/trust.ts';
 import { localTime, humanMs } from '../shared/time.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { stateFile, type PerceptionSnapshot } from '../daemon/perception.ts';
@@ -44,7 +45,7 @@ export function renderStatus(store: Store, cfg: AntevoroConfig): string {
   L.push(`收件箱：${open.filter((i) => i.status === 'published').length} 条未反应，${open.filter((i) => i.status === 'held').length} 条压后${queued ? `；${queued} 条桌面操作等你离开后执行` : ''}${running ? `；${running} 条桌面操作正在执行` : ''}`);
   L.push(`预算：今日 token ${fmt(ctx.dayTokensUsed)} / ${fmt(v.dailyTokens)}，本月 ${fmt(ctx.monthTokensUsed)} / ${fmt(v.monthlyTokens)}；本小时唤醒 ${ctx.wakesThisHour} / ${v.maxChiefWakesPerHour}；今日候选 ${ctx.candidatesToday} / ${v.maxCandidatesPerDay}，第 3 档 ${ctx.nudgesToday[3]} / ${v.maxNudgesPerDay[3]}，第 4 档 ${ctx.nudgesToday[4]} / ${v.maxNudgesPerDay[4]}`);
   const ceiling = guard.ceiling(now);
-  L.push(`守卫：安静时段 ${v.quietHours.length ? v.quietHours.map((q) => `${q.from}-${q.to}`).join(',') : '无'}；巡航 专注 ${v.cruiseEveryMin.focused || '关'}、空档 ${v.cruiseEveryMin.gap || '关'}、离开 ${v.cruiseEveryMin.away || '关'} 分钟；心跳 ${v.maxChiefSilenceHours}h；每次唤醒最多 ${v.maxToolCallsPerWake} 次工具；试用期 ${v.minTrialDays} 天；整理 ${v.consolidationAt}；${ceiling ? describeCeiling(ceiling) : '权威上限 无'}`);
+  L.push(`守卫：安静时段 ${v.quietHours.length ? v.quietHours.map((q) => `${q.from}-${q.to}`).join(',') : '无'}；巡航 专注 ${v.cruiseEveryMin.focused || '关'}、空档 ${v.cruiseEveryMin.gap || '关'}、离开 ${v.cruiseEveryMin.away || '关'} 分钟；心跳 ${v.maxChiefSilenceHours}h；每次唤醒最多 ${v.maxToolCallsPerWake} 次工具；试用期 ${v.minTrialDays} 天；整理 ${v.consolidationAt}；权限模式 ${TRUST_LABEL[v.trustMode]}；${ceiling ? describeCeiling(ceiling) : v.authorityCeiling && v.trustMode !== 'auto' ? `权威上限 ${v.authorityCeiling}（暂停中）` : '权威上限 无'}`);
   // 还会响的触发器：没用完次数、at 的还没触发过
   const triggers = store.listTriggers({ state: 'active' }).filter((t) => (t.maxFires === null || t.fires < t.maxFires) && !('at' in t.when && t.lastFiredAt && t.lastFiredAt >= t.when.at));
   const next = triggers.map((t) => ({ t, at: 'at' in t.when ? new Date(t.when.at).getTime() : 'every' in t.when && t.when.anchor ? nextEvery(t.when.every, t.when.anchor, t.lastFiredAt) : null })).filter((x) => x.at !== null).sort((a, b) => a.at! - b.at!);
