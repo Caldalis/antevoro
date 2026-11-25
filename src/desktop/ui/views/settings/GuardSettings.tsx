@@ -15,7 +15,7 @@ const TimeInput = ({ value, onChange }: { value: string; onChange: (v: string) =
   <input type="time" value={value} onChange={(e) => { if (e.target.value) onChange(e.target.value); }} className={cx(FIELD, 'tabular-nums')} />
 );
 
-function Triple({ g, field, min, max }: { g: GuardDraft; field: 'maxHandsByAttention' | 'maxNudgeTierByAttention'; min: number; max: number }) {
+function Triple({ g, field, min, max }: { g: GuardDraft; field: 'maxHandsByAttention' | 'maxNudgeTierByAttention' | 'cruiseEveryMin'; min: number; max: number }) {
   const v = g.get(field) as Record<Attention, number>;
   return (
     <div className="flex flex-wrap gap-4">
@@ -82,10 +82,10 @@ export function RhythmSettings() {
   const g = useGuardDraft();
   if (g.loading || !g.values) return <Loading />;
   const quiet = g.get('quietHours');
-  const n = (key: 'maxChiefWakesPerHour' | 'maxUrgentWakesPerDay' | 'maxChiefSilenceHours' | 'maxToolCallsPerWake' | 'maxCandidatesPerDay' | 'minTrialDays' | 'handStallMinutes' | 'handMaxHours', min: number, max: number) => <NumberInput value={g.get(key)} min={min} max={max} onChange={(v) => g.set(key, Math.round(v))} />;
+  const n = (key: 'maxChiefWakesPerHour' | 'maxUrgentWakesPerDay' | 'maxChiefSilenceHours' | 'maxToolCallsPerWake' | 'maxCandidatesPerDay' | 'minTrialDays' | 'handStallMinutes' | 'handMaxHours' | 'restartQuietMin', min: number, max: number) => <NumberInput value={g.get(key)} min={min} max={max} onChange={(v) => g.set(key, Math.round(v))} />;
   return (
     <>
-      <Section title="什么时候可以醒" hint="它不是一直在跑：有事发生、到了约好的时间才醒来想一次。">
+      <Section title="什么时候可以醒" hint="有事发生、到了约好的时间、或到了巡航的间隔，它就醒来想一次。">
         <Row stack label="安静时段" hint="这段时间里一律不叫醒它，你对它说话也一样：话会记下，但要等它之后醒来才看到。已经在排队的事留到时段结束。">
           <div className="space-y-2">
             {quiet.map((q, k) => (
@@ -100,6 +100,8 @@ export function RhythmSettings() {
         </Row>
         <Row label="每小时最多醒几次" hint="超过的推到下一个小时">{n('maxChiefWakesPerHour', 1, 60)}</Row>
         <Row label="每天最多插队几次" hint="你说话、你的反应这类急事可以不排队，一天这么多次">{n('maxUrgentWakesPerDay', 0, 100)}</Row>
+        <Row stack label="巡航：隔多久主动醒一次" hint="分钟，0 即这一档不巡航。不管有没有事发生，它按你此刻的状态隔这么久主动看一眼、备点东西：你不在时放手做，你在用电脑时也做，只是不抢键鼠和焦点。"><Triple g={g} field="cruiseEveryMin" min={0} max={1440} /></Row>
+        <Row label="重启后多久内不叫醒" hint="分钟。刚醒过不久就重启（比如你在改它）不算事件；0 即每次重启都叫醒">{n('restartQuietMin', 0, 240)}</Row>
         <Row label="太久没醒就自己醒一次" hint="小时。确认它还在、没有漏掉什么">{n('maxChiefSilenceHours', 1, 168)}</Row>
         <Row label="每天整理的时刻" hint="它每天整理一次记忆和账，挑你不在的时候"><TimeInput value={g.get('consolidationAt')} onChange={(v) => g.set('consolidationAt', v)} /></Row>
       </Section>
