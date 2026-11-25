@@ -27,4 +27,5 @@ contextBridge.exposeInMainWorld('antevoro', {
   appearance,
   setPrefs: (/** @type {unknown} */ patch) => ipcRenderer.invoke('antevoro:prefs:set', patch),
   open: (/** @type {string} */ what) => ipcRenderer.invoke('antevoro:open', what),
+  pickDir: () => ipcRenderer.invoke('antevoro:pickDir'),
 });

@@ -25,6 +25,39 @@ const PAPER = { light: '#fafafa', dark: '#131313' };
 
 // electron 用到时才取：核对偏好的那部分（clean）不依赖它，测试里能直接跑
 const file = () => path.join(require('electron').app.getPath('userData'), 'appearance.json');
+const boundsFile = () => path.join(require('electron').app.getPath('userData'), 'window.json');
+
+/** @typedef {{ x?: number, y?: number, width: number, height: number }} WindowBounds */
+
+/** @param {unknown} raw @returns {WindowBounds | null} */
+function cleanBounds(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const b = /** @type {Record<string, unknown>} */ (raw);
+  const width = typeof b.width === 'number' && Number.isFinite(b.width) ? Math.round(b.width) : 0;
+  const height = typeof b.height === 'number' && Number.isFinite(b.height) ? Math.round(b.height) : 0;
+  if (width < 940 || height < 620 || width > 6000 || height > 4000) return null;
+  const out = /** @type {WindowBounds} */ ({ width, height });
+  if (typeof b.x === 'number' && Number.isFinite(b.x)) out.x = Math.round(b.x);
+  if (typeof b.y === 'number' && Number.isFinite(b.y)) out.y = Math.round(b.y);
+  return out;
+}
+
+/** @returns {WindowBounds | null} */
+function loadBounds() {
+  try { return cleanBounds(JSON.parse(readFileSync(boundsFile(), 'utf8'))); } catch { return null; }
+}
+
+/** @param {unknown} raw */
+function saveBounds(raw) {
+  const bounds = cleanBounds(raw);
+  if (!bounds) return;
+  try {
+    const target = boundsFile();
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(`${target}.tmp`, `${JSON.stringify(bounds)}\n`);
+    renameSync(`${target}.tmp`, target);
+  } catch { /* 写不下不影响正常使用 */ }
+}
 
 /** 不认识的键丢掉，不在可选范围里的值退回默认 @param {unknown} raw @returns {Prefs} */
 function clean(raw) {
@@ -54,4 +87,4 @@ function save(raw) {
   return prefs;
 }
 
-module.exports = { load, save, clean, PAPER };
+module.exports = { load, save, clean, loadBounds, saveBounds, cleanBounds, PAPER };

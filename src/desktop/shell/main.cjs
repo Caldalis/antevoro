@@ -1,6 +1,7 @@
 // @ts-check
-const { app, BrowserWindow, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } = require('electron');
 const { existsSync } = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { startBridge, ROOT } = require('./bridge.cjs');
 const { desktopSocketPath, parseRouteArg, startControlServer } = require('./control.cjs');
@@ -23,6 +24,7 @@ let win = null;
 /** @type {import('./prefs.cjs').Prefs} */
 let prefs;
 let ready = false;
+let quitting = false;
 let pendingRoute = parseRouteArg(process.argv);
 /** @type {{ stop(): void } | null} */
 let control = null;
@@ -31,19 +33,52 @@ const bridge = startBridge({ onEvent: (e) => { if (win && !win.isDestroyed()) wi
 
 const paper = () => prefsFile.PAPER[nativeTheme.shouldUseDarkColors ? 'dark' : 'light'];
 
+/** 确保上次记住的位置仍在某块可见屏幕内，避免外接屏拔掉后窗口跑出视野 */
+function initialBounds() {
+  const saved = prefsFile.loadBounds();
+  if (!saved) return { width: 1200, height: 800 };
+  if (typeof saved.x !== 'number' || typeof saved.y !== 'number') return { width: saved.width, height: saved.height };
+  const visible = screen.getAllDisplays().some(({ workArea: a }) =>
+    saved.x + saved.width > a.x + 80 && saved.x < a.x + a.width - 80 &&
+    saved.y + saved.height > a.y + 80 && saved.y < a.y + a.height - 80,
+  );
+  return visible ? saved : { width: saved.width, height: saved.height };
+}
+
 /** @param {string} route */
 function createWindow(route) {
   ready = false;
   pendingRoute = '';
   const initial = route || '';
+  const bounds = initialBounds();
   win = new BrowserWindow({
-    width: 1200, height: 800, minWidth: 940, minHeight: 620,
+    ...bounds, minWidth: 940, minHeight: 620,
     title: 'Antevoro',
     titleBarStyle: 'hiddenInset',
-    trafficLightPosition: { x: 18, y: 18 },
+    trafficLightPosition: { x: 18, y: 17 },
     backgroundColor: paper(),
     show: false,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  let saveTimer = null;
+  const rememberBounds = () => {
+    if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
+    prefsFile.saveBounds(win.getBounds());
+  };
+  const scheduleSave = () => {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(rememberBounds, 300);
+  };
+  win.on('resize', scheduleSave);
+  win.on('move', scheduleSave);
+  // macOS 上点关闭按钮先隐藏窗口常驻后台，再次从 Dock 或菜单栏唤起可秒开，⌘Q 才真正退出
+  win.on('close', (e) => {
+    if (saveTimer) clearTimeout(saveTimer);
+    rememberBounds();
+    if (process.platform === 'darwin' && !quitting && win && !win.isDestroyed()) {
+      e.preventDefault();
+      win.hide();
+    }
   });
   // 这个窗口只显示本地界面：不跳转、不开新窗口；外部链接交给系统浏览器
   win.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -62,7 +97,7 @@ function createWindow(route) {
     app.focus({ steal: true });
     win.focus();
   });
-  win.on('closed', () => { win = null; ready = false; });
+  win.on('closed', () => { if (saveTimer) clearTimeout(saveTimer); win = null; ready = false; });
   void win.loadFile(UI, initial ? { hash: initial } : undefined);
 }
 
@@ -104,6 +139,16 @@ ipcMain.handle('antevoro:open', async (_e, what) => {
   return shell.openPath(target);
 });
 
+// 原生目录选择器：用来选工作区目录，不必手敲路径
+ipcMain.handle('antevoro:pickDir', async () => {
+  const opts = /** @type {import('electron').OpenDialogOptions} */ ({ title: '选择工作区目录', properties: ['openDirectory', 'createDirectory'] });
+  const res = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
+  const picked = !res.canceled ? res.filePaths[0] : null;
+  if (!picked) return null;
+  const home = os.homedir();
+  return picked === home ? '~' : picked.startsWith(`${home}${path.sep}`) ? `~/${picked.slice(home.length + 1)}` : picked;
+});
+
 app.on('second-instance', (_e, argv) => focusAndNavigate(parseRouteArg(argv)));
 app.whenReady().then(() => {
   if (!existsSync(UI)) { console.error(`界面还没构建：先运行 pnpm desktop:build（找不到 ${UI}）`); app.exit(1); return; }
@@ -114,7 +159,7 @@ app.whenReady().then(() => {
   if (app.dock && existsSync(ICON)) app.dock.setIcon(ICON);
   control = startControlServer(desktopSocketPath(), (route) => focusAndNavigate(route));
   createWindow(pendingRoute);
-  app.on('activate', () => { if (!win) createWindow(''); });
+  app.on('activate', () => focusAndNavigate(''));
 });
-app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { control?.stop(); bridge.stop(); });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', () => { quitting = true; control?.stop(); bridge.stop(); });

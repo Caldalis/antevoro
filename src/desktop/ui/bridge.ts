@@ -14,6 +14,7 @@ declare global {
       appearance: Appearance;
       setPrefs(patch: Partial<Prefs>): Promise<Appearance>;
       open(what: 'config' | 'log' | 'home'): Promise<string>;
+      pickDir?(): Promise<string | null>;
     };
   }
 }
@@ -26,3 +27,4 @@ export async function call<M extends MethodName>(method: M, params: Methods[M]['
 
 export const onEvent = (fn: (e: BridgeEvent) => void): (() => void) => window.antevoro.onEvent(fn);
 export const onNavigate = (fn: (route: string) => void): (() => void) => window.antevoro.onNavigate(fn);
+export const pickDir = (): Promise<string | null> => window.antevoro.pickDir ? window.antevoro.pickDir() : Promise.resolve(null);
