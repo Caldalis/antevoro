@@ -283,6 +283,7 @@ export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: b
 export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{ ok: boolean; itemId: string | null; title: string; detail: string }> {
   const { store, bus } = deps;
   const now = new Date().toISOString();
+    if (key === 'trustMode' && !['auto', 'open', 'bypass'].includes(String(value))) return { ok: false, detail: 'trustMode 只能是 auto、open 或 bypass' };
   const item = req.itemId ? store.getItem(req.itemId) : latestLanded(store);
   if (!item) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
   if (!['Y', 'auto'].includes(item.reaction ?? '')) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过' };

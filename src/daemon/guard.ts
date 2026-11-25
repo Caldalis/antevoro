@@ -1,5 +1,5 @@
 import type { GuardValues, Attention } from '../shared/types.ts';
-import { DEFAULT_GUARD } from '../shared/types.ts';
+import { DEFAULT_GUARD, TRUST_MODES, type TrustMode } from '../shared/types.ts';
 import type { Store } from '../store/repo.ts';
 import { ceilingAt, type Ceiling } from './record.ts';
 
@@ -29,11 +29,13 @@ export class Guard {
   // 优先级：guard 表（用户或经条目改过的）> config.toml > 默认
   values(): GuardValues {
     const out: Record<string, unknown> = { ...DEFAULT_GUARD, ...this.configOverrides };
+    out.trustMode = DEFAULT_GUARD.trustMode;   // 放开的档只认用户在界面或 CLI 里设的，config.toml 里写了不算
     for (const key of Object.keys(DEFAULT_GUARD)) {
       const raw = this.store.getGuard(key);
       if (raw === null) continue;
       try { out[key] = JSON.parse(raw); } catch { out[key] = raw; }
     }
+    if (!TRUST_MODES.includes(out.trustMode as TrustMode)) out.trustMode = DEFAULT_GUARD.trustMode;
     return out as unknown as GuardValues;
   }
 
@@ -46,6 +48,9 @@ export class Guard {
 
   // 阶段门：所有目标在全部能力上的有效等级不超过它；到期自动解除（product-design §5.3）
   ceiling(now: Date): Ceiling | null { return ceilingAt(this.values(), now); }
+
+  // 上限本身有没有到期，不看权限模式：非自动档把上限暂停了，但它的到期照常按时刻算
+  ceilingByClock(now: Date): Ceiling | null { const v = this.values(); return ceilingAt({ authorityCeiling: v.authorityCeiling, authorityCeilingUntil: v.authorityCeilingUntil }, now); }
 
   context(now: Date, attention: Attention): GuardContext {
     const hourAgo = new Date(now.getTime() - 3_600_000).toISOString();

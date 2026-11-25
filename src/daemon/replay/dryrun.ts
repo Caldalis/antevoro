@@ -180,11 +180,12 @@ export function authorityAsOf(store: Store, goalId: string, capability: Capabili
 
 // 守卫的权威上限在某一刻的值：守卫改动都进经历（meta.guardKey），按序重放到那一刻
 export function ceilingAsOf(store: Store, at: Date): Ceiling | null {
-  const guard = { authorityCeiling: '' as '' | Level, authorityCeilingUntil: '' };
+  const guard = { authorityCeiling: '' as '' | Level, authorityCeilingUntil: '', trustMode: 'auto' as 'auto' | 'open' | 'bypass' };
   for (const e of store.listEpisodes({ until: at.toISOString(), kinds: ['system'], limit: 100_000 }).reverse()) {
     const key = e.meta.guardKey;
     if (key === 'authorityCeiling') guard.authorityCeiling = String(e.meta.value ?? '') as '' | Level;
     if (key === 'authorityCeilingUntil') guard.authorityCeilingUntil = String(e.meta.value ?? '');
+    if (key === 'trustMode') guard.trustMode = String(e.meta.value ?? 'auto') as 'auto' | 'open' | 'bypass';
   }
   return ceilingAt(guard, at);
 }

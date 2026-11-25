@@ -139,6 +139,11 @@ export interface AttentionEntry {
   reactedAfterMs: number | null;
 }
 
+// 权限模式（用户在设置或 CLI 里设，心智申请不了）：auto 按目标的等级与上限走；open 暂停上限、等级回到各目标自己的，落地仍每一次问；bypass 会碰世界的动作不等点头直接落地，执行范围、对手复核、紧急停止仍在
+export type TrustMode = 'auto' | 'open' | 'bypass';
+export const TRUST_MODES: readonly TrustMode[] = ['auto', 'open', 'bypass'];
+export const BADGE_BYPASS = '落地不问';   // 没有人点头就落地（或排队等落地）的条目带这个徽章
+
 export interface GuardValues {
   quietHours: Array<{ from: string; to: string }>;
   maxChiefWakesPerHour: number;
@@ -162,6 +167,7 @@ export interface GuardValues {
   consolidationAt: string;          // 每日整理的时刻，"HH:MM" 本地
   adversaryR2Rate: number;          // R2 动作被对手抽检的比例，0 到 1；R3 必过，R1 不过
   authorityCeiling: '' | Level;     // 阶段门：所有目标、全部能力的有效等级不超过它（阶段 II 只读起步用 L1）；空串即没有上限
+  trustMode: TrustMode;             // 权限模式，见上；默认 auto
   authorityCeilingUntil: string;    // 上限到这一刻自动解除（ISO 8601）；空串即直到用户解除
 }
 
@@ -189,6 +195,7 @@ export const DEFAULT_GUARD: GuardValues = {
   adversaryR2Rate: 0.5,
   authorityCeiling: '',
   authorityCeilingUntil: '',
+  trustMode: 'auto',
 };
 
 

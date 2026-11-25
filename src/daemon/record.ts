@@ -85,10 +85,12 @@ function noteAutonomyLost(store: Store, goals: Goal[], capability: Capability, g
 
 // 权威上限（product-design §5.3、§8 阶段 II）：守卫里的阶段门，用户设的。所有目标、全部能力的有效等级不超过它；到期自动解除。
 // 它是形状类的规则（D57），所以在代码里，不在章程里：目标自己的等级不动，上限一撤就恢复。
-export type CeilingGuard = Pick<GuardValues, 'authorityCeiling' | 'authorityCeilingUntil'>;
+export type CeilingGuard = Pick<GuardValues, 'authorityCeiling' | 'authorityCeilingUntil'> & Partial<Pick<GuardValues, 'trustMode'>>;
 export interface Ceiling { level: Level; until: string | null }
 
 export function ceilingAt(guard: CeilingGuard | null | undefined, now: Date): Ceiling | null {
+  // 全部放开与落地不问都不再按上限截：上限暂停，目标回到自己的等级（上限的值留着，切回自动档就恢复）
+  if (guard?.trustMode && guard.trustMode !== 'auto') return null;
   const level = guard?.authorityCeiling;
   if (!level) return null;
   const until = guard.authorityCeilingUntil || null;

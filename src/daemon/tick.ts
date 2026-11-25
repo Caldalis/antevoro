@@ -593,7 +593,7 @@ export class Daemon {
   // 权威上限到期：守卫值清掉、留一条状态、发一条信号。判定本身按时刻（record.ceilingAt），daemon 停着也照样过期，这里只是把账记平
   private liftExpiredCeiling(now: Date): void {
     const v = this.guard.values();
-    if (!v.authorityCeiling || this.guard.ceiling(now)) return;
+    if (!v.authorityCeiling || this.guard.ceilingByClock(now)) return;
     this.guard.set('authorityCeiling', '', 'system', `到期自动解除（原 ${v.authorityCeiling}，到 ${localTime(v.authorityCeilingUntil)}）`);
     this.guard.set('authorityCeilingUntil', '', 'system', '随上限一起清掉');
     announceCeilingLifted(this.store, now, v.authorityCeiling);
