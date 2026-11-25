@@ -125,6 +125,7 @@ export function wakeCause(w: WakeRecord): string {
   if (/^用户反应了/m.test(text)) return '用户反应';
   if (/^手 hand-/m.test(text) || /hand\.(finished|blocked|failed)/.test(text)) return '手停了';
   if (/在「[^」]*」@你/.test(text)) return '飞书 @ 你';
+  if (/^你停手 \d+ 分钟/m.test(text)) return '你停手后';
   if (/^「.*」\d+ 分钟后开始/m.test(text)) return '日程快开始';
   if (/daemon 重启了|第一次启动|app-server 崩溃后重拉/.test(text)) return 'daemon 启动';
   if (/解除了紧急停止/.test(text)) return '解除停止';

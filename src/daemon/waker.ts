@@ -10,7 +10,7 @@ import { Outage } from './outage.ts';
 import { PendingWakes, URGENT_RETRY_MS, type WakeBatch } from './pending.ts';
 import { Tells, summarizeWake } from './tell.ts';
 import { announceOutage, clearOutage, announceBudgetStop, announceGiveUp } from './announce.ts';
-import { HEARTBEAT, CRUISE, isBuiltin } from './wakes.ts';
+import { HEARTBEAT, CRUISE, SETTLED, isBuiltin } from './wakes.ts';
 import { usesLatch } from './triggers.ts';
 import { BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from './init.ts';
 
@@ -169,7 +169,7 @@ export class Waker {
           bootstrap: batch.triggers.includes(BOOTSTRAP_TRIGGER_ID),
           consolidation: batch.triggers.includes(CONSOLIDATION_TRIGGER_ID),
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
-          cruise: batch.triggers.includes(CRUISE.triggerId),
+          cruise: batch.triggers.includes(CRUISE.triggerId) || batch.triggers.includes(SETTLED.triggerId),
           urgent,
         };
         // 整理去重：今天已经成功整理过一次，排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）。同一批里别的原因照常叫醒

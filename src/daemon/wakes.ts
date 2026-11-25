@@ -49,4 +49,21 @@ export function dropRestartNoise(signals: Signal[], guard: Pick<Guard, 'restartI
   return signals.filter((s) => s.type !== 'system.started');
 }
 
+// 你停手了：文件改动或提交停下来 settleWakeMin 分钟、之后身体还没叫醒过心智，就叫一次：一段活干完了，东西这时备最合适。
+// 判据是「最后一条动静之后没醒过」（signals 由调用方取自上次唤醒以来），所以醒一次就消停，下一段动静起来再算；太久以前的不算
+export const SETTLED: TriggerMatch = { triggerId: 'builtin:settled', reason: '你停手了', deliver: 'chief', coalesceMs: 0, salience: 1 };
+const EDIT_TYPES = new Set(['fs.userEdited', 'fs.docChanged', 'git.committed']);
+const SETTLE_STALE_MS = 6 * 3_600_000;
+
+export function settledWake(guard: Pick<Guard, 'values' | 'canWakeNow'>, ctx: GuardContext, signals: Signal[]): TriggerMatch | null {
+  const min = guard.values().settleWakeMin;
+  if (!min || min <= 0 || !guard.canWakeNow(ctx)) return null;
+  const edits = signals.filter((s) => EDIT_TYPES.has(s.type));
+  if (!edits.length) return null;
+  const last = edits.reduce((a, b) => (a.ts >= b.ts ? a : b));
+  const quietMs = ctx.now.getTime() - new Date(last.ts).getTime();
+  if (quietMs < min * 60_000 || quietMs > SETTLE_STALE_MS) return null;
+  return { ...SETTLED, reason: `你停手 ${Math.round(quietMs / 60_000)} 分钟了：之前有 ${edits.length} 条动静（改文件、提交），最后一条：${last.summary.slice(0, 100)}` };
+}
+
 export const isBuiltin = (triggerId: string): boolean => triggerId.startsWith('builtin:');
