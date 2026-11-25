@@ -3,6 +3,7 @@ import { call } from '../../bridge.ts';
 import { useQuery } from '../../hooks.ts';
 import { Button, Dot, Loading, Notice, Row, Section, TextInput } from '../../components.tsx';
 import { Dialog, useToast } from '../../overlays.tsx';
+import { IconRefresh } from '../../icons.tsx';
 import { RestartHint, markRestartNeeded } from './common.tsx';
 import type { CheckView } from '../../../api.ts';
 
@@ -67,7 +68,7 @@ export function ServiceSettings({ go }: { go: (to: string) => void }) {
         </div>
       </Section>
 
-      <Section title="体检" hint={d.loading && !d.data ? '检查中…' : broken ? `${broken} 处没接上` : '全部接上了'} actions={<Button small onClick={d.reload}>重新检查</Button>} flush>
+      <Section title="体检" hint={d.loading && !d.data ? '检查中…' : broken ? `${broken} 处没接上` : '全部接上了'} actions={<Button small onClick={d.reload}><IconRefresh size={12} />重新检查</Button>} flush>
         {d.loading && !d.data ? <Loading /> : checks.map((c) => <CheckRow key={c.name} check={c} go={go} />)}
       </Section>
 

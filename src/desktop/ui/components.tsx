@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from './format.ts';
-import { IconAlert, IconCheck, IconCheckCircle, IconChevronDown, IconClose, IconInfo } from './icons.tsx';
+import { IconAlert, IconCheck, IconCheckCircle, IconChevronDown, IconClose, IconFolder, IconInfo } from './icons.tsx';
 
 // 基础控件。尺寸按 rem 写以跟随字号偏好，布局骨架栏则用 px 避免大字号挤压内容区。
 
@@ -261,7 +261,7 @@ export function ListInput({ value, onChange, placeholder, mono, onPick, pickLabe
       <div className="flex flex-wrap gap-2 pt-0.5">
         <TextInput value={draft} onChange={setDraft} onEnter={() => add()} placeholder={placeholder} mono={mono} className="min-w-44 flex-1" />
         <Button onClick={() => add()} disabled={!draft.trim()}>添加</Button>
-        {onPick && <Button busy={picking} onClick={() => void pick()}>{pickLabel}</Button>}
+        {onPick && <Button busy={picking} onClick={() => void pick()}><IconFolder size={14} />{pickLabel}</Button>}
       </div>
     </div>
   );

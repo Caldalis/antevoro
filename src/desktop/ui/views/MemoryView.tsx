@@ -4,7 +4,7 @@ import { Badge, Button, Empty, Label, Loading, PageHeader, Segmented, TextButton
 import { Dialog } from '../overlays.tsx';
 import { openTell } from '../tell.ts';
 import { ago, clock, cx, percent } from '../format.ts';
-import { IconArrowLeft, IconClose, IconSearch } from '../icons.tsx';
+import { IconArrowLeft, IconClose, IconMemory, IconMessage, IconSearch } from '../icons.tsx';
 import type { MemoryEntry } from '../../api.ts';
 
 // 记忆：把搜索与筛选移出顶栏避免窄窗拥挤；支持一键带原文纠偏，体检内可就地查看单条不丢上下文。
@@ -50,7 +50,7 @@ export function MemoryView({ selected, go }: { selected: string | null; go: (to:
 
       <div className="min-h-0 flex-1 overflow-auto">
         {q.loading && !q.data ? <Loading /> : !rows.length ? (
-          <Empty title={query ? '没有匹配的记忆' : '它还没记住什么'} action={query ? <Button onClick={() => setText('')}>清掉搜索</Button> : undefined}>
+          <Empty icon={<IconMemory size={20} />} title={query ? '没有匹配的记忆' : '它还没记住什么'} action={query ? <Button onClick={() => setText('')}>清掉搜索</Button> : undefined}>
             {query ? undefined : '它在做事的过程中会记下关于你和项目的事实，以及什么做法管用。'}
           </Empty>
         ) : (
@@ -113,7 +113,7 @@ function MemoryDetailBody({ id, onOpenId, onCorrect }: { id: string; onOpenId: (
       )}
       <div className="mt-5 flex items-center justify-between rounded-xl border border-line bg-paper/60 px-3.5 py-2.5 text-xs text-mute">
         <span>发现记错或过时了？可以直接告诉它纠正或归档。</span>
-        <Button small onClick={() => onCorrect(d.entry)}>告诉它纠正</Button>
+        <Button small onClick={() => onCorrect(d.entry)}><IconMessage size={12} />告诉它纠正</Button>
       </div>
     </>
   );
