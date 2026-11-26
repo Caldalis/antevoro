@@ -40,6 +40,8 @@ const PENDING_RECHECK_MS = 30 * 60_000;   // 排着队的原因被守卫挡下�
 const OFFLINE = /连不上，引擎一直在重连/;
 const TELL_WAITING = '用户在终端里等这次唤醒的结果（antevoro tell）：你做的每件事会逐条列给他，sleep 的 why 会原样显示给他。把你听懂了什么、接下来会怎样写在 why 里，写给他看；别让他久等，要花时间的事派手去做';
 const wholeRound = (trigger: string): boolean => trigger === CONSOLIDATION_TRIGGER_ID || trigger === BOOTSTRAP_TRIGGER_ID;
+// 巡航和你停手到期时身体自己会重新算：出错了原样补跑只是再烧一遍
+const selfRenewing = (trigger: string): boolean => trigger === CRUISE.triggerId || trigger === SETTLED.triggerId;
 
 export class Waker {
   readonly outage = new Outage();
@@ -51,7 +53,10 @@ export class Waker {
   private handling = 0;            // 有几拍正在处理唤醒批次（拍会重叠）：都处理完才做兜底的收尾
   private haltNotedAt = 0;
 
-  constructor(deps: WakerDeps) { this.d = deps; this.pending = new PendingWakes(deps.store); }
+  constructor(deps: WakerDeps) {
+    this.d = deps; this.pending = new PendingWakes(deps.store);
+    this.outage.cruisePausedUntil = Date.parse(deps.store.getChief('cruise_pause_until') ?? '') || 0;
+  }
 
   get waiting(): number { return this.pending.size; }
 
@@ -63,9 +68,16 @@ export class Waker {
     if (this.pending.size) this.d.log(`[daemon] ${this.pending.size} wake reasons waiting from before the restart`);
   }
 
+  // 巡航暂停到几点落在库里：重启不丢，status 也读得到；到点或被复位就清掉
+  private persistPause(): void {
+    const until = this.outage.cruisePausedUntil;
+    const next = until > Date.now() ? new Date(until).toISOString() : null;
+    if ((this.d.store.getChief('cruise_pause_until') ?? null) !== next) this.d.store.setChief('cruise_pause_until', next);
+  }
+
   // 机器睡醒：之前的出错多半是它睡着了，退避作废。用户解除停止：停着期间排着的立刻补
   release(why: 'woke' | 'resumed'): void {
-    if (why === 'woke') { this.outage.reset(); this.deferredUntil = 0; }
+    if (why === 'woke') { this.outage.reset(); this.deferredUntil = 0; this.persistPause(); }
     this.pending.releaseAll();
   }
 
@@ -216,7 +228,13 @@ export class Waker {
   ended(wakeId: string | null, endedWith: 'sleep' | 'no_sleep' | 'error', outcome: string, worked: boolean): number | null {
     const { store } = this.d;
     const now = new Date();
+    const wasPaused = this.outage.cruisePaused(now.getTime());
     const wait = this.outage.note(endedWith, outcome, now.getTime());
+    this.persistPause();
+    if (!wasPaused && this.outage.cruisePaused(now.getTime())) {
+      this.d.log(`[daemon] thread systemError ${this.outage.sysErrors}x in a row; cruise and settled wakes paused until ${new Date(this.outage.cruisePausedUntil).toISOString().slice(11, 16)}`);
+      store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `线程连着 ${this.outage.sysErrors} 次 systemError（网关对请求回 400）：巡航和你停手这两种唤醒暂停 60 分钟，任何一次唤醒成功就恢复。别的原因照常叫醒`, meta: {} });
+    }
     if (wait) {
       this.d.log(`[daemon] wake errored ${this.outage.errors}× in a row; non-urgent wakes backed off ${wait / 60_000} min`);
       if (this.outage.shouldAnnounce()) { announceOutage(store, now, this.outage.errors, this.outage.lastError, this.pending.inFlight().length + this.pending.size); this.d.inboxChanged(); }
@@ -233,7 +251,7 @@ export class Waker {
     const quick = /线程 systemError/.test(outcome);
     const offline = OFFLINE.test(outcome);   // 网关连不上：一分钟后再插队也没用，等身体看到它回来
     const retryAt = now.getTime() + (quick ? 5_000 : Math.max(wait, URGENT_RETRY_MS));
-    const r = this.pending.settle({ ok: false, why: `${wakeId ?? '唤醒'} 出错：${outcome.slice(0, 120)}`, worked, retryAt, quick, offline }, now, (x) => x.trigger === CONSOLIDATION_TRIGGER_ID);
+    const r = this.pending.settle({ ok: false, why: `${wakeId ?? '唤醒'} 出错：${outcome.slice(0, 120)}`, worked, retryAt, quick, offline }, now, (x) => x.trigger === CONSOLIDATION_TRIGGER_ID || selfRenewing(x.trigger));
     const next = r.requeued.length ? Math.min(...r.requeued.map((x) => x.notBefore)) : null;
     if (next !== null) this.d.log(`[daemon] wake failed; ${r.requeued.length} reasons requeued, retry at ${new Date(next).toISOString().slice(11, 19)}`);
     if (quick && next !== null) this.d.soon(5_100);
