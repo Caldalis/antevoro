@@ -9,7 +9,7 @@ import { redactSecrets } from '../scrub.ts';
 import { discover } from './discover.ts';
 import { Runner, type Said } from './runner.ts';
 import { raiseNotice, clearNotice } from './notice.ts';
-import { PROTOCOL_VERSION, type PluginQuery } from './protocol.ts';
+import { PROTOCOL_VERSION, type PluginAction, type PluginQuery } from './protocol.ts';
 import { pluginStateFile, type PluginStatus } from './state.ts';
 
 // 插件宿主：发现、拉起，把插件说的话变成总线上的信号（盖章、限流、去重、脱敏），记状态与健康，替心智转发只读查询。
@@ -20,6 +20,7 @@ const MAX_KEYS = 5000;
 const QUERY_CHARS = 12_000;
 const QUERIES_PER_HOUR = 60;
 const CRASHES_BEFORE_NOTICE = 3;
+const MAX_ACTION_PARAMS = 512 * 1024;   // 一次动作的参数上限（邮件正文这类都在里面）
 
 export const BUNDLED_PLUGINS = fileURLToPath(new URL('../../../plugins', import.meta.url));   // 仓库自带的插件，默认开
 export type PluginSetting = PluginConfig;
@@ -41,6 +42,7 @@ export class PluginHost {
   private d: PluginHostDeps;
   private all = new Map<string, Live>();
   private lastWrite = 0;
+  private stopped = false;
 
   constructor(deps: PluginHostDeps) { this.d = deps; }
 
@@ -51,7 +53,7 @@ export class PluginHost {
       const m = f.manifest;
       const enabled = set.enabled ?? f.bundled;
       const health = f.error ? 'invalid' : enabled ? 'starting' : 'off';
-      const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', hint: null, line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [] };
+      const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', hint: null, line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [], actions: m?.actions ?? [] };
       const l: Live = { status, set, runner: null, digest: [], keys: new Set(), windowStart: Date.now(), sent: 0, dropped: 0, queried: 0, crashes: 0, bad: 0, capWarned: false };
       this.all.set(f.name, l);
       if (f.error) this.d.log(`[plugins] ${f.name} 不能用：${f.error}`);
@@ -67,6 +69,7 @@ export class PluginHost {
   }
 
   stop(): void {
+    this.stopped = true;
     for (const l of this.all.values()) l.runner?.stop();
     this.write(true);
   }
@@ -82,9 +85,19 @@ export class PluginHost {
   }
 
   running(): string[] { return [...this.all.values()].filter((l) => l.runner?.alive).map((l) => l.status.name); }
-  // 心智用：在跑的插件和它们声明的查询
-  catalog(): Array<{ name: string; label: string; about: string; queries: PluginQuery[] }> {
-    return [...this.all.values()].filter((l) => l.runner?.alive).map((l) => ({ name: l.status.name, label: l.status.label, about: l.status.about, queries: l.status.queries }));
+  // 心智用：在跑的插件和它们声明的查询、动作
+  catalog(): Array<{ name: string; label: string; about: string; queries: PluginQuery[]; actions: PluginAction[] }> {
+    return [...this.all.values()].filter((l) => l.runner?.alive).map((l) => ({ name: l.status.name, label: l.status.label, about: l.status.about, queries: l.status.queries, actions: l.status.actions }));
+  }
+
+  // 执行一个插件动作。只有落地链路会调它：校验、对手、等级、用户点头都在那之前做过。
+  // 不另设每小时上限：动作不像信号那样可能成批涌来，每一次落地都有审计和经历
+  async invoke(name: string, op: string, params: Record<string, unknown>): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
+    const l = this.all.get(name);
+    if (!l?.runner?.alive) return { ok: false, error: `插件 ${name} 没在跑` };
+    if (!l.status.actions.some((a) => a.op === op)) return { ok: false, error: `插件 ${name} 没声明动作 ${op}` };
+    if (JSON.stringify(params).length > MAX_ACTION_PARAMS) return { ok: false, error: `动作参数超过 ${MAX_ACTION_PARAMS / 1024} KB` };
+    return l.runner.request(op, params);
   }
 
   inFocus(): boolean { return [...this.all.values()].some((l) => l.status.focused); }
@@ -111,13 +124,14 @@ export class PluginHost {
     this.roll(l, Date.now());
     if (l.queried >= QUERIES_PER_HOUR) return { ok: false, rejected: `插件 ${name} 这一小时的查询已到上限 ${QUERIES_PER_HOUR}` };
     l.queried++;
-    const r = await l.runner.query(op, params);
+    const r = await l.runner.request(op, params);
     if (!r.ok) return { ok: false, rejected: `插件 ${name} 查询失败：${r.error}` };
     const text = redactSecrets(typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 1) ?? '');
     return { ok: true, plugin: name, op, text: text.slice(0, QUERY_CHARS), truncated: text.length > QUERY_CHARS };
   }
 
   private handle(l: Live, m: Said): void {
+    if (this.stopped) return;   // 停的时候子进程缓冲里的消息也可能到：不再写库
     switch (m.t) {
       case 'hello':
         if (m.protocol !== PROTOCOL_VERSION) this.fail(l, `协议版本 ${m.protocol}，daemon 只认 ${PROTOCOL_VERSION}`);
@@ -156,6 +170,7 @@ export class PluginHost {
   }
 
   private focus(l: Live, focused: boolean): void {
+    if (this.stopped) return;
     if (l.status.focused === focused) return;
     l.status.focused = focused;
     const ts = new Date().toISOString();
@@ -170,6 +185,7 @@ export class PluginHost {
   }
 
   private state(l: Live, alive: boolean, note: string | null): void {
+    if (this.stopped) return;   // 停的时候子进程退出事件也会来：不再写库
     l.status.alive = alive;
     if (alive) { if (l.status.health !== 'needs_auth') { l.status.health = 'starting'; l.status.detail = ''; } this.write(true); return; }
     l.crashes++;
