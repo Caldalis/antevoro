@@ -8,6 +8,7 @@ import { CAPABILITY_LABEL, R_LABEL, TYPE_LABEL, ago, badgeLabels, clock, cx, pla
 import { IconAlert, IconCheckCircle } from '../icons.tsx';
 import { DiffDialog, InlineDiffSection } from './DiffPanel.tsx';
 import type { ItemView } from '../../api.ts';
+import { splitOption, optionLetter, FIXED_OPTIONS, RECOMMEND_MARK } from '../../../shared/options.ts';
 
 // 收件箱：左边高密度可扫描列表，右边流畅详情与内联改动预览。
 // 异步反应状态提升到列表层，切换阅读下一条时不会丢失前一条进度，也不会意外抢走当前焦点。
@@ -194,6 +195,7 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
   const [answer, setAnswer] = useState('');
   const [noteOpen, setNoteOpen] = useState(false);
   const [note, setNote] = useState('');
+  const [remark, setRemark] = useState('');
   const answerRef = useRef<HTMLInputElement>(null);
   const noteRef = useRef<HTMLInputElement>(null);
   const isOpen = item.status === 'published' || item.status === 'held';
@@ -214,8 +216,9 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
   const closeDialog = () => { setDialog(null); if (action) onShow(); };
 
   const fire = async (reaction: string, text?: string) => {
-    const ok = await onReact(item, reaction, { ...(text !== undefined ? { text } : {}), ...(note.trim() ? { note: note.trim() } : {}) });
-    if (ok) { setNote(''); setNoteOpen(false); }
+    const t = text ?? (item.type === 'question' && reaction !== '=0' && remark.trim() ? remark.trim() : undefined);
+    const ok = await onReact(item, reaction, { ...(t !== undefined ? { text: t } : {}), ...(note.trim() ? { note: note.trim() } : {}) });
+    if (ok) { setNote(''); setNoteOpen(false); setRemark(''); }
   };
 
   const btn = (reaction: string, label: string, variant: 'primary' | 'secondary' = 'secondary', shortcut?: string) => (
@@ -300,6 +303,25 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
 
           {item.recipe?.canDiff && <InlineDiffSection itemId={item.id} onOpenFull={() => setDialog('diff')} />}
 
+          {item.type === 'question' && picks.some((o) => !FIXED_OPTIONS.includes(splitOption(o).label)) && (
+            <div className="mt-5 space-y-2">
+              {picks.map((o, k) => {
+                const { label, detail } = splitOption(o);
+                if (FIXED_OPTIONS.includes(label)) return null;
+                return (
+                  <div key={k} className="rounded-2xl border border-line bg-raise px-4 py-3.5 shadow-card">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-ink">{optionLetter(k + 1)}</span>
+                      <span className="selectable text-base font-medium text-ink">{label.replace(RECOMMEND_MARK, '')}</span>
+                      {label.includes(RECOMMEND_MARK) && <Badge tone="info">推荐</Badge>}
+                    </div>
+                    {detail && <div className="selectable mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-soft">{detail}</div>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {item.whyNow && (
             <div className="mt-5 rounded-xl bg-fill/75 px-4 py-3">
               <Label>为什么是现在</Label>
@@ -351,7 +373,18 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
 
             {isOpen && item.type === 'question' && (
               <>
-                {picks.length > 0 && <div className="flex flex-wrap gap-1.5">{picks.map((o, k) => btn(`=${k + 1}`, o))}</div>}
+                {picks.length > 0 && (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {picks.map((o, k) => {
+                        const { label } = splitOption(o);
+                        const plan = !FIXED_OPTIONS.includes(label);
+                        return btn(`=${k + 1}`, plan ? `${optionLetter(k + 1)}　${label.replace(RECOMMEND_MARK, '')}` : label, label.includes(RECOMMEND_MARK) ? 'primary' : 'secondary');
+                      })}
+                    </div>
+                    <TextInput value={remark} onChange={setRemark} placeholder="选之前可以附一句备注（可选，会和你选的方案一起告诉它）" className="min-w-0" disabled={!daemonUp || busy !== null} />
+                  </>
+                )}
                 <div className="flex gap-1.5">
                   <TextInput inputRef={answerRef} value={answer} onChange={setAnswer} placeholder={picks.length ? '都不是？写你自己的答案' : '写你的答案'} className="min-w-0 flex-1" disabled={!daemonUp || busy !== null} onEnter={() => { if (answer.trim()) void fire('=0', answer.trim()); }} />
                   <Button variant="primary" busy={busy === '=0'} disabled={!daemonUp || !answer.trim() || busy !== null} onClick={() => void fire('=0', answer.trim())}>回答</Button>
