@@ -98,7 +98,8 @@ export class Runner {
     try { stdin.write(encode(m)); return true; } catch { return false; }
   }
 
-  query(op: string, params: Record<string, unknown>): Promise<QueryResult> {
+  // 查询与动作同一条通道：daemon 发 op+params，插件回 result。谁发起、经什么校验、怎么记账在宿主那层管
+  request(op: string, params: Record<string, unknown>): Promise<QueryResult> {
     if (!this.alive) return Promise.resolve({ ok: false, error: '插件没在跑' });
     const id = `q${++this.seq}-${Date.now().toString(36)}`;
     return new Promise((resolve) => {

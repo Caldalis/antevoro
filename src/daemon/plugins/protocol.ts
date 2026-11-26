@@ -63,9 +63,12 @@ export function parseLine(line: string): Parsed {
   }
 }
 
-// plugin.json。queries 是心智能经 plugin_query 向插件发的只读查询；command 第一项写 node 就换成 daemon 自己的 node
+// plugin.json。queries 是心智能经 plugin_query 向插件发的只读查询；actions 是插件能替心智执行的动作——
+// 动作不能由插件自己发起，只能经 publish(decide) 带 plugin.action 配方、用户点头或按等级落地。
+// effect 决定 R 等级：draft 或别的 R1，send 可撤 R2、不可撤 R3；reversible 只是插件声明的下限，daemon 不信任心智改写。
 export interface PluginQuery { op: string; about: string }
-export interface Manifest { name: string; label: string; about: string; command: string[]; queries: PluginQuery[] }
+export interface PluginAction { op: string; about: string; effect: 'draft' | 'send' | 'other'; reversible: boolean }
+export interface Manifest { name: string; label: string; about: string; command: string[]; queries: PluginQuery[]; actions: PluginAction[] }
 
 export function parseManifest(raw: unknown): { ok: true; manifest: Manifest } | { ok: false; why: string } {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
@@ -80,5 +83,12 @@ export function parseManifest(raw: unknown): { ok: true; manifest: Manifest } | 
     const op = str(x.op, 40), about = str(x.about, 300);
     return op && OP.test(op) && about ? [{ op, about }] : [];
   });
-  return { ok: true, manifest: { name, label: str(r.label, 20) ?? name, about: str(r.about, 200) ?? '', command, queries } };
+  const actions = (Array.isArray(r.actions) ? r.actions : []).slice(0, 20).flatMap((q: unknown) => {
+    const x = q && typeof q === 'object' ? q as Record<string, unknown> : {};
+    const op = str(x.op, 40), about = str(x.about, 300);
+    if (!op || !OP.test(op) || !about) return [];
+    const effect: PluginAction['effect'] = x.effect === 'send' ? 'send' : x.effect === 'draft' ? 'draft' : 'other';
+    return [{ op, about, effect, reversible: x.reversible === true }];
+  });
+  return { ok: true, manifest: { name, label: str(r.label, 20) ?? name, about: str(r.about, 200) ?? '', command, queries, actions } };
 }
