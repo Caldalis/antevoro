@@ -1,0 +1,15 @@
+{
+  "name": "gmail",
+  "label": "邮件",
+  "about": "Gmail 未读邮件，只读；可在设置里填凭据",
+  "protocol": 1,
+  "enabled_by_default": false,
+  "command": ["node", "main.ts"],
+  "queries": [
+    { "op": "list", "about": "最近的邮件，最新的在前。params：q（Gmail 搜索语法，默认为未读）、limit（默认 10，最多 20）" },
+    { "op": "search", "about": "按关键词搜邮件。params：q（必填，Gmail 搜索语法，如 from:alice@example.com）、limit（默认 10，最多 20）" },
+    { "op": "message", "about": "按消息 id 取一封邮件的正文（信号里写着「消息 xxx」）。params：message_id" },
+    { "op": "thread", "about": "一个邮件会话里的全部消息，按时间正序。params：thread_id；limit（默认 10，最多 20）" }
+  ],
+  "actions": []
+}
