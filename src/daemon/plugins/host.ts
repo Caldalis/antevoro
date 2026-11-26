@@ -104,7 +104,7 @@ export class PluginHost {
     for (const l of this.all.values()) {
       const s = l.status;
       if (s.health === 'needs_auth') out.push(`${s.label}没在跑：${s.detail || '缺授权'}（收件箱里已有一条，不用再提醒）。`);
-      else if (l.runner?.alive) for (const line of l.digest) out.push(line);
+      if (l.runner?.alive) for (const line of l.digest) out.push(line);
     }
     return out;
   }
