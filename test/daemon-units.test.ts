@@ -261,7 +261,7 @@ test('风险：只看实际改动；依赖目录与凭据文件拒绝', () => {
   assert.equal(assessRisk({ modified: ['.env'], created: [], deleted: [], commits: [] }).decision, 'reject');
 });
 
-test('收件箱：decide 必须对应有改动的手；候选受每日上限；问题固定追加两项；想要的档与此刻投到的档分开', async () => {
+test('收件箱：decide 必须对应有改动的手；候选受每日上限；问题末尾固定追加暂时不用；想要的档与此刻投到的档分开', async () => {
   const { store, dir } = fresh();
   const guard = new Guard(store, { maxCandidatesPerDay: 1 });
   ensureStoreDefaults(store, guard, new Date());
@@ -287,7 +287,7 @@ test('收件箱：decide 必须对应有改动的手；候选受每日上限；�
   const f = await inbox.publish({ ...base, type: 'finding', title: 'f' });
   assert.ok(f.ok && f.badges.includes('未验证'));
   const q = inbox.ask({ question: '你在做哪个？', options: ['A', 'B'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false });
-  assert.ok(q.ok && q.options.slice(-2).join() === '都不对,我自己说');
+  assert.ok(q.ok && q.options.join() === 'A,B,暂时不用');
   assert.match((inbox.ask({ question: '再问', options: ['A'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false }) as { rejected: string }).rejected, /一次只问一道/);
   store.updateItem((q as { itemId: string }).itemId, { status: 'reacted', reaction: '=1', reactedAt: new Date().toISOString() });
   assert.equal(inbox.ask({ question: '答过了，新情况再问', options: ['A'], why: 'w', nudge: 2, goalId: DEFAULT_GOAL_ID, blocking: false }).ok, true, '上一道答了就能再问');
