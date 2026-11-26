@@ -36,6 +36,8 @@ export interface DocsPort { read(a: { path?: string | null; max_chars?: number |
 export interface PluginsPort {
   catalog(): Array<{ name: string; label: string; about: string; queries: Array<{ op: string; about: string }> }>;
   query(name: string, op: string, params: Record<string, unknown>): Promise<ToolResult>;
+  // 插件能做的动作与它们的效果（draft、send、other）和可否撤回；publish 校验时用
+  actions(): Array<{ name: string; label: string; actions: Array<{ op: string; about: string; effect: 'draft' | 'send' | 'other'; reversible: boolean }> }>;
 }
 
 export interface HandsPort {
@@ -47,12 +49,13 @@ export interface HandsPort {
   discard(handId: string, why: string): void;    // 删 worktree 与分支，手标为已处置
 }
 
-// 心智能请求 daemon 做的动作（architecture-v3 §7.3）：删分支、推送、命令、请求。档位与能力由 daemon 定，心智只能把档位往上调
+// 心智能请求 daemon 做的动作（architecture-v3 §7.3）：删分支、推送、命令、请求、插件动作。档位与能力由 daemon 定，心智只能把档位往上调
 export interface DecideAction {
-  kind: 'git.branch.delete' | 'git.push' | 'shell' | 'http' | 'lark.send' | 'agent';
+  kind: 'git.branch.delete' | 'git.push' | 'shell' | 'http' | 'lark.send' | 'agent' | 'plugin.action';
   app?: string | null; task?: string | null; expect_role?: string | null; max_steps?: number | null;
   repo?: string | null; branch?: string | null; remote?: string | null;
   chat_id?: string | null; user_id?: string | null; chat?: string | null; text?: string | null;
+  plugin?: string | null; op?: string | null; params?: Record<string, unknown> | null;
   cwd?: string | null; cmd?: string | null; undo_cmd?: string | null; network?: boolean | null; expect?: string | null;
   method?: string | null; url?: string | null; body?: string | null; expect_status?: number | null;
 }

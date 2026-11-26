@@ -117,6 +117,8 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
     if (p.reaction === 'Y') {
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
       if (nod !== 'user' && (recipe.kind === 'goal.patch' || recipe.kind === 'guard.set' || recipe.kind === 'workspace.add')) return { ok: false, detail: '改权限、守卫、工作区目录的提议只有用户点头才生效，不自动落地' };
+      // 发出去收不回的插件动作（如发到外部邮箱）：只有收件箱里点 Y 或单独 confirm 才执行，落地不问和 L4 都不碰
+      if (nod !== 'user' && recipe.kind === 'plugin.action' && recipe.effect === 'send' && !recipe.reversible) return { ok: false, detail: '这个插件动作发出去收不回，只有你点头才执行；落地不问和自动落地都不做。条目留在收件箱里等你决定' };
       // 等级不拦用户的点头；能拦的只有他自己设的阶段门（权威上限）。条目仍开着，解除后再点
       const need = item.capability && item.rLevel && recipe.kind !== 'goal.patch' && recipe.kind !== 'guard.set' ? levelNeeded(item.rLevel) : null;
       if (need && item.capability) {

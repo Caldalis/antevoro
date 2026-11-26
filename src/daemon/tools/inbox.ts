@@ -7,7 +7,7 @@ import { encodeOption, RECOMMEND_MARK, MAX_PLANS } from '../../shared/options.ts
 export const publish: ToolDef = {
   spec: {
     type: 'function', name: 'publish',
-    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动：worktree 的手附快进合并、copy 的手附 fs.apply 搬回原目录，都是 R1、可撤销），要么带 action（daemon 能直接执行的动作）：git.branch.delete 删分支（R1）；git.push 推分支到 remote（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）；shell 在工作区某目录跑一条命令（给 undo_cmd 且对手认可是 R2，否则 R3）；http 请求（R3，主机要在用户的 allowed_hosts 里）。用户点头就是授权，不用先申请权限；这个目标第一次做这类动作（等级还不够）时端出来之前先过对手，R3 一律要对手复核通过、用户单独 confirm；对手否决会降一级，别拿没把握的动作去试。finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是你想要的梯子档位 0 到 4：此刻用户专注时身体先投到允许的档，差的那截记着，在下一个空档（他回来、解锁、开终端）补投，他看过就不再投；返回里的 delivered 是此刻实际投到的档。；lark.send 以机器人身份给用户会话列表里的群或某个人发一段文字（messaging，R2，24 小时内可撤回；收件人用 chat 名、chat_id 或 user_id 之一）；agent 在一个桌面应用里经辅助功能树做一件事（desktop_gui，R3，无撤销；应用要在用户的 allowed_apps 里、感知助手要有辅助功能权限；task 写清在哪里做什么，expect 是做成之后界面上会出现的一段文字，daemon 据此判后置条件；只给能用按钮和文本框做完的小事，不给要判断页面内容的事；用户 confirm 后不一定立刻跑：他在电脑前就排队等他离开，回来就停手，条目带「等你离开」时别催别重发）',
+    description: '往收件箱发一条。type=decide 要么带 hand_id（那只手的改动：worktree 的手附快进合并、copy 的手附 fs.apply 搬回原目录，都是 R1、可撤销），要么带 action（daemon 能直接执行的动作）：git.branch.delete 删分支（R1）；git.push 推分支到 remote（无人共享的分支 R2 可撤，主分支或远端有别人提交的 R3 无撤）；shell 在工作区某目录跑一条命令（给 undo_cmd 且对手认可是 R2，否则 R3）；http 请求（R3，主机要在用户的 allowed_hosts 里）。用户点头就是授权，不用先申请权限；这个目标第一次做这类动作（等级还不够）时端出来之前先过对手，R3 一律要对手复核通过、用户单独 confirm；对手否决会降一级，别拿没把握的动作去试。finding 是给用户辨认的发现（没有 hand_id 或 source 会带"未验证"）；candidate 是候选总目标，受每日上限；status 只是告诉用户，不用回应。why_now 必填，是你的时机判断，用户会看到并纠正。nudge 是你想要的梯子档位 0 到 4：此刻用户专注时身体先投到允许的档，差的那截记着，在下一个空档（他回来、解锁、开终端）补投，他看过就不再投；返回里的 delivered 是此刻实际投到的档。；lark.send 以机器人身份给用户会话列表里的群或某个人发一段文字（messaging，R2，24 小时内可撤回；收件人用 chat 名、chat_id 或 user_id 之一）；agent 在一个桌面应用里经辅助功能树做一件事（desktop_gui，R3，无撤销；应用要在用户的 allowed_apps 里、感知助手要有辅助功能权限；task 写清在哪里做什么，expect 是做成之后界面上会出现的一段文字，daemon 据此判后置条件；只给能用按钮和文本框做完的小事，不给要判断页面内容的事；用户 confirm 后不一定立刻跑：他在电脑前就排队等他离开，回来就停手，条目带「等你离开」时别催别重发）；plugin.action 让一个感知插件执行它声明过的动作（如存邮件草稿、发邮件）：效果和能否撤回由插件声明、daemon 定档——存草稿这类 R1；可撤回的发送 R2；收不回的发送（如发到外部邮箱）R3，必须用户单独 confirm，落地不问也不自动做。先用 plugin_query 不带参数看有哪些插件、各自能做什么，params 按那个动作的说明填；插件没在跑或没声明这个动作会被拒',
     inputSchema: obj({
       type: enumOf(['decide', 'finding', 'candidate', 'status'], ''),
       title: str('一行'),
@@ -18,12 +18,13 @@ export const publish: ToolDef = {
       goal_id: str('挂在哪个目标上：用户对这条点头、否决、接手的反应会记进这个目标的战绩，目标的试用和权限都按战绩走。带 hand_id 时默认就是那只手的目标；和某个小目标有关就挂上，它的战绩才会有数；不填就记在默认总目标「帮助我」上'),
       hand_id: str('decide 带手的改动时填'),
       action: obj({
-        kind: enumOf(['git.branch.delete', 'git.push', 'shell', 'http', 'lark.send', 'agent'], ''),
+        kind: enumOf(['git.branch.delete', 'git.push', 'shell', 'http', 'lark.send', 'agent', 'plugin.action'], ''),
         repo: str('哪个仓库：名字或路径，工作区只有一个仓库时可不填'), branch: str('git.*：分支名'), remote: str('git.push：remote 名，默认 origin'),
         cwd: str('shell：在哪个目录跑，须在工作区内，默认目标的仓库'), cmd: str('shell：命令'), undo_cmd: str('shell：能撤回它的命令'), network: bool('shell：要不要网'), expect: str('shell：输出里应含的一段文字，当后置条件'),
         method: str('http：GET/POST/PUT/PATCH/DELETE'), url: str('http：完整 URL'), body: str('http：请求体'), expect_status: num('http：期望的状态码'),
         app: str('agent：应用的 bundle id（com.apple.calculator）或名字'), task: str('agent：在这个应用里做什么，一件事，写清步骤会碰到的按钮或字段'), expect_role: str('agent：后置条件元素的角色，如 AXStaticText，可不填'), max_steps: num('agent：最多几步，默认 40'),
         chat: str('lark.send：用户会话列表里的群名'), chat_id: str('lark.send：群 id（oc_…）'), user_id: str('lark.send：收件人的 open_id（ou_…），或 me 表示发给用户自己'), text: str('lark.send：要发的文字，daemon 以机器人身份发，原样'),
+        plugin: str('plugin.action：插件名，如 gmail（先用 plugin_query 不带参数看谁在跑、能做什么）'), op: str('plugin.action：动作名，必须是插件声明过的'), params: { type: 'object', description: 'plugin.action：动作参数，按该动作的说明填（如 to、subject、body）' },
       }, ['kind']),
       source: str('来源，不超过一跳'),
       memory_ids: arr(str(''), '依据的记忆 id'),
