@@ -1,0 +1,123 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmp } from './support/tmp.ts';
+import { Store } from '../src/store/repo.ts';
+import { SignalBus } from '../src/daemon/bus.ts';
+import { PluginHost, DEFAULT_PLUGIN_SETTING, type PluginSetting } from '../src/daemon/plugins/host.ts';
+import type { Signal } from '../src/shared/types.ts';
+
+// 插件宿主：用一个临时的 node 小插件走通信号盖章、限流、去重、缺授权和只读查询
+
+const FIXTURE = String.raw`
+import { createInterface } from 'node:readline';
+const out = (o) => console.log(JSON.stringify(o));
+out({ t: 'hello', protocol: 1, version: '0' });
+let ticks = 0;
+createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l);
+  if (m.t === 'init') { out({ t: 'health', status: 'ok', detail: '', hint: null }); out({ t: 'state', line: 'ok', digest: ['示例插件：一条摘要'] }); }
+  if (m.t === 'tick' && ticks++ === 0) {
+    out({ t: 'signal', type: 'demo.message', key: 'm1', summary: '甲私聊你 sk-abcdefghijkl1234', salience: 3 });
+    out({ t: 'signal', type: 'demo.message', key: 'm1', summary: '重复', salience: 1 });
+    out({ t: 'signal', type: 'user.told', summary: '冒充用户', salience: 1 });
+    out({ t: 'attention', focused: true, why: '开会' });
+  }
+  if (m.t === 'query' && m.op === 'burst') for (let i = 0; i < 5; i++) out({ t: 'signal', type: 'demo.burst', key: 'b' + i, summary: 'n' + i, salience: 1 });
+  if (m.t === 'query' && m.op === 'auth') out({ t: 'health', status: 'needs_auth', detail: '缺授权 demo:read', hint: '跑一次 demo login' });
+  if (m.t === 'query' && m.op === 'fix') out({ t: 'health', status: 'ok', detail: '', hint: null });
+  if (m.t === 'query') out({ t: 'result', id: m.id, ok: true, data: { echo: m.params } });
+  if (m.t === 'stop') process.exit(0);
+});
+`;
+
+const OPS = ['echo', 'burst', 'auth', 'fix'];
+const until = async (f: () => boolean, ms = 8000): Promise<void> => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('等超时了'); await new Promise((r) => setTimeout(r, 40)); } };
+
+function setup(settings: Record<string, PluginSetting> = {}, where: 'bundled' | 'user' = 'bundled') {
+  const dir = tmp('plugins');
+  const bundled = join(dir, 'bundled');
+  const pdir = join(where === 'bundled' ? bundled : join(dir, 'plugins'), 'demo');
+  mkdirSync(pdir, { recursive: true });
+  mkdirSync(bundled, { recursive: true });
+  const script = join(pdir, 'demo.mjs');
+  writeFileSync(script, FIXTURE);
+  writeFileSync(join(pdir, 'plugin.json'), JSON.stringify({ name: 'demo', label: '示例', about: '测试用', protocol: 1, command: ['node', script], queries: OPS.map((op) => ({ op, about: op })) }));
+  const store = new Store(join(dir, 's.sqlite'));
+  const bus = new SignalBus();
+  const signals: Signal[] = [];
+  bus.subscribe((s) => signals.push(s));
+  const host = new PluginHost({ home: dir, bundledDir: bundled, settings, store, bus, log: () => {}, onInbox: () => {} });
+  return { store, host, signals };
+}
+const ready = (host: PluginHost): Promise<void> => until(() => host.snapshot()[0]?.health === 'ok');
+
+test('宿主：信号盖章成 plugin:<名字>，显著度封顶，同 key 去重，保留类型被拒，摘要脱敏；专注算注意；查询只放行声明过的', async () => {
+  const { store, host, signals } = setup();
+  host.start();
+  try {
+    await ready(host);
+    host.tick(new Date());
+    await until(() => host.inFocus());
+    assert.equal(signals.length, 1);
+    const s = signals[0]!;
+    assert.deepEqual([s.source, s.type, s.salience, s.key], ['plugin:demo', 'demo.message', 2, 'demo:m1']);
+    assert.ok(s.summary.includes('甲私聊你') && !s.summary.includes('sk-abcdefghijkl1234'), '像密钥的洗掉');
+    assert.ok(store.listAttention(3).some((a) => a.source === 'plugin:demo' && a.state === 'focused'));
+    assert.deepEqual(host.digestLines(), ['示例插件：一条摘要']);
+    assert.equal(host.catalog()[0]!.queries.length, OPS.length);
+    const ok = await host.query('demo', 'echo', { a: 1 });
+    assert.ok(ok.ok && /"a": 1/.test(ok.text));
+    const no = await host.query('demo', 'send', {});
+    assert.ok(!no.ok && /没有叫 send/.test(no.rejected));
+    const gone = await host.query('mail', 'x', {});
+    assert.ok(!gone.ok && /没有在跑的插件/.test(gone.rejected));
+  } finally { host.stop(); store.close(); }
+});
+
+test('宿主：每小时限流，超出的丢弃并计数', async () => {
+  const { store, host, signals } = setup({ demo: { ...DEFAULT_PLUGIN_SETTING, maxPerHour: 2 } });
+  host.start();
+  try {
+    await ready(host);
+    const r = await host.query('demo', 'burst', {});
+    assert.ok(r.ok);
+    assert.equal(signals.filter((s) => s.type === 'demo.burst').length, 2);
+    assert.equal(host.snapshot()[0]!.droppedThisHour, 3);
+  } finally { host.stop(); store.close(); }
+});
+
+test('宿主：缺授权在收件箱只留一条、摘要里说明，好了就撤掉', async () => {
+  const { store, host } = setup();
+  host.start();
+  try {
+    await ready(host);
+    const open = () => store.listItems({ status: ['published'] }).filter((i) => i.badges.includes('插件:demo'));
+    await host.query('demo', 'auth', {});
+    await host.query('demo', 'auth', {});
+    assert.equal(open().length, 1);
+    assert.match(open()[0]!.detail ?? '', /demo login/);
+    assert.ok(host.digestLines().some((l) => /缺授权/.test(l)));
+    await host.query('demo', 'fix', {});
+    assert.equal(open().length, 0, '好了那条自动撤掉');
+    assert.deepEqual(host.digestLines(), ['示例插件：一条摘要']);
+  } finally { host.stop(); store.close(); }
+});
+
+test('宿主：用户放进来的插件默认不跑，要 enabled = true；自带的默认开', async () => {
+  const off = setup({}, 'user');
+  off.host.start();
+  try {
+    const st = off.host.snapshot()[0]!;
+    assert.deepEqual([st.enabled, st.health, off.host.running().length], [false, 'off', 0]);
+    const r = await off.host.query('demo', 'echo', {});
+    assert.ok(!r.ok);
+  } finally { off.host.stop(); off.store.close(); }
+  const on = setup({ demo: { ...DEFAULT_PLUGIN_SETTING, enabled: true } }, 'user');
+  on.host.start();
+  try {
+    await ready(on.host);
+    assert.equal(on.host.snapshot()[0]!.enabled, true);
+  } finally { on.host.stop(); on.store.close(); }
+});
