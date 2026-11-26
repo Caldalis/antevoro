@@ -112,7 +112,7 @@ function risingEdge(t: Trigger, holds: boolean, ctx: TriggerEvalCtx): boolean {
   return false;
 }
 
-// 状态断言：query 形如 "lark:calendar.ok"（state/lark.json 的 calendar.ok）；找不到文件或路径就是"不成立"。
+// 状态断言：query 形如 "perception:alive"（state/perception.json 的 alive）；找不到文件或路径就是"不成立"。
 // 文件在但读不成 JSON（别的进程正写到一半）是"不知道"：这一拍不判，免得把半截文件当成条件落下去、下一拍又报一次
 function resolveState(stateDir: string | null, query: string): { found: boolean; value: unknown } | 'unreadable' {
   if (!stateDir) return { found: false, value: undefined };

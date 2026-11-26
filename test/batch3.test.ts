@@ -18,12 +18,10 @@ import { HandManager } from '../src/daemon/hands.ts';
 import { WorktreeManager } from '../src/daemon/worktree.ts';
 import { CopyManager } from '../src/daemon/copydir.ts';
 import { deriveAttention } from '../src/daemon/attention.ts';
-import { LarkSources, parseEvents, parseMeetings, isoLocal, describeLarkForDigest, type LarkQuery } from '../src/daemon/sources/lark.ts';
 import { renderDigest } from '../src/daemon/digest.ts';
 import { DEFAULT_GUARD, type Hand, type InboxItem, type Signal } from '../src/shared/types.ts';
 import { getTextContent } from './support/tool-response.ts';
 import type { ToolContext } from '../src/daemon/tools/types.ts';
-import type { LarkConfig } from '../src/shared/config.ts';
 
 // 阶段 III 第三批：L4 范围机器化、紧急停止、归来即停、飞书信号源
 
@@ -192,104 +190,5 @@ test('注意状态：开会永远算专注；刚回来三分钟内是空档', ()
   assert.equal(deriveAttention(store, now, { ...base, locked: true }, true).state, 'focused');
   store.insertAttention({ ts: '2026-10-31T02:58:30Z', state: 'gap', source: 'return', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
   assert.equal(deriveAttention(store, now, { ...base, idleSeconds: 5 }).state, 'gap', '刚回来');
-  store.close();
-});
-
-const LARK_CFG: LarkConfig = { enabled: true, calendar: true, meetings: true, mentions: true, calendarLookaheadHours: 36, calendarEveryMin: 15, meetingsEverySec: 120, mentionsEveryMin: 5 };
-
-test('飞书源：日程解析与新增、快开始信号；会议进出切注意；@ 你按 message_id 去重、@所有人低一档；缺 scope 只放一条状态', async () => {
-  const { dir, store, bus } = fresh();
-  const signals: Signal[] = []; bus.subscribe((s) => signals.push(s));
-  const now0 = new Date('2026-10-31T09:00:00+08:00');
-  const ts = (iso: string) => String(Math.floor(new Date(iso).getTime() / 1000));
-  let agenda: Record<string, unknown> = { events: [
-    { event_id: 'e1', summary: '周会', start_time: { timestamp: ts('2026-10-31T10:00:00+08:00') }, end_time: { timestamp: ts('2026-10-31T11:00:00+08:00') }, status: 'confirmed', self_rsvp_status: 'accept', vchat: { vc_type: 'vc', meeting_url: 'https://x' } },
-    { event_id: 'e2', summary: '假期', start_time: { date: '2026-11-01' }, end_time: { date: '2026-11-02' }, status: 'confirmed' },
-    { event_id: 'e3', summary: '取消的', start_time: { timestamp: ts('2026-10-31T12:00:00+08:00') }, status: 'cancelled' },
-  ] };
-  let meetings: Record<string, unknown> = { meetings: [] };
-  let mentions: Record<string, unknown> = { messages: [] };
-  const calls: string[][] = [];
-  let scopeMissing = false;
-  const query: LarkQuery = async (args) => {
-    calls.push(args);
-    if (args[0] === 'auth') return { ok: true, data: { identities: { user: { openId: 'ou_me', available: true, status: 'ready' } } }, error: null };
-    if (args[1] === '+agenda') return scopeMissing ? { ok: false, data: null, error: { type: 'authorization', subtype: 'missing_scope', message: 'missing', missingScopes: ['calendar:calendar.event:read'] } } : { ok: true, data: agenda, error: null };
-    if (args[1] === '+meeting-list-active') return { ok: true, data: meetings, error: null };
-    if (args[1] === '+messages-search') return { ok: true, data: mentions, error: null };
-    return { ok: false, data: null, error: { type: 'x', subtype: null, message: 'unknown', missingScopes: [] } };
-  };
-  const src = new LarkSources({ home: dir, config: LARK_CFG, store, bus, log: () => {}, query });
-  // 冻住时间：源内部用传入的 now
-  await src.start();
-  const s0 = src.snapshot();
-  assert.equal(s0.openId, 'ou_me');
-  const ev = parseEvents(agenda);
-  assert.equal(ev.length, 3); assert.equal(ev[1]!.allDay, true); assert.equal(ev[0]!.hasMeeting, true);
-  const agendaCall = calls.find((c) => c[1] === '+agenda')!;
-  assert.match(agendaCall[agendaCall.indexOf('--start') + 1]!, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/, '带本地时区偏移');
-  // 第一次拉到的是存量：不发信号
-  assert.equal(signals.filter((s) => s.type.startsWith('calendar.')).length, 0);
-  // 再拉一次（到点）：多了一场，发 calendar.upcoming；周会 20 分钟内开始发 calendar.starting
-  agenda = { events: [...(agenda.events as unknown[]), { event_id: 'e4', summary: '新约的', start_time: { timestamp: ts('2026-10-31T15:00:00+08:00') }, end_time: { timestamp: ts('2026-10-31T16:00:00+08:00') } }] };
-  await src.poll(new Date('2026-10-31T09:45:00+08:00'), true);
-  assert.equal(signals.filter((s) => s.type === 'calendar.upcoming').length, 1);
-  assert.match(signals.find((s) => s.type === 'calendar.upcoming')!.summary, /新约的/);
-  assert.equal(signals.filter((s) => s.type === 'calendar.starting').length, 1);
-  assert.match(signals.find((s) => s.type === 'calendar.starting')!.summary, /周会.*15 分钟后开始/);
-  await src.poll(new Date('2026-10-31T09:50:00+08:00'), true);
-  assert.equal(signals.filter((s) => s.type === 'calendar.starting').length, 1, '同一场只发一次');
-  assert.ok(src.upcoming(new Date('2026-10-31T11:30:00+08:00')).every((e) => e.id !== 'e1'), '开完的不算接下来的');
-  // 会议
-  meetings = { meetings: [{ meeting_id: 'm1', topic: '周会', meeting_no: '123456789' }] };
-  await src.poll(new Date('2026-10-31T10:01:00+08:00'), true);
-  assert.equal(src.inMeeting(), true);
-  assert.equal(store.listAttention(3).find((a) => a.source === 'meeting')?.state, 'focused');
-  assert.match(signals.find((s) => s.type === 'meeting.started')!.summary, /进了会议「周会」/);
-  meetings = { meetings: [] };
-  await src.poll(new Date('2026-10-31T10:58:00+08:00'), true);
-  assert.equal(src.inMeeting(), false);
-  assert.match(signals.find((s) => s.type === 'meeting.ended')!.summary, /开了 57 分钟/);
-  // @ 你
-  mentions = { messages: [
-    { message_id: 'om1', chat_name: '项目群', chat_type: 'group', content: '@周永康 看一下', sender: { id: 'ou_a', name: '甲' }, mentions: [{ id: 'ou_me' }], create_time: '2026-10-31 10:59' },
-    { message_id: 'om2', chat_name: '大群', chat_type: 'group', content: '@_all 通知', sender: { id: 'ou_b', name: '乙' }, mentions: [{ id: 'all' }], create_time: '2026-10-31 10:59' },
-    { message_id: 'om3', chat_name: '项目群', chat_type: 'group', content: '我自己 @我 的', sender: { id: 'ou_me', name: '我' }, mentions: [{ id: 'ou_me' }], create_time: '2026-10-31 10:59' },
-  ] };
-  await src.poll(new Date('2026-10-31T11:00:00+08:00'), true);
-  const at = signals.filter((s) => s.type === 'lark.mentioned');
-  assert.equal(at.length, 1); assert.equal(at[0]!.salience, 2); assert.match(at[0]!.summary, /甲 在「项目群」@你：@周永康 看一下/);
-  assert.equal(signals.filter((s) => s.type === 'lark.mentioned_all').length, 1);
-  assert.equal(signals.filter((s) => s.type === 'lark.mentioned_all')[0]!.salience, 1);
-  for (const s of signals) store.insertSignal(s);   // 主循环会这样入库；去重靠它
-  await src.poll(new Date('2026-10-31T11:06:00+08:00'), true);
-  assert.equal(signals.filter((s) => s.type === 'lark.mentioned').length, 1, '同一条消息不重发');
-  // 缺 scope：一路不跑，收件箱一条
-  scopeMissing = true;
-  await src.poll(new Date('2026-10-31T12:00:00+08:00'), true);
-  await src.poll(new Date('2026-10-31T12:01:00+08:00'), true);
-  const s1 = src.snapshot();
-  assert.equal(s1.calendar.ok, false); assert.deepEqual(s1.calendar.missingScopes, ['calendar:calendar.event:read']);
-  assert.equal(s1.meetings.ok, true, '别的路照跑');
-  assert.equal(store.listItems().filter((i) => i.type === 'status' && /缺授权/.test(i.title)).length, 1);
-  scopeMissing = false;
-  await src.poll(new Date('2026-10-31T13:00:00+08:00'), true);
-  assert.equal(store.listItems({ status: ['published'] }).filter((i) => i.badges.includes('飞书授权')).length, 0, '授过权那条自动撤掉');
-  scopeMissing = true;
-  assert.match(store.listItems().find((i) => i.badges.includes('飞书授权'))!.detail ?? '', /calendar:calendar\.event:read/);
-  const lines = describeLarkForDigest(s1, new Date('2026-10-31T12:00:00+08:00'));
-  assert.ok(lines.some((l) => /日程信号没在跑：缺授权/.test(l)));
-  assert.equal(parseMeetings({ data: { items: [{ meeting_id: '9', topic: 't' }] } }).length, 1, '形状不锁：嵌套也能找到');
-  assert.match(isoLocal(new Date('2026-10-31T01:02:03Z')), /^2026-10-31T\d{2}:02:03[+-]\d{2}:\d{2}$/);
-  store.close();
-});
-
-test('摘要：正在开会与接下来的日程进"用户"一节', () => {
-  const { dir, store, guard } = fresh();
-  const now = new Date('2026-10-31T09:00:00+08:00');
-  const snap = { openId: 'ou_me', calendar: { enabled: true, ok: true, error: null, missingScopes: [], lastAt: now.toISOString(), nextAt: null, lookaheadHours: 36, events: [{ id: 'e', summary: '周会', startAt: new Date('2026-10-31T10:00:00+08:00').toISOString(), endAt: null, allDay: false, status: null, rsvp: null, hasMeeting: true, location: null, link: null }] }, meetings: { enabled: true, ok: true, error: null, missingScopes: [], lastAt: null, nextAt: null, active: { id: 'm', topic: '站会', meetingNo: null, since: new Date('2026-10-31T08:50:00+08:00').toISOString() } }, mentions: { enabled: true, ok: true, error: null, missingScopes: [], lastAt: null, nextAt: null, seen: 0, lastMention: null } };
-  const d = renderDigest(store, { wakeId: 'w', now, reasons: ['r'], flags: {}, attention: { state: 'focused', idleMinutes: 0 }, guardCtx: guard.context(now, 'focused'), guard: guard.values(), terminalAttached: false, workspace: new Workspace([dir]), lark: snap });
-  assert.match(d, /正在开会：「站会」，第 10 分钟。开会算专注/);
-  assert.match(d, /日程（接下来 36 小时 1 场）：「周会」10:00（1 小时 0 分后），视频会议/);
   store.close();
 });

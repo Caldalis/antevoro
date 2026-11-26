@@ -114,7 +114,7 @@ test('状态快照：注意、心智、手、收件箱、预算、接管队列�
   agentItem(store, 'item-s');
   const s = buildSnapshot({
     store, guard, now: new Date(), attention: { state: 'away', idleMinutes: 12 }, halt: { at: '2026-11-06T04:00:00Z', why: '测试', by: 'user' }, chief: { threadId: 'thr', awake: false },
-    perception: null, lark: null, badge: 'antevoro 收件箱：1 要你决定', takeover: { queued: ['item-s'], running: null }, darkWake: false,
+    perception: null, plugins: [], badge: 'antevoro 收件箱：1 要你决定', takeover: { queued: ['item-s'], running: null }, darkWake: false,
   });
   const round = JSON.parse(JSON.stringify(s)) as Record<string, any>;
   assert.equal(round.attention.state, 'away');

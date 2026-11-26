@@ -2,7 +2,7 @@ import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import type { Attention, InboxItem } from '../shared/types.ts';
 import type { PerceptionSnapshot } from './perception.ts';
-import type { LarkSnapshot } from './sources/lark.ts';
+import type { PluginStatus } from './plugins/state.ts';
 import type { HaltState } from './halt.ts';
 import { readPending } from './pending.ts';
 
@@ -10,7 +10,7 @@ import { readPending } from './pending.ts';
 
 export interface SnapshotInput {
   store: Store; guard: Guard; now: Date; attention: { state: Attention; idleMinutes: number | null };
-  halt: HaltState | null; chief: { threadId: string | null; awake: boolean; trouble?: string | null }; perception: PerceptionSnapshot | null; lark: LarkSnapshot | null;
+  halt: HaltState | null; chief: { threadId: string | null; awake: boolean; trouble?: string | null }; perception: PerceptionSnapshot | null; plugins: PluginStatus[];
   badge: string; takeover: { queued: string[]; running: string | null }; darkWake: boolean;
 }
 
@@ -30,7 +30,7 @@ export function buildSnapshot(x: SnapshotInput): Record<string, unknown> {
     inbox: { badge: x.badge, items: x.store.listItems({ status: ['published', 'held'] }).slice(0, 50).map(brief) },
     budget: { dayTokens: ctx.dayTokensUsed, dailyTokens: v.dailyTokens, monthTokens: ctx.monthTokensUsed, monthlyTokens: v.monthlyTokens, wakesThisHour: ctx.wakesThisHour, maxWakesPerHour: v.maxChiefWakesPerHour },
     ceiling: x.guard.ceiling(x.now),
-    perception: x.perception, lark: x.lark,
+    perception: x.perception, plugins: x.plugins,
     takeover: x.takeover,
   };
 }

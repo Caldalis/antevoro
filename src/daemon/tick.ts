@@ -36,7 +36,6 @@ import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type S
 import { SocketServer } from './socket.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { DocSources, recentDocs } from './sources/docs.ts';
-import { LarkSources } from './sources/lark.ts';
 import { PluginHost, BUNDLED_PLUGINS } from './plugins/host.ts';
 import { Workspace } from './workspace.ts';
 import { reloadWorkspaceRoots } from './workspace-reload.ts';
@@ -112,7 +111,6 @@ export class Daemon {
   private socket: SocketServer;
   private sources: WorkspaceSources;
   private docSources: DocSources;
-  private lark: LarkSources;
   private plugins: PluginHost;
   private tickTimer: NodeJS.Timeout | null = null;
   private spoolTimer: NodeJS.Timeout | null = null;
@@ -166,7 +164,6 @@ export class Daemon {
     this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s), events: this.events, status: () => this.snapshot() });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
     this.docSources = new DocSources(this.workspace, this.bus, this.log);
-    this.lark = new LarkSources({ home: this.home, config: this.cfg.lark, store: this.store, bus: this.bus, log: this.log });
     this.plugins = new PluginHost({ home: this.home, bundledDir: BUNDLED_PLUGINS, settings: this.cfg.plugins, store: this.store, bus: this.bus, log: this.log, onInbox: () => this.inbox.renderBadge() });
   }
 
@@ -214,7 +211,6 @@ export class Daemon {
     this.docSources.start();
     await this.perception.start();
     this.plugins.start();
-    void this.lark.start().catch((e) => this.log(`[lark] start failed: ${e instanceof Error ? e.message : e}`));
     this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: firstRun ? 'antevoro 第一次启动' : 'daemon 重启了', salience: 2 });
     this.pollSpool();
     this.spoolTimer = setInterval(() => this.pollSpool(), SPOOL_POLL_MS);
@@ -229,7 +225,7 @@ export class Daemon {
   private snapshot(): Record<string, unknown> {
     return buildSnapshot({
       store: this.store, guard: this.guard, now: new Date(), attention: this.attentionCache, halt: this.halt, chief: { threadId: this.chief?.threadId ?? null, awake: !!this.chief?.awake, trouble: this.chief?.trouble ?? null },
-      perception: this.perception.snapshot(), lark: this.lark.snapshot(), badge: this.readBadge(), takeover: { queued: this.takeover?.queue().map((e) => e.itemId) ?? [], running: this.takeover?.current?.itemId ?? null }, darkWake: this.lastDarkAt > 0,
+      perception: this.perception.snapshot(), plugins: this.plugins.snapshot(), badge: this.readBadge(), takeover: { queued: this.takeover?.queue().map((e) => e.itemId) ?? [], running: this.takeover?.current?.itemId ?? null }, darkWake: this.lastDarkAt > 0,
     });
   }
 
@@ -495,7 +491,7 @@ export class Daemon {
     const lastTs = this.store.lastSettledWake()?.ts ?? this.store.lastWakeTs();
     return {
       attention: this.attentionCache, repos: this.sources.snapshot(lastTs), docs: recentDocs(this.workspace, lastTs ? Date.parse(lastTs) : now.getTime() - 7 * 86_400_000), goalReview: reviewGoals(this.store, now, this.guard.values()),
-      activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), lark: this.lark.snapshot(), pluginLines: this.plugins.digestLines(),
+      activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), pluginLines: this.plugins.digestLines(),
       // 整理时才算记忆的账与自省的账：平时心智要看就调 introspect
       memoryReview: flags.consolidation ? reviewMemory(this.store, now, this.workspace.roots) : null,
       introspection: flags.consolidation ? introspect(this.store, now, this.guard.values(), 7, this.home) : null,
@@ -540,11 +536,10 @@ export class Daemon {
       this.docSources.poll();
       this.perception.poll(now);
       this.plugins.tick(now);
-      void this.lark.poll(now).catch((e) => this.log(`[lark] poll failed: ${e instanceof Error ? e.message : e}`));
       const signals = this.bus.drain();
       for (const s of signals) { this.ingest(s); if (s.type !== 'tick') this.events.emit('signal', { id: s.id, source: s.source, type: s.type, summary: s.summary.slice(0, 300), salience: s.salience }); }
       const before = this.attentionCache.state;
-      this.attentionCache = deriveAttention(this.store, now, this.perception.snapshot(), this.lark.inMeeting() || this.plugins.inFocus());
+      this.attentionCache = deriveAttention(this.store, now, this.perception.snapshot(), this.plugins.inFocus());
       if (this.attentionCache.state !== before) this.events.emit('attention', { state: this.attentionCache.state, idleMinutes: this.attentionCache.idleMinutes, before });
       if (this.attentionCache.state === 'away') { if (this.awaySince === null) this.awaySince = now.getTime() - (this.attentionCache.idleMinutes ?? 0) * 60_000; }
       else if (before === 'away' && this.awaySince !== null) { const awayMs = now.getTime() - this.awaySince; this.awaySince = null; if (awayMs >= RETURN_AFTER_MS) await this.onUserReturned(now, awayMs); }
