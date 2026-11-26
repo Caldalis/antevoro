@@ -78,7 +78,7 @@ export function OverviewView({ o, go, tell, draft, setDraft, onSay }: { o: Overv
           </div>
 
           <Section title="它能感觉到什么" actions={<Button small variant="ghost" onClick={() => go('settings/perception')}>设置</Button>}>
-            <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft"><div>{o.perception}</div><div>{o.lark}</div></div>
+            <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft"><div>{o.perception}</div>{o.plugins.map((l, k) => <div key={k}>{l}</div>)}</div>
           </Section>
         </div>
       </div>

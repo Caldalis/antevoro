@@ -26,7 +26,7 @@ export interface Overview {
   week: { wakes: number; wakesWithoutDecision: number; wakesPerUsefulDecision: number | null; published: number; reacted: number; landed: number; undone: number; streakDays: number; tokensChief: number; tokensHands: number };
   goals: { top: number; small: number; trial: number };
   perception: string;
-  lark: string;
+  plugins: string[];
   repos: string[];
 }
 

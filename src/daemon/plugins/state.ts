@@ -22,6 +22,8 @@ export function readPlugins(home: string): PluginStatus[] | null {
   } catch { return null; }
 }
 
+export const anyFocused = (list: PluginStatus[] | null): boolean => !!list?.some((p) => p.focused);
+
 const WORD: Record<PluginStatus['health'], string> = { starting: '启动中', ok: '在跑', needs_auth: '缺授权', error: '出错', off: '没开', invalid: '配置不合规' };
 
 export function describePlugin(p: PluginStatus, verbose: boolean): string[] {

@@ -17,7 +17,8 @@ import { levelNeeded, levelRank } from '../../daemon/record.ts';
 import { listReplays, renderReplay } from '../../daemon/replay/index.ts';
 import { listSecrets } from '../../daemon/secrets.ts';
 import * as launchd from '../../daemon/launchd.ts';
-import { readPerception, describePerception, readLark, describeLark } from '../../cli/status.ts';
+import { readPerception, describePerception } from '../../cli/status.ts';
+import { readPlugins, describePlugin, describePlugins, anyFocused } from '../../daemon/plugins/state.ts';
 import { nextWake, cruiseOf } from '../../cli/overview.ts';
 import { collectChecks } from '../../cli/doctor.ts';
 import { renderWebCall } from '../../cli/web.ts';
@@ -71,7 +72,7 @@ export class Queries {
     const cfg = this.config();
     const now = new Date();
     const perception = readPerception(this.home);
-    const lark = readLark(this.home);
+    const plugins = readPlugins(this.home);
     const empty: Overview = {
       home: this.home, hasData: false, daemon, halt: null, ceiling: null,
       attention: { state: 'away', idleMinutes: null },
@@ -82,11 +83,11 @@ export class Queries {
       nextWake: null,
       week: { wakes: 0, wakesWithoutDecision: 0, wakesPerUsefulDecision: null, published: 0, reacted: 0, landed: 0, undone: 0, streakDays: 0, tokensChief: 0, tokensHands: 0 },
       goals: { top: 0, small: 0, trial: 0 },
-      perception: plain(describePerception(perception)), lark: plain(describeLark(lark, false)), repos: [],
+      perception: plain(describePerception(perception)), plugins: describePlugins(plugins, false).map((l) => plain(l)), repos: [],
     };
     return this.read((store) => {
       const guard = new Guard(store, cfg.guard);
-      const attention = deriveAttention(store, now, perception, !!lark?.meetings.active);
+      const attention = deriveAttention(store, now, perception, anyFocused(plugins));
       const ctx = guard.context(now, attention.state);
       const v = guard.values();
       const halt = readHalt(store);
@@ -293,8 +294,8 @@ export class Queries {
   }
 
   lark(): LarkData {
-    const s = readLark(this.home);
-    const missingScopes = s ? [...new Set([...s.calendar.missingScopes, ...s.meetings.missingScopes, ...s.mentions.missingScopes])] : [];
-    return { lines: plain(describeLark(s, true)).split('\n').filter((l) => !l.startsWith('授权：')), missingScopes };
+    const p = readPlugins(this.home)?.find((x) => x.name === 'lark');
+    const lines = p ? describePlugin(p, true).map((l) => plain(l)) : ['飞书插件没在跑（daemon 没起来过，或在设置里关了）'];
+    return { lines, missingScopes: p?.health === 'needs_auth' ? [p.detail] : [] };
   }
 }

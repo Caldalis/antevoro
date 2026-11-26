@@ -9,7 +9,8 @@ import { computeMetrics } from '../daemon/metrics.ts';
 import { isLive, nextDue, parseDuration } from '../daemon/triggers.ts';
 import { Workspace } from '../daemon/workspace.ts';
 import { deriveAttention } from '../daemon/attention.ts';
-import { readLark, readPerception } from './status.ts';
+import { readPerception } from './status.ts';
+import { readPlugins, anyFocused } from '../daemon/plugins/state.ts';
 import { localTime, humanMs } from '../shared/time.ts';
 
 // antevoro overview（2026-11-17，架构 §13 阶段 II 列的"总览页"）：一页看完它的状态、目标、手、收件箱、账。
@@ -80,7 +81,7 @@ export function renderOverview(store: Store, cfg: AntevoroConfig): string {
   L.push('');
 
   // 下次会醒
-  const attention = deriveAttention(store, now, readPerception(cfg.home), !!readLark(cfg.home)?.meetings.active).state;
+  const attention = deriveAttention(store, now, readPerception(cfg.home), anyFocused(readPlugins(cfg.home))).state;
   const next = nextWake(store, now, halt ? null : cruiseOf(v, attention));
   L.push(`## 下次会醒`);
   L.push(next ? `${localTime(new Date(next.at))}：${next.why}` : '（没有约好的醒：身体会按你的状态定期巡航，有事发生时也会醒）');

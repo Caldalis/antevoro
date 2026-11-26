@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { startDaemon } from '../daemon/index.ts';
 import { grantBrowser } from '../daemon/perception.ts';
-import { readPerception, describePerception, readLark, describeLark } from './status.ts';
-import { SCOPE_HINT } from '../daemon/sources/lark.ts';
+import { readPerception, describePerception } from './status.ts';
+import { readPlugins, describePlugins } from '../daemon/plugins/state.ts';
 import { localTime } from '../shared/time.ts';
 import { ensureInitialized } from '../daemon/init.ts';
 import { subscribe } from './client.ts';
@@ -320,15 +320,14 @@ async function resumeCmd(args: string[]): Promise<void> {
 // 飞书信号源的状态：日程、会议、@ 各自在不在跑、缺什么 scope；grant 交给 lark-cli 走一次用户授权（增量，已有的 scope 不丢）
 function larkCmd(sub: string | undefined): void {
   if (sub === 'grant') {
-    const st = readLark(ANTEVORO_HOME);
-    const missing = new Set<string>();
-    for (const lane of ['calendar', 'meetings', 'mentions'] as const) for (const s of st?.[lane].missingScopes ?? []) missing.add(s);
-    if (!missing.size) { missing.add(SCOPE_HINT.calendar); missing.add(SCOPE_HINT.meetings); }
+    const p = readPlugins(ANTEVORO_HOME)?.find((x) => x.name === 'lark');
+    const missing = new Set<string>(p?.detail.match(/[a-z_]+:[\w.]+:[a-z_]+/g) ?? []);
+    if (!missing.size) for (const s of ['calendar:calendar.event:read', 'vc:meeting.meetingevent:read']) missing.add(s);
     console.log(`要授的 scope：${[...missing].join(' ')}\n下面交给 lark-cli：它会给你一个链接或二维码，在飞书里点一次"同意"。授完 daemon 半小时内自动接上，等不及就 antevoro service restart\n`);
     const r = spawnSync('lark-cli', ['auth', 'login', '--scope', [...missing].join(' ')], { stdio: 'inherit' });
     process.exit(r.status ?? 1);
   }
-  console.log(describeLark(readLark(ANTEVORO_HOME), true));
+  console.log(describePlugins(readPlugins(ANTEVORO_HOME)?.filter((x) => x.name === 'lark') ?? null, true).join('\n'));
 }
 
 // 密钥：antevoro secrets 列出；secrets set <环境变量名> 从 stdin 读一行（不经命令行参数，不进 shell 历史）
