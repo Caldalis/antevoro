@@ -43,7 +43,7 @@ export const publish: ToolDef = {
 export const askUser: ToolDef = {
   spec: {
     type: 'function', name: 'ask_user',
-    description: '问用户一个选择题。方向拿不准、有几种都说得通的做法时先问，别替用户猜：用 plans 给 2 到 4 个方案（名字、说明、可标推荐），界面按 A、B、C、D 排，用户直接点一个，也可以附一句备注；没有方案可比、只是并列选项时用 options。用户的答案和备注会原话出现在下一份摘要里。先看机器再问，选项来自你看到的东西；daemon 会固定追加"都不对"和"我自己说"。用户还在终端等时直接送到终端，否则进收件箱。同一目标的定向只问一轮。',
+    description: '问用户一个选择题。方向拿不准、有几种都说得通的做法时先问，别替用户猜：用 plans 给 2 到 4 个方案（名字、说明、可标推荐），界面按 A、B、C、D 排，用户直接点一个，也可以附一句备注；没有方案可比、只是并列选项时用 options。用户的答案和备注会原话出现在下一份摘要里。先看机器再问，选项来自你看到的东西；daemon 会固定在末尾追加"暂时不用"（用户这次不想定，别很快又问同一件事）。用户还在终端等时直接送到终端，否则进收件箱。同一目标的定向只问一轮。',
     inputSchema: obj({
       question: str(''),
       plans: arr(obj({ label: str('方案名，短'), detail: str('这个方案是什么、代价、什么情况下选它'), recommended: bool('你推荐这个') }, ['label']), '方案，2 到 4 个，按 A、B、C、D 排；和 options 二选一'),
