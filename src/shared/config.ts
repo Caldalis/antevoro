@@ -19,6 +19,9 @@ export interface LarkConfig { enabled: boolean; calendar: boolean; meetings: boo
 
 // 联网（D76）：心智与手的 web_search、web_fetch。搜索经模型提供方托管的搜索，抓取在本机（只 GET、不带凭据、不连私网）；
 // 黑名单按域名后缀；每天的次数上限算心智与手加起来、真发出去的；search_model 不填用手的模型
+// 插件（src/daemon/plugins）：[plugins.<名字>] 里 enabled、exclude、max_per_hour 是通用的，其余原样交给插件当选项。enabled 不写：自带的默认开，用户放进来的默认不跑
+export interface PluginConfig { enabled: boolean | null; exclude: string[]; maxPerHour: number; options: Record<string, unknown> }
+
 export interface WebConfig { enabled: boolean; blockedDomains: string[]; maxCallsPerDay: number; searchModel: string | null; searchProvider: string | null; retentionDays: number }
 
 export interface AntevoroConfig {
@@ -29,6 +32,7 @@ export interface AntevoroConfig {
   nudge: NudgeConfig;
   perception: PerceptionConfig;
   lark: LarkConfig;
+  plugins: Record<string, PluginConfig>;
   web: WebConfig;
   hands: { networkProxy: boolean; allowUnixSockets: string[] };   // 手的网络经沙箱代理（D62）；要给手开 Docker 之类的 unix socket 自己列
   landing: { allowedHosts: string[]; deniedHosts: string[]; allowedApps: string[]; deniedApps: string[]; takeoverAfterMin: number };   // http 配方允许请求的主机、agent 配方允许操作的应用（bundle id），空即一律拒；agent 配方在你离开多少分钟后才动手
@@ -89,6 +93,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       enabled: lark.enabled !== false, calendar: lark.calendar !== false, meetings: lark.meetings !== false, mentions: lark.mentions !== false,
       calendarLookaheadHours: num(lark.calendar_lookahead_hours, 1, 36), calendarEveryMin: num(lark.calendar_every_min, 1, 15), meetingsEverySec: num(lark.meetings_every_sec, 30, 120), mentionsEveryMin: num(lark.mentions_every_min, 1, 5),
     },
+    plugins: parsePlugins(obj(raw.plugins)),
     web: {
       enabled: web.enabled !== false, blockedDomains: strs(web.blocked_domains), maxCallsPerDay: num(web.max_calls_per_day, 1, 400),
       searchModel: str(web.search_model) ?? null, searchProvider: str(web.search_provider) ?? null, retentionDays: num(web.retention_days, 1, 30),
@@ -102,3 +107,12 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
 const obj = (v: TomlValue | undefined): Record<string, TomlValue> => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 const str = (v: TomlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 const strs = (v: TomlValue | undefined): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+
+function parsePlugins(raw: Record<string, TomlValue>): Record<string, PluginConfig> {
+  const out: Record<string, PluginConfig> = {};
+  for (const [name, v] of Object.entries(raw)) {
+    const { enabled, exclude, max_per_hour: perHour, ...options } = obj(v);
+    out[name] = { enabled: typeof enabled === 'boolean' ? enabled : null, exclude: strs(exclude), maxPerHour: typeof perHour === 'number' && perHour >= 1 ? Math.min(perHour, 600) : 30, options };
+  }
+  return out;
+}
