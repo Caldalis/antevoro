@@ -262,3 +262,33 @@ function WebRecordDialog({ id, onClose }: { id: string; onClose: () => void }) {
     </Dialog>
   );
 }
+
+// 插件：状态 + 各插件的开关与凭据。邮件（Gmail）只读，凭据是本机的一个 token 文件
+export function PluginSettings() {
+  const c = useConfigDraft();
+  const p = useQuery('plugins.get', null, ['signal']);
+  return (
+    <Frame c={c}>
+      <Section title="现在的状态" hint="每个插件在不在跑、上次什么时候来过信。状态由插件自己报。">
+        <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft">{(p.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
+      </Section>
+      <Section title="邮件（Gmail，只读）" hint="只读未读邮件，不代发、不删改。需要一个 Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），scope 只要 gmail.readonly；文件放本机，路径填在下面。没有凭据时它不会跑。">
+        <Row label="邮件插件" hint="打开后每隔几分钟查一次未读；新邮件作为信号告诉它"><Bool c={c} section="plugins.gmail" name="enabled" /></Row>
+        <Row label="token 文件" hint="默认 ~/.antevoro/gmail-token.json">
+          <TextInput mono className="w-full sm:w-64" value={c.get<string>('plugins.gmail', 'token_file') ?? ''} onChange={(v) => c.set('plugins.gmail', 'token_file', v.trim())} />
+        </Row>
+        <Row label="每隔几分钟查一次"><NumberInput value={c.get<number>('plugins.gmail', 'poll_every_min') ?? 5} min={1} max={60} onChange={(v) => c.set('plugins.gmail', 'poll_every_min', Math.round(v))} /></Row>
+        <Row label="每小时最多几条信号" hint="超出的合并成一条说明，不会丢"><NumberInput value={c.get<number>('plugins.gmail', 'max_per_hour') ?? 30} min={1} max={600} onChange={(v) => c.set('plugins.gmail', 'max_per_hour', Math.round(v))} /></Row>
+        <Row stack label="不看的发件人" hint="按名字或地址挡；命中的邮件不进信号，也不出现在它的查询结果里">
+          <List c={c} section="plugins.gmail" name="exclude" placeholder="newsletter@example.com" mono={false} />
+        </Row>
+      </Section>
+      <Section title="边界">
+        <div className="space-y-2 text-sm leading-relaxed text-ink-soft">
+          <div>插件不碰库，也不能自己叫醒它；来信只是一条信号，看不看、做什么由它自己判断。</div>
+          <div>插件能做的动作走同一条落地：存草稿算小事，发出去收不回的要你在收件箱点头，哪怕开着「落地不问」也绕不过。Gmail 的发信动作下一步再加。</div>
+        </div>
+      </Section>
+    </Frame>
+  );
+}

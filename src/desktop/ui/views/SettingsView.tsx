@@ -3,7 +3,7 @@ import { cx } from '../format.ts';
 import { AppearanceSettings } from './settings/AppearanceSettings.tsx';
 import { CeilingSettings, NudgeSettings, RhythmSettings } from './settings/GuardSettings.tsx';
 import { TrustSettings } from './settings/TrustSettings.tsx';
-import { LarkSettings, ModelSettings, PerceptionSettings, ReachSettings, WebSettings, WorkspaceSettings } from './settings/ConfigSettings.tsx';
+import { LarkSettings, ModelSettings, PerceptionSettings, PluginSettings, ReachSettings, WebSettings, WorkspaceSettings } from './settings/ConfigSettings.tsx';
 import { SecretSettings, ServiceSettings } from './settings/SystemSettings.tsx';
 
 // 设置：二级分组保持纯净文字排版，避免与外侧主导航并排堆叠双列图标。
@@ -35,6 +35,7 @@ const GROUPS: Array<{ title: string; items: Array<{ id: string; label: string }>
       { id: 'perception', label: '感知' },
       { id: 'web', label: '联网' },
       { id: 'lark', label: '飞书' },
+      { id: 'plugins', label: '插件' },
     ],
   },
 ];
@@ -86,6 +87,7 @@ export function SettingsView({ section, go }: { section: string; go: (to: string
             {current.id === 'perception' && <PerceptionSettings />}
             {current.id === 'web' && <WebSettings go={go} />}
             {current.id === 'lark' && <LarkSettings />}
+            {current.id === 'plugins' && <PluginSettings />}
           </div>
         </div>
       </div>
