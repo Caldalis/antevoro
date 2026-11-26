@@ -23,6 +23,7 @@ export interface ToolContext {
   web?: WebPort;
   look?: LookPort;
   docs?: DocsPort;
+  plugins?: PluginsPort;
   endWake?: (until: string | null, why: string) => void;
   toolCallCount: number;
   asleep: boolean;
@@ -30,6 +31,12 @@ export interface ToolContext {
 
 // 读文档的口子：daemon 接上 readers，心智经 read_doc 用
 export interface DocsPort { read(a: { path?: string | null; max_chars?: number | null; offset?: number | null }): Promise<ToolResult> }
+
+// 感知插件的口子：daemon 接上插件宿主，心智经 plugin_query 用
+export interface PluginsPort {
+  catalog(): Array<{ name: string; label: string; about: string; queries: Array<{ op: string; about: string }> }>;
+  query(name: string, op: string, params: Record<string, unknown>): Promise<ToolResult>;
+}
 
 export interface HandsPort {
   dispatch(intent: { goalId: string | null; repo: string | null; dir: string | null; what: string; why: string; isolation: HandIsolation; network: boolean; budgetTokens: number | null; deadline: string | null; freshThread: boolean; wakeId: string; verifyCmd?: string | null }): Promise<{ ok: true; handId: string } | { ok: false; rejected: string }>;

@@ -15,6 +15,7 @@ import { look } from './look.ts';
 import { signals, triggers } from './signals.ts';
 import { readDoc } from './docs.ts';
 import { proposeWorkspaceDir } from './workspace.ts';
+import { pluginQuery } from './plugins.ts';
 
 // 心智的工具（architecture-v3 §5.3）。每个要么读，要么请求身体做一件可审计的事。
 export const CHIEF_TOOLS: ToolDef[] = [
@@ -29,6 +30,7 @@ export const CHIEF_TOOLS: ToolDef[] = [
   webSearch, webFetch,
   signals, triggers,
   readDoc, proposeWorkspaceDir,
+  pluginQuery,
 ];
 
 export const CHIEF_TOOL_SPECS: DynamicToolSpec[] = CHIEF_TOOLS.map((t) => t.spec);
