@@ -93,7 +93,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       enabled: lark.enabled !== false, calendar: lark.calendar !== false, meetings: lark.meetings !== false, mentions: lark.mentions !== false,
       calendarLookaheadHours: num(lark.calendar_lookahead_hours, 1, 36), calendarEveryMin: num(lark.calendar_every_min, 1, 15), meetingsEverySec: num(lark.meetings_every_sec, 30, 120), mentionsEveryMin: num(lark.mentions_every_min, 1, 5),
     },
-    plugins: parsePlugins(obj(raw.plugins)),
+    plugins: parsePlugins(obj(raw.plugins), lark),
     web: {
       enabled: web.enabled !== false, blockedDomains: strs(web.blocked_domains), maxCallsPerDay: num(web.max_calls_per_day, 1, 400),
       searchModel: str(web.search_model) ?? null, searchProvider: str(web.search_provider) ?? null, retentionDays: num(web.retention_days, 1, 30),
@@ -108,11 +108,20 @@ const obj = (v: TomlValue | undefined): Record<string, TomlValue> => (v && typeo
 const str = (v: TomlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 const strs = (v: TomlValue | undefined): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
-function parsePlugins(raw: Record<string, TomlValue>): Record<string, PluginConfig> {
+// 旧的 [lark] 段（桌面设置页写的还是它）映射到 plugins.lark：[plugins.lark] 里写了的优先
+const LEGACY_LARK_KEYS = ['calendar', 'meetings', 'mentions', 'calendar_lookahead_hours', 'calendar_every_min', 'meetings_every_sec', 'mentions_every_min'];
+
+function parsePlugins(raw: Record<string, TomlValue>, legacyLark: Record<string, TomlValue>): Record<string, PluginConfig> {
   const out: Record<string, PluginConfig> = {};
   for (const [name, v] of Object.entries(raw)) {
     const { enabled, exclude, max_per_hour: perHour, ...options } = obj(v);
     out[name] = { enabled: typeof enabled === 'boolean' ? enabled : null, exclude: strs(exclude), maxPerHour: typeof perHour === 'number' && perHour >= 1 ? Math.min(perHour, 600) : 30, options };
+  }
+  const old = Object.fromEntries(LEGACY_LARK_KEYS.filter((k) => legacyLark[k] !== undefined).map((k) => [k, legacyLark[k]]));
+  const oldEnabled = typeof legacyLark.enabled === 'boolean' ? legacyLark.enabled : null;
+  if (oldEnabled !== null || Object.keys(old).length) {
+    const cur = out.lark ?? { enabled: null, exclude: [], maxPerHour: 30, options: {} };
+    out.lark = { ...cur, enabled: cur.enabled ?? oldEnabled, options: { ...old, ...cur.options } };
   }
   return out;
 }
