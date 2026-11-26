@@ -1,5 +1,6 @@
 import type { ToolDef } from './types.ts';
 import { obj, str, num, arr, bool, enumOf } from './types.ts';
+import { encodeOption, RECOMMEND_MARK, MAX_PLANS } from '../../shared/options.ts';
 
 // 收件箱五件：发、问、压、丢、重新定档（architecture-v3 §5.3、§8）。落地配方由 daemon 附，心智造不出来。
 
@@ -42,21 +43,26 @@ export const publish: ToolDef = {
 export const askUser: ToolDef = {
   spec: {
     type: 'function', name: 'ask_user',
-    description: '问用户一个选择题。先看机器再问，选项来自你看到的东西；daemon 会固定追加"都不对"和"我自己说"。用户还在终端等时直接送到终端，否则进收件箱。同一目标的定向只问一轮。',
+    description: '问用户一个选择题。方向拿不准、有几种都说得通的做法时先问，别替用户猜：用 plans 给 2 到 4 个方案（名字、说明、可标推荐），界面按 A、B、C、D 排，用户直接点一个，也可以附一句备注；没有方案可比、只是并列选项时用 options。用户的答案和备注会原话出现在下一份摘要里。先看机器再问，选项来自你看到的东西；daemon 会固定追加"都不对"和"我自己说"。用户还在终端等时直接送到终端，否则进收件箱。同一目标的定向只问一轮。',
     inputSchema: obj({
       question: str(''),
-      options: arr(str(''), '至少一个'),
+      plans: arr(obj({ label: str('方案名，短'), detail: str('这个方案是什么、代价、什么情况下选它'), recommended: bool('你推荐这个') }, ['label']), '方案，2 到 4 个，按 A、B、C、D 排；和 options 二选一'),
+      options: arr(str(''), '并列选项，最多 4 个；和 plans 二选一'),
       why: str('为什么要问'),
       nudge: num('想要的档 0 到 4，同 publish', { minimum: 0, maximum: 4 }),
       see_by: str('ISO 时间：到这一刻还没被看到，下一个空档按第 3 档投一次'),
       goal_id: str('这个问题服务于哪个目标；用户的回答会记进它的战绩。不填就记在默认总目标「帮助我」上'),
       blocking: bool('没答案就没法继续'),
-    }, ['question', 'options', 'why']),
+    }, ['question', 'why']),
   },
   handle(a, ctx) {
     if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
-    const options = (a.options as unknown[]).map((o) => String(o).trim()).filter(Boolean);
-    if (!options.length) return { ok: false, rejected: 'options 至少一个' };
+    const plans = Array.isArray(a.plans) ? (a.plans as Array<{ label?: unknown; detail?: unknown; recommended?: unknown }>) : [];
+    const options = plans.length
+      ? plans.filter((p) => String(p?.label ?? '').trim()).map((p) => encodeOption(`${String(p.label).trim()}${p.recommended ? RECOMMEND_MARK : ''}`, p.detail == null ? null : String(p.detail)))
+      : (Array.isArray(a.options) ? (a.options as unknown[]) : []).map((o) => String(o).trim()).filter(Boolean);
+    if (!options.length) return { ok: false, rejected: 'plans 或 options 至少给一个' };
+    if (options.length > MAX_PLANS) return { ok: false, rejected: `最多 ${MAX_PLANS} 个（A 到 D）：挑最值得比的几个，别把选择题变成填空` };
     return ctx.inbox.ask({ question: String(a.question).trim(), options, why: String(a.why), nudge: a.nudge ?? 1, goalId: a.goal_id ?? null, blocking: !!a.blocking, seeBy: a.see_by ?? null });
   },
 };
