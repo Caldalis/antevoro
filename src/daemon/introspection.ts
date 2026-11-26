@@ -4,6 +4,7 @@ import { computeMetrics, madeDecision, type Metrics } from './metrics.ts';
 import { IGNORED_AFTER_MS } from './inbox.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { readPlugins } from './plugins/state.ts';
 
 // 自省的账（product-design §3.5）：身体把心智自己的指标算成事实放进整理摘要，心智据此调触发器与选档。
 // 和 `antevoro metrics` 同一份计算；多出来的是"比上周"、无决定的唤醒按原因分、被无视的条目、用户看收件箱的时段，
@@ -94,19 +95,14 @@ export function channelStatus(store: Store, home: string | null, now: Date, wind
     const shells = store.countSignalsSince('shell.opened', since);
     L.push({ tier: 2, name: '空档一行（zsh 钩子）', ok: existsSync(hook), note: existsSync(hook) ? `钩子文件在 ${hook}；${windowDays} 天内开过 ${shells} 次新 shell（0 次意味着用户不开终端，或 ~/.zshrc 没 source 它）` : '钩子文件不在：`antevoro hook zsh > ~/.antevoro/hook.zsh` 并在 ~/.zshrc 里 source' });
   }
-  const cfg = home ? json(join(home, 'state', 'lark.json')) : null;
+  const plugins = home ? readPlugins(home) : null;
   L.push({ tier: 3, name: '投进已有的流', ok: null, note: `发出 ${delivered(3)} 次、换来反应 ${reacted(3)} 次` });
   L.push({ tier: 4, name: '提醒（横幅加声音）', ok: null, note: `发出 ${delivered(4)} 次、换来反应 ${reacted(4)} 次` });
-  // 飞书三路信号（日程、会议、@）：缺 scope 的那一路不跑
-  if (cfg) {
-    const lane = (k: string, label: string) => {
-      const v = cfg[k] as { enabled?: boolean; ok?: boolean; error?: string | null; missingScopes?: string[] } | undefined;
-      if (!v || v.enabled === false) { L.push({ tier: null, name: `飞书 ${label}`, ok: false, note: '停用' }); return; }
-      if (v.ok) { L.push({ tier: null, name: `飞书 ${label}`, ok: true, note: '在跑' }); return; }
-      const scopes = v.missingScopes?.length ? `缺 scope：${v.missingScopes.join('、')}` : v.error ?? '出错';
-      L.push({ tier: null, name: `飞书 ${label}`, ok: false, note: `${scopes}（\`antevoro lark grant\` 授权后自动接上）` });
-    };
-    lane('calendar', '日程'); lane('meetings', '会议'); lane('mentions', '@ 你');
+  // 感知插件（飞书这类）：没在正常跑的写明原因，别让心智把没信号读成用户没动静
+  for (const p of plugins ?? []) {
+    const ok = p.health === 'ok' ? true : p.health === 'starting' || p.health === 'off' ? null : false;
+    const note = p.health === 'ok' ? `在跑${p.line ? `：${p.line}` : ''}` : p.health === 'off' ? '没开' : p.health === 'starting' ? '启动中' : `${p.detail || '出错'}${p.hint ? `（${p.hint}）` : ''}`;
+    L.push({ tier: null, name: `${p.label}（插件）`, ok, note });
   }
   return L;
 }
