@@ -2,7 +2,7 @@ import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
-import { FIXED_OPTIONS } from '../shared/options.ts';
+import { FIXED_OPTIONS, isFixedOption, splitOption } from '../shared/options.ts';
 import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../shared/types.ts';
 import { BADGE_BYPASS } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
@@ -348,7 +348,7 @@ export class Inbox implements InboxPort {
       const open = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'question' && i.goalId === input.goalId);
       if (open) return { ok: false as const, rejected: `目标 ${input.goalId} 还有一道没答的问题（${open.id}）；一次只问一道，等它答了再问（D42）` };
     }
-    const options = [...input.options.filter((o) => !FIXED_OPTIONS.includes(o)), ...FIXED_OPTIONS];
+    const options = [...input.options.filter((o) => !isFixedOption(splitOption(o).label)), ...FIXED_OPTIONS];
     const seeBy = parseSeeBy(input.seeBy ?? null);
     if (seeBy === false) return { ok: false as const, rejected: 'see_by 不是合法 ISO 时间' };
     const nudge = Math.max(0, Math.min(4, Math.round(input.nudge)));
