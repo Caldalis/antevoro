@@ -2,6 +2,7 @@ import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
+import { FIXED_OPTIONS } from '../shared/options.ts';
 import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../shared/types.ts';
 import { BADGE_BYPASS } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
@@ -44,7 +45,6 @@ export interface InboxDeps {
   cli?: string;                                          // 菜单栏里的动作调哪个可执行文件
 }
 
-const FIXED_OPTIONS = ['都不对', '我自己说'];
 export const IGNORED_AFTER_MS = 24 * 3_600_000;   // 用户看到之后这么久都没反应，撤掉时算一次"被无视"，进战绩
 const PROMOTE_AFTER = 5;
 
