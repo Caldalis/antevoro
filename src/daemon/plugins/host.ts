@@ -10,6 +10,7 @@ import { discover } from './discover.ts';
 import { Runner, type Said } from './runner.ts';
 import { raiseNotice, clearNotice } from './notice.ts';
 import { PROTOCOL_VERSION, type PluginQuery } from './protocol.ts';
+import { pluginStateFile, type PluginStatus } from './state.ts';
 
 // 插件宿主：发现、拉起，把插件说的话变成总线上的信号（盖章、限流、去重、脱敏），记状态与健康，替心智转发只读查询。
 // 插件不碰库；这里是它们和 daemon 之间唯一的门。
@@ -20,16 +21,10 @@ const QUERY_CHARS = 12_000;
 const QUERIES_PER_HOUR = 60;
 const CRASHES_BEFORE_NOTICE = 3;
 
-export const pluginStateFile = (home: string): string => join(home, 'state', 'plugins.json');
 export const BUNDLED_PLUGINS = fileURLToPath(new URL('../../../plugins', import.meta.url));   // 仓库自带的插件，默认开
 export type PluginSetting = PluginConfig;
 export const DEFAULT_PLUGIN_SETTING: PluginSetting = { enabled: null, exclude: [], maxPerHour: 30, options: {} };
 
-export interface PluginStatus {
-  name: string; label: string; about: string; enabled: boolean; alive: boolean;
-  health: 'starting' | 'ok' | 'needs_auth' | 'error' | 'off' | 'invalid';
-  detail: string; line: string; lastSignalAt: string | null; sentThisHour: number; droppedThisHour: number; focused: boolean; queries: PluginQuery[];
-}
 export type QueryReply = { ok: true; plugin: string; op: string; text: string; truncated: boolean } | { ok: false; rejected: string };
 
 export interface PluginHostDeps {
@@ -56,7 +51,7 @@ export class PluginHost {
       const m = f.manifest;
       const enabled = set.enabled ?? f.bundled;
       const health = f.error ? 'invalid' : enabled ? 'starting' : 'off';
-      const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [] };
+      const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', hint: null, line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [] };
       const l: Live = { status, set, runner: null, digest: [], keys: new Set(), windowStart: Date.now(), sent: 0, dropped: 0, queried: 0, crashes: 0, bad: 0, capWarned: false };
       this.all.set(f.name, l);
       if (f.error) this.d.log(`[plugins] ${f.name} 不能用：${f.error}`);
@@ -168,7 +163,7 @@ export class PluginHost {
   }
 
   private health(l: Live, status: 'ok' | 'needs_auth' | 'error', detail: string, hint: string | null): void {
-    l.status.health = status; l.status.detail = detail;
+    l.status.health = status; l.status.detail = detail; l.status.hint = hint;
     if (status === 'ok') { if (clearNotice(this.d.store, l.status.name, new Date())) this.d.onInbox(); }
     else if (raiseNotice(this.d.store, { name: l.status.name, label: l.status.label, detail: detail || (status === 'needs_auth' ? '缺授权' : '出错'), hint }, new Date())) this.d.onInbox();
     this.write(true);
