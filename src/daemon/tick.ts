@@ -151,7 +151,7 @@ export class Daemon {
       framing: (triggers, now, heartbeat) => this.framing(triggers, now, heartbeat),
     });
     const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
-    this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner() };
+    this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner(), plugin: (n, o, p) => this.plugins.invoke(n, o, p) };
     this.inbox = new Inbox({
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, deniedHosts: this.cfg.landing.deniedHosts, log: this.log,
       snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now, nod) => landItem(this.reactionDeps(), item, now, nod),
@@ -180,7 +180,7 @@ export class Daemon {
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, web: this.web, log: this.log,
       look: this.look,
       docs: { read: (a) => readDoc({ workspace: this.workspace, pdfText: (f) => pdfText(this.perception.helperPath(), f) }, a) },
-      plugins: { catalog: () => this.plugins.catalog(), query: (n, o, p) => this.plugins.query(n, o, p) },
+      plugins: { catalog: () => this.plugins.catalog(), query: (n, o, p) => this.plugins.query(n, o, p), actions: () => this.plugins.catalog().map((p) => ({ name: p.name, label: p.label, actions: p.actions })) },
     });
     this.chief.on('started', (e: { wakeId: string; reasons: string[]; flags: Record<string, boolean | undefined> }) => this.events.emit('wake', { phase: 'started', wakeId: e.wakeId, reasons: e.reasons, flags: e.flags }));
     this.chief.on('trouble', (e: { wakeId: string; message: string }) => this.events.emit('wake', { phase: 'trouble', wakeId: e.wakeId, message: e.message }));

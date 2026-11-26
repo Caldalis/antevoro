@@ -32,6 +32,7 @@ export interface InboxDeps {
   deniedHosts?: string[];                                // http 配方永远不许请求的主机，优先于允许名单
   snapshotRoot?: string;                                 // fs.apply 落地前的快照放哪
   lark?: LarkRunner;                                     // lark.send 的校验与发送经它
+  plugins?: { actions(): Array<{ name: string; label: string; actions: Array<{ op: string; about: string; effect: 'draft' | 'send' | 'other'; reversible: boolean }> }> };   // 插件动作的声明：等级和效果从这里盖章
   log: (line: string) => void;
   discardHand?: (handId: string, why: string) => void;   // 撤掉 decide 条目时顺手清它的 worktree
   nudger?: NudgeDeliverer | null;                        // 梯子第 3、4 档的投递
@@ -336,6 +337,20 @@ export class Inbox implements InboxPort {
       if (!v.ok) return { ok: false, why: v.why };
       const recipe: Recipe = { kind: 'http', method: v.method, url: v.url, body: a.body ?? null, expectStatus: typeof a.expect_status === 'number' ? a.expect_status : null };
       return { ok: true, prepared: { recipe, rLevel: 'R3', capability: 'browser', badges: ['R3', '请求'], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, '\nR3：要你单独 confirm，批量 Y 不执行；无撤销'].join('\n').trim(), evidence: { intent, diff: recipe.body, verification: null, cwd: null } } };
+    }
+    if (a.kind === 'plugin.action') {
+      if (!this.d.plugins) return { ok: false, why: '插件没接上，做不了插件动作' };
+      const plugin = (a.plugin ?? '').trim(), op = (a.op ?? '').trim();
+      const info = this.d.plugins.actions().find((p) => p.name === plugin);
+      if (!info) return { ok: false, why: `没有在跑、也没有声明动作的插件 ${plugin}；有动作的：${this.d.plugins.actions().map((p) => p.name).join('、') || '（没有）'}` };
+      const decl = info.actions.find((x) => x.op === op);
+      if (!decl) return { ok: false, why: `插件 ${info.label}（${plugin}）没有声明动作 ${op}；能做的：${info.actions.map((x) => x.op).join('、') || '（没有）'}` };
+      const params = a.params && typeof a.params === 'object' && !Array.isArray(a.params) ? a.params : {};
+      // effect 与 reversible 以声明为准，心智在 params 里写的任何东西都不改变等级
+      const recipe: Recipe = { kind: 'plugin.action', plugin, op, about: decl.about, effect: decl.effect, reversible: decl.reversible, params };
+      const rLevel = defaultRLevel(recipe);
+      const tail = rLevel === 'R3' ? '\nR3：要你单独 confirm，批量 Y 不执行；发出去收不回，没有撤销；哪怕开着「落地不问」也只会等你点头' : rLevel === 'R2' ? '\n可撤销：antevoro undo' : '\n不改世界（如存草稿），没有可撤的东西也无所谓';
+      return { ok: true, prepared: { recipe, rLevel, capability: 'messaging', badges: [rLevel, `插件 ${info.label}`], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, tail].join('\n').trim(), evidence: { intent, diff: JSON.stringify(params).slice(0, 2000), verification: null, cwd: null } } };
     }
     return { ok: false, why: `不认识的 action ${String((a as { kind: string }).kind)}` };
   }
