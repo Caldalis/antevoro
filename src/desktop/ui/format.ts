@@ -1,5 +1,4 @@
 import type { Capability, ItemType, Level } from '../api.ts';
-import { optionLetter } from '../../shared/options.ts';
 
 // 给人看的名字和数字的写法。界面上不出现内部代号以外的术语：等级、类别都配一句人话。
 
@@ -42,7 +41,7 @@ const BADGE_LABEL: Record<string, string> = { '机器✓': '验证通过', '机�
 export const badgeLabels = (badges: string[]): string[] => badges.filter((b) => !/^R[123]$/.test(b) && !b.startsWith('风险 ')).map((b) => BADGE_LABEL[b] ?? b);
 
 export const REACTION_LABEL: Record<string, string> = { Y: '同意', N: '不要', E: '我来接手', L: '以后再说', A: '已经知道', B: '没用', C: '有用', D: '有用，多来点', auto: '自动落地' };
-export const reactionLabel = (r: string | null): string => (!r ? '' : r.startsWith('=0') ? '自己回答' : r.startsWith('=') ? `选了方案 ${optionLetter(Number(r.slice(1)))}` : REACTION_LABEL[r] ?? r);
+export const reactionLabel = (r: string | null): string => (!r ? '' : r.startsWith('=0') ? '自己回答' : r.startsWith('=') ? '已回答' : REACTION_LABEL[r] ?? r);
 
 export const GOAL_STATE_LABEL: Record<string, string> = { orienting: '定向中', active: '进行中', trial: '试用期', paused: '暂停', archived: '已归档', done: '已完成' };
 export const HAND_STATE_LABEL: Record<string, string> = { queued: '排队', working: '在做', finished: '做完了', blocked: '卡住了', failed: '失败', stopped: '被停下', lost: '丢失' };

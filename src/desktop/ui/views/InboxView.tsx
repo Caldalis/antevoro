@@ -8,7 +8,7 @@ import { CAPABILITY_LABEL, R_LABEL, TYPE_LABEL, ago, badgeLabels, clock, cx, pla
 import { IconAlert, IconCheckCircle } from '../icons.tsx';
 import { DiffDialog, InlineDiffSection } from './DiffPanel.tsx';
 import type { ItemView } from '../../api.ts';
-import { splitOption, optionLetter, FIXED_OPTIONS, RECOMMEND_MARK } from '../../../shared/options.ts';
+import { splitOption, optionLetter, isFixedOption, RECOMMEND_MARK } from '../../../shared/options.ts';
 
 // 收件箱：左边高密度可扫描列表，右边流畅详情与内联改动预览。
 // 异步反应状态提升到列表层，切换阅读下一条时不会丢失前一条进度，也不会意外抢走当前焦点。
@@ -303,11 +303,11 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
 
           {item.recipe?.canDiff && <InlineDiffSection itemId={item.id} onOpenFull={() => setDialog('diff')} />}
 
-          {item.type === 'question' && picks.some((o) => !FIXED_OPTIONS.includes(splitOption(o).label)) && (
+          {item.type === 'question' && picks.some((o) => !isFixedOption(splitOption(o).label)) && (
             <div className="mt-5 space-y-2">
               {picks.map((o, k) => {
                 const { label, detail } = splitOption(o);
-                if (FIXED_OPTIONS.includes(label)) return null;
+                if (isFixedOption(label)) return null;
                 return (
                   <div key={k} className="rounded-2xl border border-line bg-raise px-4 py-3.5 shadow-card">
                     <div className="flex items-center gap-2">
@@ -378,7 +378,7 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
                     <div className="flex flex-wrap gap-1.5">
                       {picks.map((o, k) => {
                         const { label } = splitOption(o);
-                        const plan = !FIXED_OPTIONS.includes(label);
+                        const plan = !isFixedOption(label);
                         return btn(`=${k + 1}`, plan ? `${optionLetter(k + 1)}　${label.replace(RECOMMEND_MARK, '')}` : label, label.includes(RECOMMEND_MARK) ? 'primary' : 'secondary');
                       })}
                     </div>
