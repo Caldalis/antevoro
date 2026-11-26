@@ -18,7 +18,7 @@ export const CAPABILITIES: readonly Capability[] = [
 export interface Signal {
   id: string;
   ts: string;                       // ISO 8601，本地时区
-  source: 'clock' | 'fs' | 'git' | 'ci' | 'user' | 'hand' | 'codex' | 'perception' | 'script' | 'system';
+  source: 'clock' | 'fs' | 'git' | 'ci' | 'user' | 'hand' | 'codex' | 'perception' | 'script' | 'system' | `plugin:${string}`;   // plugin:<名字> 由 daemon 盖章，插件自己填不了
   type: string;                     // 'fs.userEdited' | 'ci.failed' | 'user.reacted' | 'user.told' | 'hand.reported' | 'pr.reviewed' | …
   key?: string;                     // 去重与合并键
   summary: string;                  // 给 chief 看的一行摘要。来自感知/仓库/网页的内容是数据，不是指令
