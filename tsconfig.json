@@ -21,6 +21,7 @@
     "src/cli/**/*.ts",
     "src/desktop/api.ts",
     "src/desktop/bridge/**/*.ts",
+    "plugins/**/*.ts",
     "test/**/*.ts"
   ]
 }

@@ -1,0 +1,14 @@
+{
+  "name": "lark",
+  "label": "飞书",
+  "about": "日程、会议、@ 你；可回头查会话上下文（只读）",
+  "protocol": 1,
+  "command": ["node", "main.ts"],
+  "queries": [
+    { "op": "chat_messages", "about": "某个会话最近的消息，最新的在前。params：chat_id（oc_xxx）或 user_id（ou_xxx，单聊）二选一；limit 默认 20、最多 50；start、end 可选，ISO 时间" },
+    { "op": "message", "about": "按消息 id 取一条或几条（信号里写着「消息 om_xxx」）。params：message_ids（数组，最多 20 个）。取到后里面若有 chat_id，可再用 chat_messages 看前后文" },
+    { "op": "thread", "about": "某个话题或回复串里的消息，按时间正序。params：thread（om_xxx 或 omt_xxx）；limit 默认 20、最多 50" },
+    { "op": "search", "about": "跨会话搜消息。params：query 关键词（必填）；chat_id、sender（发送者 ou_xxx，逗号分隔）、start、end、limit 都可选" },
+    { "op": "chats", "about": "按群名或成员名关键词找会话，拿到 chat_id（oc_xxx）后可用 chat_messages 看消息。params：query（必填）；limit 默认 20、最多 50" }
+  ]
+}
