@@ -567,8 +567,9 @@ export class Daemon {
         // 没有别的原因时：你刚停手先看一眼，再看巡航到期，最后是 6 小时心跳
         const lastWake = this.store.lastWakeTs();
         const gctx = this.guard.context(now, this.attentionCache.state);
-        const settled = this.halt === null && lastWake ? settledWake(this.guard, gctx, this.store.drainSignals(lastWake)) : null;
-        const idle = settled ?? idleWake(this.guard, gctx, lastWake, this.halt !== null);
+        const paused = this.waker.outage.cruisePaused(now.getTime());
+        const settled = this.halt === null && !paused && lastWake ? settledWake(this.guard, gctx, this.store.drainSignals(lastWake)) : null;
+        const idle = settled ?? idleWake(this.guard, gctx, lastWake, this.halt !== null || paused);
         if (idle) due.push(idle);
       }
 
