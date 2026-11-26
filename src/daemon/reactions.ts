@@ -4,6 +4,7 @@ import type { SignalBus } from './bus.ts';
 import type { Guard } from './guard.ts';
 import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
+import { splitOption, RECOMMEND_MARK } from '../shared/options.ts';
 import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { bumpRecord, downgrade, propagateAuthority, grantOnNod, ceilingBlocks, describeCeiling, levelFor, levelNeeded, levelRank, DOWNGRADE_MEANS } from './record.ts';
@@ -34,6 +35,7 @@ export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Pro
   const out: ReactOutcome[] = [];
   for (const p of req.picks) {
     const item = store.getItem(p.itemId);
+    if (item?.type === 'question' && /^[A-D]$/i.test(p.reaction)) p.reaction = `=${p.reaction.toUpperCase().charCodeAt(0) - 64}`;
     const base = { itemId: p.itemId, title: item?.title ?? '', reaction: p.reaction };
     if (!item) { out.push({ ...base, ok: false, detail: '条目不存在' }); continue; }
     if (!OPEN.includes(item.status)) { out.push({ ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` }); continue; }
@@ -53,7 +55,7 @@ export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Pro
   if (meaningful.length || req.note.trim()) {
     bus.emit({
       id: `react-${req.id}`, ts: now, source: 'user', type: 'user.reacted',
-      summary: [...meaningful.map((o) => `${o.reaction}「${o.title.slice(0, 40)}」${o.ok ? '' : `（${o.detail}）`}`), req.note.trim() ? `时机反馈：${req.note.trim()}` : ''].filter(Boolean).join('；').slice(0, 2000),
+      summary: [...meaningful.map((o) => `${o.reaction}「${o.title.slice(0, 40)}」${o.ok ? (o.reaction.startsWith('=') ? `——${o.detail}` : '') : `（${o.detail}）`}`), req.note.trim() ? `时机反馈：${req.note.trim()}` : ''].filter(Boolean).join('；').slice(0, 2000),
       salience: 2,
     });
   }
@@ -212,10 +214,13 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
 
   // question：=k 选第 k 项，=0 自己说
   const k = Number(p.reaction.slice(1));
-  const answer = k === 0 ? (p.text ?? '').trim() : (item.options?.[k - 1] ?? '');
+  const remark = k === 0 ? '' : (p.text ?? '').trim().slice(0, 500);
+  const picked = k === 0 ? (p.text ?? '').trim() : splitOption(item.options?.[k - 1] ?? '').label.replace(RECOMMEND_MARK, '');
+  const answer = picked === '都不对' ? '都不对，上面的方案都不合适' : picked;
   if (!answer) return { ok: false, detail: '=0 后面要跟你的答案' };
-  close(k === 0 ? `=0:${answer.slice(0, 200)}` : p.reaction, { detail: `${item.detail ?? ''}\n\n答：${answer}`.trim() });
-  return { ok: true, detail: `答：${answer}` };
+  const said = remark ? `答：${answer}（备注：${remark}）` : `答：${answer}`;
+  close(k === 0 ? `=0:${answer.slice(0, 200)}` : p.reaction, { detail: `${item.detail ?? ''}\n\n${said}`.trim() });
+  return { ok: true, detail: said };
 }
 
 // L4 自治：daemon 替用户 Y。走和 Y 一样的路，反应记 'auto'

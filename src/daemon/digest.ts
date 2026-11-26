@@ -270,7 +270,8 @@ function deliveryTrail(store: Store, i: InboxItem): string {
 }
 
 function reactionLine(i: InboxItem): string {
-  return `${i.reaction} 「${i.title.slice(0, 60)}」（${i.type}，${i.id}）`;
+  const said = i.type === 'question' && !i.reaction?.startsWith('=0') ? [...(i.detail ?? '').matchAll(/答：[^\n]*/g)].at(-1)?.[0] : undefined;
+  return `${i.reaction} 「${i.title.slice(0, 60)}」（${i.type}，${i.id}）${said ? `——${said.slice(0, 300)}` : ''}`;
 }
 
 const fmt = (n: number) => (n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
