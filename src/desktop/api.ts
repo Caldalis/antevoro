@@ -128,6 +128,7 @@ export interface ConfigData {
   hands: { network_proxy: boolean; allow_unix_sockets: string[] };
   landing: { allowed_hosts: string[]; denied_hosts: string[]; allowed_apps: string[]; denied_apps: string[]; takeover_after_min: number };
   web: { enabled: boolean; blocked_domains: string[]; max_calls_per_day: number };
+  plugins: { gmail: { enabled: boolean; token_file: string; poll_every_min: number; exclude: string[]; max_per_hour: number } };
 }
 
 // 执行范围设置页的挑选器：这台机器上现在开着的普通应用（感知排除名单里的不列）
@@ -149,6 +150,10 @@ export interface CheckView { ok: boolean | null; name: string; note: string; fix
 export interface PerceptionData { describe: string; alive: boolean; browsers: Record<string, string>; accessibility: boolean | null; needsBrowserGrant: boolean }
 
 export interface LarkData { lines: string[]; missingScopes: string[] }
+
+// 感知插件的状态（daemon 写 state/plugins.json）与各自的查询、动作
+export interface PluginBrief { name: string; label: string; health: string; line: string; enabled: boolean; queries: string[]; actions: string[] }
+export interface PluginsData { lines: string[]; plugins: PluginBrief[] }
 
 export interface DiffData { title: string; summary: string; text: string; truncated: boolean }
 
@@ -190,6 +195,7 @@ export interface Methods {
   'perception.get': { params: null; result: PerceptionData };
   'perception.grant': { params: { what: 'browser' | 'accessibility' }; result: ActionResult };
   'lark.get': { params: null; result: LarkData };
+  'plugins.get': { params: null; result: PluginsData };
   'lark.grant': { params: null; result: ActionResult };
 }
 

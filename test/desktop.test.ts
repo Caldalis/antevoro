@@ -185,6 +185,10 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   await assert.rejects(async () => h['config.set']({ changes: [{ section: 'landing', key: 'takeover_after_min', value: 999 }] }), /之间的整数/);
   assert.equal(readFileSync(join(home, 'config.toml'), 'utf8'), after, '被拒的修改不动文件');
   assert.equal(validateChange({ section: 'models.hand', key: 'effort', value: 'max' }), 'effort 只能是 low、medium、high、xhigh');
+  assert.equal(validateChange({ section: 'plugins.gmail', key: 'poll_every_min', value: 0 }), 'poll_every_min 要是 1 到 60 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.gmail', key: 'token_file', value: null }), null, 'token 文件可以留空（清掉这一项）');
+  assert.equal(validateChange({ section: 'plugins.gmail', key: 'token_file', value: '~/.antevoro/gmail-token.json' }), null);
+  assert.equal(validateChange({ section: 'plugins.gmail', key: 'max_per_hour', value: 30 }), null);
 
   const multi = 'a = 1\n[perception]\n# 说明\nexcluded_apps = [\n  "1Password",  # 密码\n  "Wallet",\n]\ntitles = true  # 要辅助功能权限\n\n# 下一节的说明\n[chief]\nrotate = "daily"\n';
   const out = applyChanges(multi, [{ section: 'perception', key: 'excluded_apps', value: ['微信'] }, { section: 'perception', key: 'titles', value: false }, { section: 'perception', key: 'browser', value: true }, { section: 'lark', key: 'enabled', value: false }]);

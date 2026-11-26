@@ -22,7 +22,7 @@ import { readPlugins, describePlugin, describePlugins, anyFocused } from '../../
 import { nextWake, cruiseOf } from '../../cli/overview.ts';
 import { collectChecks } from '../../cli/doctor.ts';
 import { renderWebCall } from '../../cli/web.ts';
-import type { WebData, WebCallView } from '../api.ts';
+import type { WebData, WebCallView, PluginsData } from '../api.ts';
 import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, RunningApp, SecretRow, ServiceData, TriggerView, WakeDetail } from '../api.ts';
 
 // 桌面端的读：和 CLI 一样只读地开库，把库里的东西整理成界面要的形状。不写库、不调模型。
@@ -291,6 +291,14 @@ export class Queries {
     }
     if (r.status !== 0) return { apps: [], error: `助手退出了：${String(r.stderr || '').slice(0, 200) || `状态码 ${r.status}`}` };
     try { return { apps: JSON.parse(r.stdout || '[]') as RunningApp[], error: null }; } catch { return { apps: [], error: '助手给的列表不是 JSON' }; }
+  }
+
+  plugins(): PluginsData {
+    const list = readPlugins(this.home);
+    return {
+      lines: describePlugins(list, true),
+      plugins: (list ?? []).map((p) => ({ name: p.name, label: p.label, health: p.health, line: p.line, enabled: p.enabled, queries: p.queries.map((q) => q.op), actions: p.actions.map((a) => a.op) })),
+    };
   }
 
   lark(): LarkData {

@@ -46,6 +46,7 @@ export function createHandlers(home: string): Handlers {
     'perception.get': () => q.perception(),
     'perception.grant': ({ what }) => a.perceptionGrant(what),
     'lark.get': () => q.lark(),
+    'plugins.get': () => q.plugins(),
     'web.get': () => q.web(),
     'apps.running': () => q.runningApps(),
     'web.show': ({ id }) => q.webCall(id),

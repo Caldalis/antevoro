@@ -24,6 +24,9 @@ export const FIELDS: Record<string, Record<string, Field>> = {
   hands: { network_proxy: { kind: 'bool' }, allow_unix_sockets: { kind: 'strings' } },
   landing: { allowed_hosts: { kind: 'strings' }, denied_hosts: { kind: 'strings' }, allowed_apps: { kind: 'strings' }, denied_apps: { kind: 'strings' }, takeover_after_min: { kind: 'int', min: 0, max: 120 } },
   web: { enabled: { kind: 'bool' }, blocked_domains: { kind: 'strings' }, max_calls_per_day: { kind: 'int', min: 1, max: 5000 } },
+  // 感知插件：邮件这类要凭据的，设置页里填 token 文件；exclude、每小时上限对所有插件通用
+  'plugins.gmail': { enabled: { kind: 'bool' }, token_file: { kind: 'string', optional: true }, poll_every_min: { kind: 'int', min: 1, max: 60 }, exclude: { kind: 'strings' }, max_per_hour: { kind: 'int', min: 1, max: 600 } },
+  'plugins.lark': { enabled: { kind: 'bool' }, exclude: { kind: 'strings' }, max_per_hour: { kind: 'int', min: 1, max: 600 } },
 };
 
 export function validateChange(c: ConfigChange): string | null {
@@ -142,6 +145,15 @@ export function readConfig(home: string): ConfigData {
     hands: { network_proxy: cfg.hands.networkProxy, allow_unix_sockets: own('hands', 'allow_unix_sockets') },
     landing: { allowed_hosts: cfg.landing.allowedHosts, denied_hosts: cfg.landing.deniedHosts, allowed_apps: cfg.landing.allowedApps, denied_apps: cfg.landing.deniedApps, takeover_after_min: cfg.landing.takeoverAfterMin },
     web: { enabled: cfg.web.enabled, blocked_domains: cfg.web.blockedDomains, max_calls_per_day: cfg.web.maxCallsPerDay },
+    plugins: {
+      gmail: {
+        enabled: cfg.plugins.gmail?.enabled === true,
+        token_file: typeof cfg.plugins.gmail?.options.token_file === 'string' ? cfg.plugins.gmail.options.token_file : '',
+        poll_every_min: typeof cfg.plugins.gmail?.options.poll_every_min === 'number' ? cfg.plugins.gmail.options.poll_every_min : 5,
+        exclude: cfg.plugins.gmail?.exclude ?? [],
+        max_per_hour: cfg.plugins.gmail?.maxPerHour ?? 30,
+      },
+    },
   };
 }
 
