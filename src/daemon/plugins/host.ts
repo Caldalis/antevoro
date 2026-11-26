@@ -51,7 +51,8 @@ export class PluginHost {
     for (const f of found) {
       const set = this.d.settings[f.name] ?? DEFAULT_PLUGIN_SETTING;
       const m = f.manifest;
-      const enabled = set.enabled ?? f.bundled;
+      // 自带的默认开，用户放进来的默认不跑；清单写 enabled_by_default = false 的（如要凭据的邮件）默认也不跑
+      const enabled = set.enabled ?? (f.bundled && (m?.enabledDefault ?? true));
       const health = f.error ? 'invalid' : enabled ? 'starting' : 'off';
       const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', hint: null, line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [], actions: m?.actions ?? [] };
       const l: Live = { status, set, runner: null, digest: [], keys: new Set(), windowStart: Date.now(), sent: 0, dropped: 0, queried: 0, crashes: 0, bad: 0, capWarned: false };

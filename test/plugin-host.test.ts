@@ -35,7 +35,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
 const OPS = ['echo', 'burst', 'auth', 'fix'];
 const until = async (f: () => boolean, ms = 8000): Promise<void> => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('等超时了'); await new Promise((r) => setTimeout(r, 40)); } };
 
-function setup(settings: Record<string, PluginSetting> = {}, where: 'bundled' | 'user' = 'bundled') {
+function setup(settings: Record<string, PluginSetting> = {}, where: 'bundled' | 'user' = 'bundled', extra: Record<string, unknown> = {}) {
   const dir = tmp('plugins');
   const bundled = join(dir, 'bundled');
   const pdir = join(where === 'bundled' ? bundled : join(dir, 'plugins'), 'demo');
@@ -43,7 +43,7 @@ function setup(settings: Record<string, PluginSetting> = {}, where: 'bundled' | 
   mkdirSync(bundled, { recursive: true });
   const script = join(pdir, 'demo.mjs');
   writeFileSync(script, FIXTURE);
-  writeFileSync(join(pdir, 'plugin.json'), JSON.stringify({ name: 'demo', label: '示例', about: '测试用', protocol: 1, command: ['node', script], queries: OPS.map((op) => ({ op, about: op })) }));
+  writeFileSync(join(pdir, 'plugin.json'), JSON.stringify({ name: 'demo', label: '示例', about: '测试用', protocol: 1, command: ['node', script], queries: OPS.map((op) => ({ op, about: op })), ...extra }));
   const store = new Store(join(dir, 's.sqlite'));
   const bus = new SignalBus();
   const signals: Signal[] = [];
@@ -120,4 +120,16 @@ test('宿主：用户放进来的插件默认不跑，要 enabled = true；自�
     await ready(on.host);
     assert.equal(on.host.snapshot()[0]!.enabled, true);
   } finally { on.host.stop(); on.store.close(); }
+});
+
+test('自带插件写 enabled_by_default = false：默认不跑，设置里打开才跑', async () => {
+  const off = setup({}, 'bundled', { enabled_by_default: false });
+  off.host.start();
+  try {
+    const st = off.host.snapshot()[0]!;
+    assert.deepEqual([st.enabled, st.health, off.host.running().length], [false, 'off', 0]);
+  } finally { off.host.stop(); off.store.close(); }
+  const on = setup({ demo: { ...DEFAULT_PLUGIN_SETTING, enabled: true } }, 'bundled', { enabled_by_default: false });
+  on.host.start();
+  try { await ready(on.host); } finally { on.host.stop(); on.store.close(); }
 });

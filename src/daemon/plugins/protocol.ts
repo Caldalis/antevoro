@@ -68,7 +68,7 @@ export function parseLine(line: string): Parsed {
 // effect 决定 R 等级：draft 或别的 R1，send 可撤 R2、不可撤 R3；reversible 只是插件声明的下限，daemon 不信任心智改写。
 export interface PluginQuery { op: string; about: string }
 export interface PluginAction { op: string; about: string; effect: 'draft' | 'send' | 'other'; reversible: boolean }
-export interface Manifest { name: string; label: string; about: string; command: string[]; queries: PluginQuery[]; actions: PluginAction[] }
+export interface Manifest { name: string; label: string; about: string; command: string[]; queries: PluginQuery[]; actions: PluginAction[]; enabledDefault: boolean }
 
 export function parseManifest(raw: unknown): { ok: true; manifest: Manifest } | { ok: false; why: string } {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
@@ -90,5 +90,5 @@ export function parseManifest(raw: unknown): { ok: true; manifest: Manifest } | 
     const effect: PluginAction['effect'] = x.effect === 'send' ? 'send' : x.effect === 'draft' ? 'draft' : 'other';
     return [{ op, about, effect, reversible: x.reversible === true }];
   });
-  return { ok: true, manifest: { name, label: str(r.label, 20) ?? name, about: str(r.about, 200) ?? '', command, queries, actions } };
+  return { ok: true, manifest: { name, label: str(r.label, 20) ?? name, about: str(r.about, 200) ?? '', command, queries, actions, enabledDefault: r.enabled_by_default !== false } };
 }
