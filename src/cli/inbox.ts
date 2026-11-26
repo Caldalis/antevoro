@@ -9,6 +9,7 @@ import { writeAtomic } from '../daemon/sources/spool.ts';
 import { latestLanded } from '../daemon/reactions.ts';
 import { parseRecipe, describeRecipe } from '../daemon/landing/index.ts';
 import { parseReact } from '../shared/react-syntax.ts';
+import { splitOption, optionLetter } from '../shared/options.ts';
 import { localTime } from '../shared/time.ts';
 import { ANTEVORO_HOME } from '../shared/config.ts';
 import type { InboxItem } from '../shared/types.ts';
@@ -18,13 +19,13 @@ import type { InboxItem } from '../shared/types.ts';
 const LAST_INBOX = join(ANTEVORO_HOME, 'cli', 'last-inbox.json');
 const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'] as const;
 export const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
-const HINT: Record<string, string> = { decide: 'Y/N/E/L', question: '=编号，或 =0 自己说', finding: 'A/B/C/D', candidate: 'Y/N', status: '' };
+const HINT: Record<string, string> = { decide: 'Y/N/E/L', question: 'A/B/C… 选一个，后面可写备注；=0 自己说', finding: 'A/B/C/D', candidate: 'Y/N', status: '' };
 const hintFor = (it: InboxItem): string => (it.type === 'decide' && it.rLevel === 'R3' ? 'confirm <n> / N / E / L' : HINT[it.type] ?? '');
 const LEGEND: Record<string, string> = {
   decide: '要你决定：Y 同意  N 不要  E 我来接手  L 以后再说',
   finding: '发现：A 已经知道  B 没用  C 有用  D 有用，多来点',
   candidate: '候选目标：Y 要这个方向  N 不要',
-  question: '问题：=编号 选一项，=0 后面写你自己的答案',
+  question: '问题：A/B/C… 选一个方案（--id 形式后面可以接备注），或 =编号；=0 后面写你自己的答案',
 };
 const REACTION = /^(=\d+|[YNELABCD])$/i;
 
@@ -83,7 +84,13 @@ function printLine(n: number, it: InboxItem): void {
   const badges = it.badges.length ? ` [${it.badges.join('] [')}]` : '';
   console.log(`${n > 0 ? `${String(n).padStart(2)}. ` : ''}[${TYPE_LABEL[it.type]}${hintFor(it) ? ` ${hintFor(it)}` : ''}]${held}${badges} ${it.title}`);
   if (it.whyNow) console.log(`    为什么现在：${it.whyNow}`);
-  if (it.type === 'question' && it.options?.length) it.options.forEach((o, k) => console.log(`    ${k + 1}) ${o}`));
+  if (it.type === 'question' && it.options?.length) {
+    it.options.forEach((o, k) => {
+      const { label, detail } = splitOption(o);
+      console.log(`    ${optionLetter(k + 1)}) ${label}`);
+      if (detail) for (const line of detail.split('\n')) console.log(`        ${line}`);
+    });
+  }
 }
 
 export function showItem(ref: string | undefined): void {
@@ -140,7 +147,7 @@ export async function reactById(args: string[]): Promise<void> {
   const [id, letter, ...text] = args.filter((a) => a !== '--notify');
   if (!id || !letter || !REACTION.test(letter)) { console.log('用法：antevoro react --id <条目 id> <Y|N|E|L|A|B|C|D|=编号> [=0 的答案] [--notify]'); process.exit(1); }
   const reaction = letter.toUpperCase();
-  const outcomes = await waiting(() => ask<Outcome[]>({ kind: 'react', picks: [{ itemId: id, reaction, ...(reaction === '=0' ? { text: text.join(' ') } : {}) }], note: '' }, LAND_TIMEOUT_MS, true));
+  const outcomes = await waiting(() => ask<Outcome[]>({ kind: 'react', picks: [{ itemId: id, reaction, ...(text.length ? { text: text.join(' ') } : {}) }], note: '' }, LAND_TIMEOUT_MS, true));
   const o = outcomes?.[0] ?? { ok: false, reaction, title: '', detail: 'antevoro 没在跑，这次点头没有执行（antevoro doctor 看原因）' };
   console.log(`${o.ok ? '✓' : '✗'} ${o.reaction} ${o.title.slice(0, 50)}：${o.detail}`);
   if (notifyFlag) notify(`${o.ok ? '✓' : '✗ 没成'} ${o.title.slice(0, 60)}`, o.detail);

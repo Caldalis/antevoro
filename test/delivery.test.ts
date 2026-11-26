@@ -205,7 +205,7 @@ test('菜单栏：每类条目带能点的反应；看全貌/R3/看改动/自己
   assert.ok(lines.some((l) => l.startsWith('--确认执行') && l.includes('param1="desktop" param2="inbox/item-r3/confirm" terminal=false')));
   assert.ok(!lines.some((l) => l.includes('"item-r3" param4="Y"')), 'R3 不能在菜单里一点就落地');
   assert.ok(lines.includes('--已经知道 | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-f" param4="A" param5="--notify" terminal=false refresh=true'));
-  assert.ok(lines.some((l) => l.startsWith('--乙 |') && l.includes('param4="=2"')));
+  assert.ok(lines.some((l) => l.startsWith('--B. 乙 |') && l.includes('param4="=2"')));
   assert.equal(lines.filter((l) => l.startsWith('--我自己说')).length, 1, '末尾的"我自己说"不重复渲染');
   assert.ok(lines.includes('--我自己说 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-q/answer" terminal=false'));
   assert.ok(lines.some((l) => l.startsWith('--要这个方向 |') && l.includes('"item-c" param4="Y"')));
