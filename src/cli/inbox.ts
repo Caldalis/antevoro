@@ -9,7 +9,7 @@ import { writeAtomic } from '../daemon/sources/spool.ts';
 import { latestLanded } from '../daemon/reactions.ts';
 import { parseRecipe, describeRecipe } from '../daemon/landing/index.ts';
 import { parseReact } from '../shared/react-syntax.ts';
-import { splitOption, optionLetter } from '../shared/options.ts';
+import { splitOption, optionLetter, isFixedOption } from '../shared/options.ts';
 import { localTime } from '../shared/time.ts';
 import { ANTEVORO_HOME } from '../shared/config.ts';
 import type { InboxItem } from '../shared/types.ts';
@@ -19,13 +19,13 @@ import type { InboxItem } from '../shared/types.ts';
 const LAST_INBOX = join(ANTEVORO_HOME, 'cli', 'last-inbox.json');
 const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'] as const;
 export const TYPE_LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
-const HINT: Record<string, string> = { decide: 'Y/N/E/L', question: 'A/B/C… 选一个，后面可写备注；=0 自己说', finding: 'A/B/C/D', candidate: 'Y/N', status: '' };
+const HINT: Record<string, string> = { decide: 'Y/N/E/L', question: 'A/B/C… 选一个，N 暂时不用，后面可写备注；=0 自己说', finding: 'A/B/C/D', candidate: 'Y/N', status: '' };
 const hintFor = (it: InboxItem): string => (it.type === 'decide' && it.rLevel === 'R3' ? 'confirm <n> / N / E / L' : HINT[it.type] ?? '');
 const LEGEND: Record<string, string> = {
   decide: '要你决定：Y 同意  N 不要  E 我来接手  L 以后再说',
   finding: '发现：A 已经知道  B 没用  C 有用  D 有用，多来点',
   candidate: '候选目标：Y 要这个方向  N 不要',
-  question: '问题：A/B/C… 选一个方案（--id 形式后面可以接备注），或 =编号；=0 后面写你自己的答案',
+  question: '问题：A/B/C… 选一个方案，N 暂时不用（--id 形式后面可以接备注）；=0 后面写你自己的答案',
 };
 const REACTION = /^(=\d+|[YNELABCD])$/i;
 
@@ -87,7 +87,8 @@ function printLine(n: number, it: InboxItem): void {
   if (it.type === 'question' && it.options?.length) {
     it.options.forEach((o, k) => {
       const { label, detail } = splitOption(o);
-      console.log(`    ${optionLetter(k + 1)}) ${label}`);
+      const tag = !isFixedOption(label) ? optionLetter(k + 1) : label === '我自己说' ? '=0' : 'N';
+      console.log(`    ${tag}) ${label}`);
       if (detail) for (const line of detail.split('\n')) console.log(`        ${line}`);
     });
   }

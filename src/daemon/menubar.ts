@@ -5,7 +5,7 @@ import { parseRecipe, describeRecipe } from './landing/index.ts';
 import { localTime } from '../shared/time.ts';
 import { levelNeeded, levelRank, type Ceiling } from './record.ts';
 import type { TrustMode } from '../shared/types.ts';
-import { splitOption, optionLetter, FIXED_OPTIONS } from '../shared/options.ts';
+import { splitOption, optionLetter, isFixedOption } from '../shared/options.ts';
 
 // 菜单栏（architecture-v3 §8.4，D71）：身体把整份 SwiftBar 菜单渲染成 state/menubar.txt，插件只管 cat。
 // 单步反应后台静默执行并用系统通知回执；看全貌、R3 确认、看改动、自己写答案和总览都直接打开桌面端对应页面，不弹终端。
@@ -64,7 +64,7 @@ export function renderMenubar(m: MenubarInput): string {
       const picks = options.at(-1) === '我自己说' ? options.slice(0, -1) : options;
       picks.forEach((o, k) => {
         const { label } = splitOption(o);
-        L.push(react(clean(FIXED_OPTIONS.includes(label) ? label : `${optionLetter(k + 1)}. ${label}`, 60), i.id, `=${k + 1}`));
+        L.push(react(clean(isFixedOption(label) ? label : `${optionLetter(k + 1)}. ${label}`, 60), i.id, `=${k + 1}`));
       });
       L.push(open('我自己说', `inbox/${i.id}/answer`));
     }
