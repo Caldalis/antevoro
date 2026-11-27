@@ -188,7 +188,7 @@ function Shell() {
             : page === 'activity' ? <ActivityView tab={route[1] ?? 'wakes'} detail={route[2] ?? null} go={go} />
             : page === 'memory' ? <MemoryView selected={route[1] ?? null} go={go} />
             : page === 'metrics' ? <MetricsView />
-            : <SettingsView section={route[1] ?? 'appearance'} go={go} />}
+            : <SettingsView section={route[1] ?? 'appearance'} sub={route[2] ?? null} go={go} />}
         </div>
       </main>
 

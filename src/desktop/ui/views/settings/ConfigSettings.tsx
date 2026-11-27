@@ -7,7 +7,7 @@ import { clock } from '../../format.ts';
 import { RestartHint, SaveBar, useConfigDraft, type ConfigDraft } from './common.tsx';
 import type { RunningApp } from '../../../api.ts';
 
-// 写在配置文件里的设置：模型、工作区、感知、飞书、联网、执行范围。保存只换被改的那几行，重启后生效。
+// 写在配置文件里的设置：模型、工作区、感知、联网、执行范围。保存只换被改的那几行，重启后生效。
 
 const EFFORT = [{ value: '', label: '默认' }, { value: 'low', label: '低' }, { value: 'medium', label: '中' }, { value: 'high', label: '高' }, { value: 'xhigh', label: '最高' }];
 const ROLES: Array<{ key: 'chief' | 'hand' | 'adversary'; label: string; hint: string }> = [
@@ -16,7 +16,7 @@ const ROLES: Array<{ key: 'chief' | 'hand' | 'adversary'; label: string; hint: s
   { key: 'adversary', label: '复核', hint: '动作端给你之前挑毛病的模型。和上面两个用不同的模型，更容易看出问题' },
 ];
 
-function Frame({ c, children }: { c: ConfigDraft; children: React.ReactNode }) {
+export function Frame({ c, children }: { c: ConfigDraft; children: React.ReactNode }) {
   if (c.loading || !c.data) return <Loading />;
   return (
     <>
@@ -28,8 +28,8 @@ function Frame({ c, children }: { c: ConfigDraft; children: React.ReactNode }) {
   );
 }
 
-const Bool = ({ c, section, name, disabled }: { c: ConfigDraft; section: string; name: string; disabled?: boolean }) => <Toggle value={!!c.get<boolean>(section, name)} disabled={disabled} onChange={(v) => c.set(section, name, v)} />;
-const List = ({ c, section, name, placeholder, mono = true, onPick }: { c: ConfigDraft; section: string; name: string; placeholder: string; mono?: boolean; onPick?: () => Promise<string | null> }) => (
+export const Bool = ({ c, section, name, disabled }: { c: ConfigDraft; section: string; name: string; disabled?: boolean }) => <Toggle value={!!c.get<boolean>(section, name)} disabled={disabled} onChange={(v) => c.set(section, name, v)} />;
+export const List = ({ c, section, name, placeholder, mono = true, onPick }: { c: ConfigDraft; section: string; name: string; placeholder: string; mono?: boolean; onPick?: () => Promise<string | null> }) => (
   <ListInput value={c.get<string[]>(section, name) ?? []} onChange={(v) => c.set(section, name, v)} placeholder={placeholder} mono={mono} onPick={onPick} />
 );
 
@@ -123,43 +123,6 @@ export function PerceptionSettings() {
       </Section>
       <Section title="不记的站点" hint="浏览器在这些站点上时不记">
         <List c={c} section="perception" name="excluded_hosts" placeholder="example.com" />
-      </Section>
-    </Frame>
-  );
-}
-
-export function LarkSettings() {
-  const c = useConfigDraft();
-  const l = useQuery('lark.get', null);
-  const toast = useToast();
-  const on = c.get<boolean>('plugins.lark', 'enabled') !== false;
-  const grant = async () => {
-    try { const r = await call('lark.grant', null); toast({ tone: r.ok ? 'info' : 'bad', title: r.ok ? '去终端里完成授权' : '没有打开', detail: r.detail }); } catch (e) { toast({ tone: 'bad', title: '没有打开', detail: (e as Error).message }); }
-  };
-  const missing = l.data?.missingScopes ?? [];
-  return (
-    <Frame c={c}>
-      <Section title="现在的状态" actions={<Button onClick={() => void grant()}>{missing.length ? '去授权' : '重新授权'}</Button>}>
-        <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft">{(l.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
-        {missing.length > 0 && <div className="mt-2"><Notice tone="warn" title="缺授权的那一路现在不跑">点“去授权”会打开终端，按提示在飞书里点一次同意。授权完半小时内自动接上。</Notice></div>}
-      </Section>
-      <Section title="从飞书读什么" hint="只读，用你自己的身份。要先装好并登录 lark-cli。和邮件插件一样是插件，设置写在 [plugins.lark]。">
-        <Row label="飞书"><Bool c={c} section="plugins.lark" name="enabled" /></Row>
-        <Row label="日程" hint="知道你接下来有什么安排，提前准备"><Bool c={c} section="plugins.lark" name="calendar" disabled={!on} /></Row>
-        <Row label="会议" hint="你在开会时算专注，不打扰"><Bool c={c} section="plugins.lark" name="meetings" disabled={!on} /></Row>
-        <Row label="有人 @ 你" hint="作为一条信号告诉它"><Bool c={c} section="plugins.lark" name="mentions" disabled={!on} /></Row>
-        <Row label="日程往后看多少小时"><NumberInput value={c.get<number>('plugins.lark', 'calendar_lookahead_hours') ?? 36} min={1} max={720} onChange={(v) => c.set('plugins.lark', 'calendar_lookahead_hours', Math.round(v))} /></Row>
-      </Section>
-      <Section title="多久查一次" hint="越勤越及时，请求也越多。默认值适合大多数情况。">
-        <Row label="日程" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'calendar_every_min') ?? 15} min={1} max={240} onChange={(v) => c.set('plugins.lark', 'calendar_every_min', Math.round(v))} /></Row>
-        <Row label="会议" hint="秒：开会算专注，要快一点"><NumberInput value={c.get<number>('plugins.lark', 'meetings_every_sec') ?? 120} min={30} max={3600} onChange={(v) => c.set('plugins.lark', 'meetings_every_sec', Math.round(v))} /></Row>
-        <Row label="有人 @ 你" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'mentions_every_min') ?? 5} min={1} max={60} onChange={(v) => c.set('plugins.lark', 'mentions_every_min', Math.round(v))} /></Row>
-      </Section>
-      <Section title="限流与排除" hint="超出的信号合并成一条说明，不会丢。排除名单里的群和人：信号不发，查询结果里也看不到。">
-        <Row label="每小时最多几条信号"><NumberInput value={c.get<number>('plugins.lark', 'max_per_hour') ?? 30} min={1} max={600} onChange={(v) => c.set('plugins.lark', 'max_per_hour', Math.round(v))} /></Row>
-        <Row stack label="不看的群和人" hint="按群名或发送者名字挡，包含就算">
-          <List c={c} section="plugins.lark" name="exclude" placeholder="八卦群，某某" mono={false} />
-        </Row>
       </Section>
     </Frame>
   );
@@ -271,35 +234,5 @@ function WebRecordDialog({ id, onClose }: { id: string; onClose: () => void }) {
     <Dialog title="联网记录" wide onClose={onClose}>
       {shown.loading ? <Loading /> : <pre className="selectable max-h-[60vh] overflow-auto whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-ink-soft">{shown.data?.text ?? '找不到这一条'}</pre>}
     </Dialog>
-  );
-}
-
-// 插件：状态 + 各插件的开关与凭据。邮件（Gmail）的凭据是本机的一个 token 文件
-export function PluginSettings() {
-  const c = useConfigDraft();
-  const p = useQuery('plugins.get', null, ['signal']);
-  return (
-    <Frame c={c}>
-      <Section title="现在的状态" hint="每个插件在不在跑、上次什么时候来过信。状态由插件自己报。">
-        <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft">{(p.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
-      </Section>
-      <Section title="邮件（Gmail）" hint="读未读邮件，也能存草稿、发信（发信每一封都要你在收件箱点头）。需要一个 Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），scope：读信 gmail.readonly，存草稿 gmail.compose，发信 gmail.send；文件放本机，路径填在下面。没有凭据时它不会跑。">
-        <Row label="邮件插件" hint="打开后每隔几分钟查一次未读；新邮件作为信号告诉它"><Bool c={c} section="plugins.gmail" name="enabled" /></Row>
-        <Row label="token 文件" hint="默认 ~/.antevoro/gmail-token.json">
-          <TextInput mono className="w-full sm:w-64" value={c.get<string>('plugins.gmail', 'token_file') ?? ''} onChange={(v) => c.set('plugins.gmail', 'token_file', v.trim())} />
-        </Row>
-        <Row label="每隔几分钟查一次"><NumberInput value={c.get<number>('plugins.gmail', 'poll_every_min') ?? 5} min={1} max={60} onChange={(v) => c.set('plugins.gmail', 'poll_every_min', Math.round(v))} /></Row>
-        <Row label="每小时最多几条信号" hint="超出的合并成一条说明，不会丢"><NumberInput value={c.get<number>('plugins.gmail', 'max_per_hour') ?? 30} min={1} max={600} onChange={(v) => c.set('plugins.gmail', 'max_per_hour', Math.round(v))} /></Row>
-        <Row stack label="不看的发件人" hint="按名字或地址挡；命中的邮件不进信号，也不出现在它的查询结果里">
-          <List c={c} section="plugins.gmail" name="exclude" placeholder="newsletter@example.com" mono={false} />
-        </Row>
-      </Section>
-      <Section title="边界">
-        <div className="space-y-2 text-sm leading-relaxed text-ink-soft">
-          <div>插件不碰库，也不能自己叫醒它；来信只是一条信号，看不看、做什么由它自己判断。</div>
-          <div>插件能做的动作走同一条落地：存草稿算小事，发出去收不回的要你在收件箱点头，哪怕开着「落地不问」也绕不过。</div>
-        </div>
-      </Section>
-    </Frame>
   );
 }

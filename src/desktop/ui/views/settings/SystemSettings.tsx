@@ -13,7 +13,7 @@ const CHECK_NAME: Record<string, string> = { 'CLI 通道': '和后台的连接',
 const FIX_IN_APP: Array<{ match: RegExp; to: string; label: string }> = [
   { match: /密钥/, to: 'settings/secrets', label: '去填密钥' },
   { match: /工作区/, to: 'settings/workspace', label: '去设置工作区' },
-  { match: /飞书/, to: 'settings/lark', label: '去飞书设置' },
+  { match: /飞书/, to: 'settings/plugins/lark', label: '去飞书设置' },
 ];
 
 const ACTION_OK_TITLE: Record<'install' | 'restart' | 'uninstall', string> = {
