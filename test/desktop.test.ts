@@ -190,9 +190,10 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'token_file', value: '~/.antevoro/gmail-token.json' }), null);
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'max_per_hour', value: 30 }), null);
   // 飞书的设置全部写 [plugins.lark]：开关、三路、间隔、限流、排除名单
-  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_every_min', value: 16 }), 'calendar_every_min 要是 1 到 15 之间的整数');
-  assert.equal(validateChange({ section: 'plugins.lark', key: 'meetings_every_sec', value: 20 }), 'meetings_every_sec 要是 30 到 120 之间的整数');
-  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_lookahead_hours', value: 48 }), 'calendar_lookahead_hours 要是 1 到 36 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_every_min', value: 241 }), 'calendar_every_min 要是 1 到 240 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'meetings_every_sec', value: 20 }), 'meetings_every_sec 要是 30 到 3600 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_lookahead_hours', value: 721 }), 'calendar_lookahead_hours 要是 1 到 720 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_lookahead_hours', value: 168 }), null, '往后看一周是合理的');
   assert.equal(validateChange({ section: 'plugins.lark', key: 'mentions', value: false }), null);
   assert.equal(validateChange({ section: 'plugins.lark', key: 'exclude', value: ['八卦群'] }), null);
   assert.match(validateChange({ section: 'lark', key: 'enabled', value: false }) ?? '', /不是界面能改的配置项/, '旧段不再由界面写');

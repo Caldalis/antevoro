@@ -27,8 +27,8 @@ export const FIELDS: Record<string, Record<string, Field>> = {
   'plugins.lark': {
     enabled: { kind: 'bool' }, exclude: { kind: 'strings' }, max_per_hour: { kind: 'int', min: 1, max: 600 },
     calendar: { kind: 'bool' }, meetings: { kind: 'bool' }, mentions: { kind: 'bool' },
-    calendar_lookahead_hours: { kind: 'int', min: 1, max: 36 }, calendar_every_min: { kind: 'int', min: 1, max: 15 },
-    meetings_every_sec: { kind: 'int', min: 30, max: 120 }, mentions_every_min: { kind: 'int', min: 1, max: 5 },
+    calendar_lookahead_hours: { kind: 'int', min: 1, max: 720 }, calendar_every_min: { kind: 'int', min: 1, max: 240 },
+    meetings_every_sec: { kind: 'int', min: 30, max: 3600 }, mentions_every_min: { kind: 'int', min: 1, max: 60 },
   },
 };
 
@@ -163,8 +163,8 @@ export function readConfig(home: string): ConfigData {
         return {
           enabled: l?.enabled ?? true,
           calendar: b('calendar'), meetings: b('meetings'), mentions: b('mentions'),
-          calendar_lookahead_hours: n('calendar_lookahead_hours', 36, 1, 36),
-          calendar_every_min: n('calendar_every_min', 15, 1, 15), meetings_every_sec: n('meetings_every_sec', 120, 30, 120), mentions_every_min: n('mentions_every_min', 5, 1, 5),
+          calendar_lookahead_hours: n('calendar_lookahead_hours', 36, 1, 720),
+          calendar_every_min: n('calendar_every_min', 15, 1, 240), meetings_every_sec: n('meetings_every_sec', 120, 30, 3600), mentions_every_min: n('mentions_every_min', 5, 1, 60),
           exclude: l?.exclude ?? [], max_per_hour: l?.maxPerHour ?? 30,
         };
       })(),

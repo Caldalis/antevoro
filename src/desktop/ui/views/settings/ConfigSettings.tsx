@@ -148,12 +148,12 @@ export function LarkSettings() {
         <Row label="日程" hint="知道你接下来有什么安排，提前准备"><Bool c={c} section="plugins.lark" name="calendar" disabled={!on} /></Row>
         <Row label="会议" hint="你在开会时算专注，不打扰"><Bool c={c} section="plugins.lark" name="meetings" disabled={!on} /></Row>
         <Row label="有人 @ 你" hint="作为一条信号告诉它"><Bool c={c} section="plugins.lark" name="mentions" disabled={!on} /></Row>
-        <Row label="日程往后看多少小时"><NumberInput value={c.get<number>('plugins.lark', 'calendar_lookahead_hours') ?? 36} min={1} max={36} onChange={(v) => c.set('plugins.lark', 'calendar_lookahead_hours', Math.round(v))} /></Row>
+        <Row label="日程往后看多少小时"><NumberInput value={c.get<number>('plugins.lark', 'calendar_lookahead_hours') ?? 36} min={1} max={720} onChange={(v) => c.set('plugins.lark', 'calendar_lookahead_hours', Math.round(v))} /></Row>
       </Section>
       <Section title="多久查一次" hint="越勤越及时，请求也越多。默认值适合大多数情况。">
-        <Row label="日程" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'calendar_every_min') ?? 15} min={1} max={15} onChange={(v) => c.set('plugins.lark', 'calendar_every_min', Math.round(v))} /></Row>
-        <Row label="会议" hint="秒：开会算专注，要快一点"><NumberInput value={c.get<number>('plugins.lark', 'meetings_every_sec') ?? 120} min={30} max={120} onChange={(v) => c.set('plugins.lark', 'meetings_every_sec', Math.round(v))} /></Row>
-        <Row label="有人 @ 你" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'mentions_every_min') ?? 5} min={1} max={5} onChange={(v) => c.set('plugins.lark', 'mentions_every_min', Math.round(v))} /></Row>
+        <Row label="日程" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'calendar_every_min') ?? 15} min={1} max={240} onChange={(v) => c.set('plugins.lark', 'calendar_every_min', Math.round(v))} /></Row>
+        <Row label="会议" hint="秒：开会算专注，要快一点"><NumberInput value={c.get<number>('plugins.lark', 'meetings_every_sec') ?? 120} min={30} max={3600} onChange={(v) => c.set('plugins.lark', 'meetings_every_sec', Math.round(v))} /></Row>
+        <Row label="有人 @ 你" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'mentions_every_min') ?? 5} min={1} max={60} onChange={(v) => c.set('plugins.lark', 'mentions_every_min', Math.round(v))} /></Row>
       </Section>
       <Section title="限流与排除" hint="超出的信号合并成一条说明，不会丢。排除名单里的群和人：信号不发，查询结果里也看不到。">
         <Row label="每小时最多几条信号"><NumberInput value={c.get<number>('plugins.lark', 'max_per_hour') ?? 30} min={1} max={600} onChange={(v) => c.set('plugins.lark', 'max_per_hour', Math.round(v))} /></Row>
@@ -274,7 +274,7 @@ function WebRecordDialog({ id, onClose }: { id: string; onClose: () => void }) {
   );
 }
 
-// 插件：状态 + 各插件的开关与凭据。邮件（Gmail）只读，凭据是本机的一个 token 文件
+// 插件：状态 + 各插件的开关与凭据。邮件（Gmail）的凭据是本机的一个 token 文件
 export function PluginSettings() {
   const c = useConfigDraft();
   const p = useQuery('plugins.get', null, ['signal']);
@@ -283,7 +283,7 @@ export function PluginSettings() {
       <Section title="现在的状态" hint="每个插件在不在跑、上次什么时候来过信。状态由插件自己报。">
         <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft">{(p.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
       </Section>
-      <Section title="邮件（Gmail，只读）" hint="只读未读邮件，不代发、不删改。需要一个 Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），scope 只要 gmail.readonly；文件放本机，路径填在下面。没有凭据时它不会跑。">
+      <Section title="邮件（Gmail）" hint="读未读邮件，也能存草稿、发信（发信每一封都要你在收件箱点头）。需要一个 Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），scope：读信 gmail.readonly，存草稿 gmail.compose，发信 gmail.send；文件放本机，路径填在下面。没有凭据时它不会跑。">
         <Row label="邮件插件" hint="打开后每隔几分钟查一次未读；新邮件作为信号告诉它"><Bool c={c} section="plugins.gmail" name="enabled" /></Row>
         <Row label="token 文件" hint="默认 ~/.antevoro/gmail-token.json">
           <TextInput mono className="w-full sm:w-64" value={c.get<string>('plugins.gmail', 'token_file') ?? ''} onChange={(v) => c.set('plugins.gmail', 'token_file', v.trim())} />
@@ -297,7 +297,7 @@ export function PluginSettings() {
       <Section title="边界">
         <div className="space-y-2 text-sm leading-relaxed text-ink-soft">
           <div>插件不碰库，也不能自己叫醒它；来信只是一条信号，看不看、做什么由它自己判断。</div>
-          <div>插件能做的动作走同一条落地：存草稿算小事，发出去收不回的要你在收件箱点头，哪怕开着「落地不问」也绕不过。Gmail 的发信动作下一步再加。</div>
+          <div>插件能做的动作走同一条落地：存草稿算小事，发出去收不回的要你在收件箱点头，哪怕开着「落地不问」也绕不过。</div>
         </div>
       </Section>
     </Frame>

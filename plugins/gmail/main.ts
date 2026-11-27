@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { Gmail, bodyText, options, summary, type GmailMessage, type MailSummary } from './api.ts';
 import { buildRaw, parseMailInput } from './mime.ts';
 
-// 邮件插件：Gmail 未读邮件只读感知 + 回头查上下文。协议见 src/daemon/plugins/protocol.ts。
+// 邮件插件：Gmail 未读邮件感知 + 回头查上下文 + 存草稿、发信。协议见 src/daemon/plugins/protocol.ts。
 // 凭据是一个 Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），路径在设置里填。
 
 const out = (o: Record<string, unknown>): void => { process.stdout.write(`${JSON.stringify(o)}\n`); };
@@ -46,7 +46,7 @@ async function poll(now: Date): Promise<void> {
       fails++;
       // 凭据问题一次就说清楚；网络问题连着三次才报
       const auth = /token|授权|authorized|client_id/.test(r.why);
-      if (auth) out({ t: 'health', status: 'needs_auth', detail: r.why, hint: '在设置 → 插件 → 邮件里填 token 文件路径：Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），scope 只要 gmail.readonly' });
+      if (auth) out({ t: 'health', status: 'needs_auth', detail: r.why, hint: '在设置 → 插件 → 邮件里填 token 文件路径：Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），scope 读信 gmail.readonly，存草稿 gmail.compose，发信 gmail.send' });
       else if (fails >= 3) out({ t: 'health', status: 'error', detail: r.why, hint: null });
       return;
     }
@@ -68,7 +68,7 @@ async function poll(now: Date): Promise<void> {
       }
     }
     if (fresh > emitted) out({ t: 'signal', type: 'mail.more', summary: `还有 ${fresh - emitted} 封新邮件没细看；用 plugin_query 的 list 查`, salience: 1 });
-    // 第一次拉到的未读不进信号（那是存量），但要让它进摘要：只报数，不逐封说
+    // 摘要只报未读数和最近一封，不逐封说
     out({ t: 'health', status: 'ok', detail: '', hint: null });
     const digest = unread ? [`邮件：${unread} 封未读${lastRecent ? `，最近「${lastRecent.subject}」来自 ${lastRecent.from}` : ''}。看正文用 plugin_query 的 message。`] : [];
     out({ t: 'state', line: `未读 ${unread ?? '?'} 封；上次查 ${lastPollClock}`, digest });

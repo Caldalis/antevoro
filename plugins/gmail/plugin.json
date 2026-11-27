@@ -1,7 +1,7 @@
 {
   "name": "gmail",
   "label": "邮件",
-  "about": "Gmail 未读邮件，只读；可在设置里填凭据",
+  "about": "Gmail 未读邮件：读信、回头查上下文，也能存草稿和发信（发信要用户点头）",
   "protocol": 1,
   "enabled_by_default": false,
   "command": ["node", "main.ts"],

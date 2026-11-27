@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 
-// Gmail 只读插件的 HTTP 层：refresh token 换 access token，读消息与正文。
-// 只用 gmail.readonly 这一种 scope；插件不发信、不改邮箱。
+// Gmail 插件的 HTTP 层：refresh token 换 access token，读消息与正文，存草稿、发信。
+// scope：读信 gmail.readonly，存草稿 gmail.compose，发信 gmail.send。
 
 export interface GmailOptions { token_file: string; api_base: string; token_url: string; poll_every_min: number; query: string; max_emit: number }
 export const DEFAULTS: GmailOptions = {
