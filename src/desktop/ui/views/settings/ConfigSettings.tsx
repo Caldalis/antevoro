@@ -138,6 +138,8 @@ export function ReachSettings() {
     try { setPicker(await call('apps.running', null)); } catch (e) { toast({ tone: 'bad', title: '没有拿到列表', detail: (e as Error).message }); }
   };
   const hosts = list('allowed_hosts'), apps = list('allowed_apps');
+  const proxyOn = c.get<boolean>('hands', 'network_proxy') !== false;
+  const sockets = c.get<string[]>('hands', 'allow_unix_sockets') ?? [];
   return (
     <Frame c={c}>
       <Section title="它可以请求的网站" hint="它提出要发一个网络请求时，只有主机名在这里才会端给你，每一次仍要你单独确认。支持 *.example.com；写 * 表示公网上的任何主机（本机和内网写什么都不会连）。留空就是一律不行。" actions={hosts.includes('*') ? null : <Button small variant="ghost" onClick={() => c.set('landing', 'allowed_hosts', ['*'])}>放开成 *</Button>}>
@@ -157,11 +159,22 @@ export function ReachSettings() {
       <Section title="不许操作的应用" hint="按应用名或 bundle id 挡，优先于允许名单。感知的「不记的应用」（密码管理器、钥匙串、钱包）自动算在里面，写 * 也碰不到。">
         <List c={c} section="landing" name="denied_apps" placeholder="com.apple.finder，或应用名" />
       </Section>
-      <Section title="手的网络" hint="手在沙箱里干活。">
-        <Row label="允许访问公网" hint="经沙箱代理：公网的 HTTP(S) 能通，本机的 Docker、内网地址、原始 TCP 不通"><Bool c={c} section="hands" name="network_proxy" /></Row>
-        <Row stack label="额外放行的本机 socket" hint="比如要让手用 Docker 就填 ~/.docker/run。注意：手连上 Docker 就能挂载任意目录，等于绕开沙箱">
-          <List c={c} section="hands" name="allow_unix_sockets" placeholder="~/.docker/run" />
+      <Section title="手的网络" hint="手在沙箱里干活，默认有网。下面决定是否经沙箱代理限制它能连哪里。">
+        {!proxyOn && (
+          <div className="mb-3">
+            <Notice tone="warn" title="沙箱网络代理已关闭">
+              手在开网时可直通公网、私有 IP、原始 TCP 和本机全部 socket（连上 Docker 可挂载任意宿主目录，等于绕开文件沙箱）。{sockets.length > 0 ? `已保存的 ${sockets.length} 条 socket 白名单暂不生效，重新开启代理后恢复。` : ''}
+            </Notice>
+          </div>
+        )}
+        <Row label="经沙箱代理限制网络" hint="开启（默认）：只放行公网域名的 HTTP(S) 和本机自启端口，挡掉私有 IP、原始 TCP 和未列出的本机 socket。关闭：不经代理，公网、私有 IP 与全部本机 socket 直通。">
+          <Bool c={c} section="hands" name="network_proxy" />
         </Row>
+        {proxyOn && (
+          <Row stack label="额外放行的本机 socket" hint="开启代理时单独放行的本机 Unix socket，比如要让手用 Docker 就填 ~/.docker/run。注意：手连上 Docker 就能挂载任意目录，等于绕开沙箱">
+            <List c={c} section="hands" name="allow_unix_sockets" placeholder="~/.docker/run" />
+          </Row>
+        )}
       </Section>
       {picker && (
         <Dialog title="正在运行的应用" wide onClose={() => setPicker(null)}>
