@@ -12,6 +12,7 @@ const MAX_TEXT = 2000;
 const MAX_AGE_MS = 10 * 60_000;   // 断线重连后补发的旧消息不当指令
 const MAX_MEMORY = 2000;
 const CHAT = /^oc_[A-Za-z0-9]{6,64}$/;
+const short = (s: string | null): string => (s ? (s.length > 12 ? `${s.slice(0, 7)}…${s.slice(-4)}` : s) : '空');
 
 export interface Consumer { stop(): void }
 export interface ConsumeHandlers { onLine(l: string): void; onReady(): void; onExit(why: string): void }
@@ -53,6 +54,7 @@ export class Tells {
   private why = '';
   private chats = new Map<string, string>();
   private seen = new Set<string>();
+  private dropped = 0;
 
   constructor(deps: TellsDeps) { this.d = deps; }
 
@@ -100,10 +102,12 @@ export class Tells {
   // 只认你本人的私聊文字；别人、群里、机器人自己的一律丢掉
   private line(raw: string): void {
     let m: Record<string, unknown>;
-    try { m = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
+    try { m = JSON.parse(raw) as Record<string, unknown>; } catch { this.drop('事件不是 JSON'); return; }
     const id = str(m.message_id) ?? str(m.id), chat = str(m.chat_id), sender = str(m.sender_id);
-    if (!id || !chat || !this.me || str(m.chat_type) !== 'p2p') return;
-    if (sender !== this.me || (m.sender_type !== undefined && m.sender_type !== 'user')) return;
+    if (!id || !chat || !this.me) { this.drop('事件里没有消息 id 或会话 id'); return; }
+    if (str(m.chat_type) !== 'p2p') { this.drop(`不是私聊（${str(m.chat_type) ?? '没写类型'}）`); return; }
+    if (sender !== this.me) { this.drop(`发送者 ${short(sender)} 不是你本人（认的是 ${short(this.me)}）`); return; }
+    if (m.sender_type !== undefined && m.sender_type !== 'user') { this.drop(`发送者类型是 ${String(m.sender_type)}`); return; }
     if (this.seen.has(id)) return;
     if (this.seen.size >= MAX_MEMORY) this.seen.clear();
     this.seen.add(id);
@@ -115,6 +119,12 @@ export class Tells {
     if (this.chats.size >= MAX_MEMORY) this.chats.clear();
     this.chats.set(id, chat);
     this.d.out({ t: 'tell', id, text, from: sender });
+  }
+
+  // 不是你本人的消息静默丢掉，但记一行原因（不记正文）；群消息可能很多，只记前 5 条和每第 100 条
+  private drop(why: string): void {
+    this.dropped++;
+    if (this.dropped <= 5 || this.dropped % 100 === 0) this.d.log(`私聊指令：丢掉一条消息（第 ${this.dropped} 条）：${why}`);
   }
 
   async reply(id: string, text: string): Promise<void> {

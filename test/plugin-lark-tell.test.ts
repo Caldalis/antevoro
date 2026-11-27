@@ -95,6 +95,26 @@ test('私聊指令：长连断了按退避重连，退避没到不重连；停�
   assert.equal(s.box.started, 2, '停了就不再起');
 });
 
+test('私聊指令：丢掉不是你本人的消息时记一行原因，不记正文；记得多了只记前几条和每一百条', async () => {
+  const s = setup({ allow_tell: true });
+  await s.tells.tick(Date.now());
+  const feed = (o: Msg = {}): void => s.box.h!.onLine(msg(o));
+  const drops = (): string[] => s.logs.filter((l) => l.includes('丢掉一条消息'));
+  feed({ message_id: 'om_other', sender_id: 'ou_other_person_x', content: '机密正文' });
+  feed({ message_id: 'om_group', chat_type: 'group' });
+  feed({ message_id: 'om_bot', sender_type: 'bot' });
+  s.box.h!.onLine('不是 JSON');
+  assert.equal(drops().length, 4);
+  assert.ok(drops()[0]!.includes('发送者 ou_othe…on_x 不是你本人（认的是 ou_me）'));
+  assert.ok(drops()[1]!.includes('不是私聊（group）'));
+  assert.ok(drops()[2]!.includes('发送者类型是 bot'));
+  assert.ok(drops()[3]!.includes('事件不是 JSON'));
+  assert.ok(!s.logs.join('\n').includes('机密正文'), '日志里不记消息正文');
+  for (let i = 0; i < 300; i++) feed({ message_id: `om_x${i}`, sender_id: 'ou_other_person_x' });
+  assert.equal(drops().length, 8, '前 5 条，加第 100、200、300 条');
+  assert.equal(s.out.length, 0);
+});
+
 test('私聊指令的状态带进飞书的状态行', async () => {
   const out: Msg[] = [];
   const query: LarkQuery = async (args) => (args[0] === 'auth' ? me() : OK);
