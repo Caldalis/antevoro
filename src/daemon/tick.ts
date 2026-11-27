@@ -27,6 +27,7 @@ import { readDoc } from './readers/index.ts';
 import { Web } from './web/index.ts';
 import { Look } from './look.ts';
 import { SidecarManager } from './sidecar.ts';
+import { ScratchManager, scratchRoot } from './scratch.ts';
 import { Reachability, gatewayFrom } from './reachability.ts';
 import { isDarkWake, displayHeldAwake } from './power.ts';
 import type { FramingKind } from '../shared/types.ts';
@@ -87,6 +88,7 @@ export class Daemon {
   private worktrees: WorktreeManager;
   private copies: CopyManager;
   private sidecars: SidecarManager;
+  private scratches: ScratchManager;
   private perception: Perception;
   private web: Web;
   private look: Look;
@@ -140,6 +142,7 @@ export class Daemon {
     this.worktrees = new WorktreeManager(join(this.home, 'worktrees'), () => this.workspace.repos().map((r) => r.path));
     this.copies = new CopyManager(join(this.home, 'copies'), () => this.workspace.repos().map((r) => r.path));
     this.sidecars = new SidecarManager(join(this.home, 'sidecars'), () => this.workspace.repos().map((r) => r.path));
+    this.scratches = new ScratchManager(scratchRoot(), () => this.workspace.repos().map((r) => r.path));
     this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms, '感知'), events: this.events });
     this.web = new Web({ home: this.home, config: this.cfg.web, store: this.store, searchModel: this.cfg.models.hand, pdfText: (file) => pdfText(this.perception.helperPath(), file), log: this.log });
     this.look = new Look({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot() });
@@ -273,7 +276,7 @@ export class Daemon {
     if (this.replay) this.replay.swap(this.appServer);
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
     this.hands = new HandManager({
-      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, sidecars: this.sidecars, workspace: this.workspace, codexHome: join(this.home, 'codex'),
+      store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, sidecars: this.sidecars, scratches: this.scratches, workspace: this.workspace, codexHome: join(this.home, 'codex'),
       charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, halted: () => this.halt !== null, log: this.log, events: this.events, web: this.web,
     });
   }

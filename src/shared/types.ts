@@ -288,7 +288,7 @@ export interface Hand {
 export interface HandScale { files: number; insertions: number; deletions: number; baseSha: string | null; drift: string | null }
 
 // 手的隔离方式：worktree 是 git 仓库的独立副本；copy 是普通目录的副本（§6.1，2026-10-30）；read_only 只看不改
-export type HandIsolation = 'worktree' | 'read_only' | 'copy' | 'sidecar';   // sidecar：用户当前工作状态的只读快照（含未提交改动），只能跑测试、查文档，产物只能是发现（§2.3 旁路）
+export type HandIsolation = 'worktree' | 'read_only' | 'copy' | 'sidecar' | 'scratch';   // scratch：系统 tmp 下的空目录，不复制原目录、原目录只读；产出的新文件经 fs.apply 交给 dir；sidecar：用户当前工作状态的只读快照（含未提交改动），只能跑测试、查文档，产物只能是发现（§2.3 旁路）
 
 export interface HandVerification { command: string; ok: boolean; exitCode: number | null; durationMs: number; tail: string; ranAt: string; limited: string | null }
 

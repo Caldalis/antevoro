@@ -103,7 +103,7 @@ function WakeRow({ wake, onClick }: { wake: WakeRecord; onClick: () => void }) {
 
 function HandRow({ hand, onClick }: { hand: Hand; onClick: () => void }) {
   const tone = hand.state === 'working' || hand.state === 'queued' ? 'info' : hand.state === 'finished' ? 'neutral' : 'warn';
-  const how = { worktree: '仓库副本', copy: '目录副本', read_only: '只读', sidecar: '旁路快照' }[hand.isolation];
+  const how = { worktree: '仓库副本', copy: '目录副本', read_only: '只读', sidecar: '旁路快照', scratch: '临时目录' }[hand.isolation];
   return (
     <button type="button" onClick={onClick} className={ROW}>
       <span className="mt-0.5 w-24 shrink-0 text-xs tabular-nums text-mute">{clock(hand.startedAt)}</span>

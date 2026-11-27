@@ -223,7 +223,7 @@ CREATE TABLE IF NOT EXISTS hands (
   state TEXT NOT NULL CHECK(state IN ('queued', 'working', 'finished', 'blocked', 'failed', 'stopped', 'lost')),
   what TEXT NOT NULL,
   why TEXT NOT NULL,
-  isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy', 'sidecar')),
+  isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy', 'sidecar', 'scratch')),
   network INTEGER NOT NULL DEFAULT 1,
   worktree TEXT,
   branch TEXT,

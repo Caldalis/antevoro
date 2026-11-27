@@ -1,7 +1,7 @@
 import { execSync, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, rmSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { permissionConfig, permissionFlags, scrubEnv, type HandPermissions } from '../codex/permissions.ts';
 import type { JsonValue } from '../codex/types.ts';
@@ -159,6 +159,7 @@ export class WorktreeManager {
       writeRoots.push(join(common, 'objects'), own, join(common, 'refs', 'heads', ns), join(common, 'logs', 'refs', 'heads', ns), join(common, 'packed-refs.lock'));
     }
     writeRoots.push(...pnpmStore().writable);
+    if (!ctx) writeRoots.push(tmpdir(), '/tmp');   // 只读的手也能在系统 tmp 里放中间产物；工作区和家目录仍然写不了
     return { base: ctx ? ':workspace' : ':read-only', writeRoots, denyPaths: secretPaths(this.repos()), network, envExclude: [...ENV_EXCLUDE] };
   }
 

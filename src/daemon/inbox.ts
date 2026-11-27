@@ -239,7 +239,7 @@ export class Inbox implements InboxPort {
     const h = this.d.store.getHand(handId);
     if (!h) return { ok: false, why: `手 ${handId} 不存在` };
     if (h.state === 'working' || h.state === 'queued') return { ok: false, why: `手 ${handId} 还在跑` };
-    if (h.isolation === 'copy') return this.prepareFsApply(input, h);
+    if (h.isolation === 'copy' || h.isolation === 'scratch') return this.prepareFsApply(input, h);
     if (h.isolation === 'sidecar') return { ok: false, why: `手 ${handId} 是旁路手，只能出 finding` };
     if (!h.worktree || !h.branch || !h.baseBranch) return { ok: false, why: `手 ${handId} 是只读的，没有可落地的改动` };
     const repo = h.repo ?? repoOfWorktree(h.worktree);
@@ -271,16 +271,17 @@ export class Inbox implements InboxPort {
     if (risk.decision === 'reject') return { ok: false, why: `手 ${h.id} 的改动被风险规则拒绝：${risk.explanation}` };
     const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => i.type === 'decide' && i.handId === h.id);
     if (dup) return { ok: false, why: `手 ${h.id} 已经有一条待决定的条目 ${dup.id}` };
-    const manifest = new CopyManager(dirname(h.worktree), () => []).manifest({ path: h.worktree });
+    const scratch = h.isolation === 'scratch';
+    const manifest = scratch ? { files: {} as Record<string, string> } : new CopyManager(dirname(h.worktree), () => []).manifest({ path: h.worktree });
     if (!manifest) return { ok: false, why: `手 ${h.id} 的副本清单读不到，不知道原目录当时的样子` };
     const base: Record<string, string> = {};
     for (const f of [...c.modified, ...c.deleted]) if (manifest.files[f]) base[f] = manifest.files[f]!;
     const recipe: Recipe = { kind: 'fs.apply', from: h.worktree, to: h.dir, modified: c.modified, created: c.created, deleted: c.deleted, base, snapshotDir: join(this.d.snapshotRoot ?? join(dirname(h.worktree), '..', 'snapshots'), h.id) };
     let diff: string | null = null;
-    try { diff = execFileSync('git', ['diff', '--no-index', '--no-color', '--', h.dir, h.worktree], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); } catch (e) { diff = (e as { stdout?: string }).stdout ?? null; }
+    if (!scratch) try { diff = execFileSync('git', ['diff', '--no-index', '--no-color', '--', h.dir, h.worktree], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); } catch (e) { diff = (e as { stdout?: string }).stdout ?? null; }
     const detail = [
       input.detail ?? '', '', formatChanges(c), '',
-      `目录: ${h.dir}（不是 git 仓库）`, `副本: ${h.worktree}`, `风险：${risk.explanation.replace('在 git 控制下，落地是快进合并', '落地是把文件搬回原目录，落地前快照')}`,
+      scratch ? `送到: ${h.dir}（只新增文件；那里已有同名文件时这一批不会落地）` : `目录: ${h.dir}（不是 git 仓库）`, `${scratch ? '临时目录' : '副本'}: ${h.worktree}`, `风险：${risk.explanation.replace('在 git 控制下，落地是快进合并', '落地是把文件搬回原目录，落地前快照')}`,
       `机器验证：${describeVerification(h.verification)}${h.verification && !h.verification.ok ? `\n${h.verification.tail}` : ''}`,
       h.report ? `\n手的报告：\n${h.report}` : '',
     ].join('\n').trim();

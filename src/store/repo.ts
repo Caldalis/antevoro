@@ -9,7 +9,7 @@ import type {
 
 export interface WebCallRow { id: string; ts: string; byKind: 'chief' | 'hand'; byRef: string | null; kind: 'search' | 'fetch'; input: string; status: 'ok' | 'error' | 'rejected'; cached: boolean; detail: Record<string, unknown>; content: string | null; tokens: number; ms: number }
 
-const SCHEMA_VERSION = 15;   // v15：triggers.on_wake（触发器醒来时先取好的现场，D79）
+const SCHEMA_VERSION = 16;   // v16：hands.isolation 的 CHECK 加 scratch；上一版 v15：triggers.on_wake（触发器醒来时先取好的现场，D79）
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -61,6 +61,7 @@ export class Store {
         if (version < 12) this.addColumn('triggers', 'latched', 'INTEGER NOT NULL DEFAULT 0');   // v12：state/script 触发器的闩，重启不丢
         if (version < 13) this.migrateV12();                                                     // v13：投递队列（想要的档与已投的档分开、看到时刻、最晚时限、压后到期）
         if (version < 15) this.addColumn('triggers', 'on_wake', 'TEXT');                          // v15：醒来时先取好的现场（D79）
+        if (version < 16) this.migrateV15();                                                     // v16：hands.isolation 的 CHECK 加 scratch
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -132,6 +133,26 @@ export class Store {
       FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL)`);
     this.db.exec(`INSERT INTO hands (${cols}) SELECT ${cols} FROM hands_v8`);
     this.db.exec(`DROP TABLE hands_v8`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state)`);
+    this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_goal ON hands(goal_id)`);
+  }
+
+  // v16：hands.isolation 的 CHECK 加 scratch。到这一步 hands 表已经有 v11 加的 verify_cmd、scale、base_sha，重建时一并带上
+  private migrateV15(): void {
+    if (!this.hasTable('hands') || /'scratch'/.test(this.tableSql('hands'))) return;
+    const cols = this.columns('hands').join(', ');
+    this.db.exec(`ALTER TABLE hands RENAME TO hands_v15`);
+    this.db.exec(`CREATE TABLE hands (
+      id TEXT PRIMARY KEY, goal_id TEXT, thread_id TEXT,
+      state TEXT NOT NULL CHECK(state IN ('queued', 'working', 'finished', 'blocked', 'failed', 'stopped', 'lost')),
+      what TEXT NOT NULL, why TEXT NOT NULL,
+      isolation TEXT NOT NULL CHECK(isolation IN ('worktree', 'read_only', 'copy', 'sidecar', 'scratch')),
+      network INTEGER NOT NULL DEFAULT 1, worktree TEXT, branch TEXT, base_branch TEXT, budget_tokens INTEGER, tokens_used INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT, finished_at TEXT, report TEXT, risk TEXT, changes TEXT, turn_id TEXT, wake_id TEXT, disposed INTEGER NOT NULL DEFAULT 0, repo TEXT, verification TEXT, dir TEXT,
+      verify_cmd TEXT, scale TEXT, base_sha TEXT,
+      FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL)`);
+    this.db.exec(`INSERT INTO hands (${cols}) SELECT ${cols} FROM hands_v15`);
+    this.db.exec(`DROP TABLE hands_v15`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state)`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_hands_goal ON hands(goal_id)`);
   }
