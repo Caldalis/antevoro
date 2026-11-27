@@ -132,7 +132,7 @@ export function LarkSettings() {
   const c = useConfigDraft();
   const l = useQuery('lark.get', null);
   const toast = useToast();
-  const on = !!c.get<boolean>('lark', 'enabled');
+  const on = c.get<boolean>('plugins.lark', 'enabled') !== false;
   const grant = async () => {
     try { const r = await call('lark.grant', null); toast({ tone: r.ok ? 'info' : 'bad', title: r.ok ? '去终端里完成授权' : '没有打开', detail: r.detail }); } catch (e) { toast({ tone: 'bad', title: '没有打开', detail: (e as Error).message }); }
   };
@@ -143,12 +143,23 @@ export function LarkSettings() {
         <div className="selectable space-y-1 text-sm leading-relaxed text-ink-soft">{(l.data?.lines ?? ['读取中…']).map((line, k) => <div key={k}>{line}</div>)}</div>
         {missing.length > 0 && <div className="mt-2"><Notice tone="warn" title="缺授权的那一路现在不跑">点“去授权”会打开终端，按提示在飞书里点一次同意。授权完半小时内自动接上。</Notice></div>}
       </Section>
-      <Section title="从飞书读什么" hint="只读，用你自己的身份。要先装好并登录 lark-cli。">
-        <Row label="飞书"><Bool c={c} section="lark" name="enabled" /></Row>
-        <Row label="日程" hint="知道你接下来有什么安排，提前准备"><Bool c={c} section="lark" name="calendar" disabled={!on} /></Row>
-        <Row label="会议" hint="你在开会时算专注，不打扰"><Bool c={c} section="lark" name="meetings" disabled={!on} /></Row>
-        <Row label="有人 @ 你" hint="作为一条信号告诉它"><Bool c={c} section="lark" name="mentions" disabled={!on} /></Row>
-        <Row label="日程往后看多少小时"><NumberInput value={c.get<number>('lark', 'calendar_lookahead_hours') ?? 36} min={1} max={720} onChange={(v) => c.set('lark', 'calendar_lookahead_hours', Math.round(v))} /></Row>
+      <Section title="从飞书读什么" hint="只读，用你自己的身份。要先装好并登录 lark-cli。和邮件插件一样是插件，设置写在 [plugins.lark]。">
+        <Row label="飞书"><Bool c={c} section="plugins.lark" name="enabled" /></Row>
+        <Row label="日程" hint="知道你接下来有什么安排，提前准备"><Bool c={c} section="plugins.lark" name="calendar" disabled={!on} /></Row>
+        <Row label="会议" hint="你在开会时算专注，不打扰"><Bool c={c} section="plugins.lark" name="meetings" disabled={!on} /></Row>
+        <Row label="有人 @ 你" hint="作为一条信号告诉它"><Bool c={c} section="plugins.lark" name="mentions" disabled={!on} /></Row>
+        <Row label="日程往后看多少小时"><NumberInput value={c.get<number>('plugins.lark', 'calendar_lookahead_hours') ?? 36} min={1} max={36} onChange={(v) => c.set('plugins.lark', 'calendar_lookahead_hours', Math.round(v))} /></Row>
+      </Section>
+      <Section title="多久查一次" hint="越勤越及时，请求也越多。默认值适合大多数情况。">
+        <Row label="日程" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'calendar_every_min') ?? 15} min={1} max={15} onChange={(v) => c.set('plugins.lark', 'calendar_every_min', Math.round(v))} /></Row>
+        <Row label="会议" hint="秒：开会算专注，要快一点"><NumberInput value={c.get<number>('plugins.lark', 'meetings_every_sec') ?? 120} min={30} max={120} onChange={(v) => c.set('plugins.lark', 'meetings_every_sec', Math.round(v))} /></Row>
+        <Row label="有人 @ 你" hint="分钟"><NumberInput value={c.get<number>('plugins.lark', 'mentions_every_min') ?? 5} min={1} max={5} onChange={(v) => c.set('plugins.lark', 'mentions_every_min', Math.round(v))} /></Row>
+      </Section>
+      <Section title="限流与排除" hint="超出的信号合并成一条说明，不会丢。排除名单里的群和人：信号不发，查询结果里也看不到。">
+        <Row label="每小时最多几条信号"><NumberInput value={c.get<number>('plugins.lark', 'max_per_hour') ?? 30} min={1} max={600} onChange={(v) => c.set('plugins.lark', 'max_per_hour', Math.round(v))} /></Row>
+        <Row stack label="不看的群和人" hint="按群名或发送者名字挡，包含就算">
+          <List c={c} section="plugins.lark" name="exclude" placeholder="八卦群，某某" mono={false} />
+        </Row>
       </Section>
     </Frame>
   );

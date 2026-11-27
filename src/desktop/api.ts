@@ -123,12 +123,14 @@ export interface ConfigData {
   workspaces: { roots: string[] };
   chief: { rotate: 'daily' | 'never' };
   perception: { enabled: boolean; browser: boolean; titles: boolean; excluded_apps: string[]; excluded_hosts: string[]; retention_days: number; look_browser: boolean; look_terminal: boolean; look_editor: boolean; look_chat: boolean; look_other: boolean; look_screen: boolean };
-  lark: { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; calendar_lookahead_hours: number };
   nudge: { tier3: 'lark' | 'notification'; lark_chat_id: string; lark_user_id: string };
   hands: { network_proxy: boolean; allow_unix_sockets: string[] };
   landing: { allowed_hosts: string[]; denied_hosts: string[]; allowed_apps: string[]; denied_apps: string[]; takeover_after_min: number };
   web: { enabled: boolean; blocked_domains: string[]; max_calls_per_day: number };
-  plugins: { gmail: { enabled: boolean; token_file: string; poll_every_min: number; exclude: string[]; max_per_hour: number } };
+  plugins: {
+    gmail: { enabled: boolean; token_file: string; poll_every_min: number; exclude: string[]; max_per_hour: number };
+    lark: { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; calendar_lookahead_hours: number; calendar_every_min: number; meetings_every_sec: number; mentions_every_min: number; exclude: string[]; max_per_hour: number };
+  };
 }
 
 // 执行范围设置页的挑选器：这台机器上现在开着的普通应用（感知排除名单里的不列）

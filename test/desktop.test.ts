@@ -189,6 +189,13 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'token_file', value: null }), null, 'token 文件可以留空（清掉这一项）');
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'token_file', value: '~/.antevoro/gmail-token.json' }), null);
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'max_per_hour', value: 30 }), null);
+  // 飞书的设置全部写 [plugins.lark]：开关、三路、间隔、限流、排除名单
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_every_min', value: 16 }), 'calendar_every_min 要是 1 到 15 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'meetings_every_sec', value: 20 }), 'meetings_every_sec 要是 30 到 120 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_lookahead_hours', value: 48 }), 'calendar_lookahead_hours 要是 1 到 36 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'mentions', value: false }), null);
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'exclude', value: ['八卦群'] }), null);
+  assert.match(validateChange({ section: 'lark', key: 'enabled', value: false }) ?? '', /不是界面能改的配置项/, '旧段不再由界面写');
 
   const multi = 'a = 1\n[perception]\n# 说明\nexcluded_apps = [\n  "1Password",  # 密码\n  "Wallet",\n]\ntitles = true  # 要辅助功能权限\n\n# 下一节的说明\n[chief]\nrotate = "daily"\n';
   const out = applyChanges(multi, [{ section: 'perception', key: 'excluded_apps', value: ['微信'] }, { section: 'perception', key: 'titles', value: false }, { section: 'perception', key: 'browser', value: true }, { section: 'lark', key: 'enabled', value: false }]);
