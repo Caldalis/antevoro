@@ -1,5 +1,6 @@
 import { createInterface } from 'node:readline';
 import { Gmail, bodyText, options, summary, type GmailMessage, type MailSummary } from './api.ts';
+import { buildRaw, parseMailInput } from './mime.ts';
 
 // 邮件插件：Gmail 未读邮件只读感知 + 回头查上下文。协议见 src/daemon/plugins/protocol.ts。
 // 凭据是一个 Google OAuth 的 authorized_user JSON（client_id、client_secret、refresh_token），路径在设置里填。
@@ -99,6 +100,21 @@ async function onQuery(op: string, params: Record<string, unknown>): Promise<{ o
     if (!t.ok) return { ok: false, error: t.why };
     const msgs = (t.data.messages ?? []).slice(0, limit).map((m) => ({ ...summary(m), text: bodyText(m).slice(0, 4000) })).filter((x) => !excluded(x.from, x.subject));
     return { ok: true, data: { thread_id: id, messages: msgs } };
+  }
+  // 动作：存草稿（R1）与发信（R3，收不回）。到这里的请求都已经过 daemon 的定档、对手和用户点头
+  if (op === 'draft' || op === 'send') {
+    const m = parseMailInput(params);
+    if (!m.ok) return { ok: false, error: m.why };
+    const raw = buildRaw(m.mail);
+    if (op === 'draft') {
+      const r = await gmail.post<{ id?: string; message?: { id?: string } }>('/drafts', { message: { raw } });
+      if (!r.ok) return { ok: false, error: r.why };
+      const id = r.data.id ?? r.data.message?.id ?? null;
+      return { ok: true, data: { draft_id: id, to: m.mail.to, subject: m.mail.subject, note: '存进了草稿箱，没有发出' } };
+    }
+    const r = await gmail.post<{ id?: string; threadId?: string }>('/messages/send', { raw });
+    if (!r.ok) return { ok: false, error: r.why };
+    return { ok: true, data: { message_id: r.data.id ?? null, thread_id: r.data.threadId ?? null, to: m.mail.to, subject: m.mail.subject } };
   }
   return { ok: false, error: `没有叫 ${op} 的查询` };
 }

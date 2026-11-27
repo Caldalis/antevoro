@@ -66,6 +66,14 @@ export class Gmail {
   }
 
   async get<T>(path: string, params: Record<string, string | number | string[] | undefined> = {}): Promise<{ ok: true; data: T } | { ok: false; status: number | null; why: string }> {
+    return this.call<T>('GET', path, params);
+  }
+
+  async post<T>(path: string, body: unknown): Promise<{ ok: true; data: T } | { ok: false; status: number | null; why: string }> {
+    return this.call<T>('POST', path, {}, body);
+  }
+
+  private async call<T>(method: 'GET' | 'POST', path: string, params: Record<string, string | number | string[] | undefined>, body?: unknown): Promise<{ ok: true; data: T } | { ok: false; status: number | null; why: string }> {
     const tok = await this.token();
     if (!tok.ok) return { ok: false, status: null, why: tok.why };
     const q = new URLSearchParams();
@@ -75,7 +83,10 @@ export class Gmail {
       else q.set(k, String(v));
     }
     const url = `${this.cfg.api_base}/gmail/v1/users/me${path}${q.size ? `?${q}` : ''}`;
-    const call = async (token: string): Promise<Response> => fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+    const call = async (token: string): Promise<Response> => fetch(url, {
+      method, headers: { authorization: `Bearer ${token}`, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(30_000),
+    });
     try {
       let res = await call(tok.accessToken);
       if (res.status === 401) {
@@ -84,8 +95,8 @@ export class Gmail {
         res = await call(again.accessToken);
       }
       if (!res.ok) {
-        const body = await res.text().catch(() => '');
-        return { ok: false, status: res.status, why: `Gmail 返回 ${res.status}${body ? `：${body.slice(0, 200)}` : ''}` };
+        const text = await res.text().catch(() => '');
+        return { ok: false, status: res.status, why: `Gmail 返回 ${res.status}${text ? `：${text.slice(0, 200)}` : ''}` };
       }
       return { ok: true, data: await res.json() as T };
     } catch (e) {

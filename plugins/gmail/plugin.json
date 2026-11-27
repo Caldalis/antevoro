@@ -11,5 +11,8 @@
     { "op": "message", "about": "按消息 id 取一封邮件的正文（信号里写着「消息 xxx」）。params：message_id" },
     { "op": "thread", "about": "一个邮件会话里的全部消息，按时间正序。params：thread_id；limit（默认 10，最多 20）" }
   ],
-  "actions": []
+  "actions": [
+    { "op": "draft", "about": "把这封邮件存进草稿箱（不发出）。params：to（收件人，逗号分隔）、subject、body（纯文本）", "effect": "draft", "reversible": true },
+    { "op": "send", "about": "直接发出这封邮件。params：to、subject、body。发出去收不回，没有撤销；只有用户点头才执行，落地不问档也绕不过", "effect": "send", "reversible": false }
+  ]
 }

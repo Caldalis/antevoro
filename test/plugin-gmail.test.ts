@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { tmp } from './support/tmp.ts';
 import { Gmail, options, bodyText, summary, type GmailMessage } from '../plugins/gmail/api.ts';
+import { buildRaw, parseMailInput, MAX_RECIPIENTS } from '../plugins/gmail/mime.ts';
 
 // 邮件插件（Gmail 只读）：凭据、正文提取、轮询出信号、回头查
 
@@ -46,23 +47,61 @@ test('凭据：文件不在说清楚；字段缺了说缺什么', async () => {
   assert.ok(!r.ok && r.kind === 'bad' && /refresh_token/.test(r.why));
 });
 
-// 假的 Google：/token 换令牌，/gmail/v1/users/me/... 读消息
+test('发信参数：收件人逐个核对、头部不许换行、正文与主题有上限', () => {
+  const ok = parseMailInput({ to: 'a@b.co, c@d.org', subject: '你好\r\nBcc: x@y.z', body: '正文' });
+  assert.ok(ok.ok);
+  assert.deepEqual(ok.mail.to, ['a@b.co', 'c@d.org']);
+  assert.equal(ok.mail.subject, '你好 Bcc: x@y.z', '换行并成空格，注不进新头部');
+  assert.ok(!parseMailInput({ to: '', subject: 's', body: 'b' }).ok);
+  assert.ok(!parseMailInput({ to: 'not-an-email', subject: 's', body: 'b' }).ok);
+  assert.ok(!parseMailInput({ to: Array.from({ length: MAX_RECIPIENTS + 1 }, (_, i) => `a${i}@b.co`).join(','), subject: 's', body: 'b' }).ok);
+  assert.ok(!parseMailInput({ to: 'a@b.co', subject: ' ', body: 'b' }).ok);
+  assert.ok(!parseMailInput({ to: 'a@b.co', subject: 's', body: '  ' }).ok);
+  assert.ok(!parseMailInput({ to: 'a@b.co', subject: 's', body: 'x'.repeat(100_001) }).ok);
+});
+
+test('MIME：整封信 base64url，头部齐全，非 ASCII 主题按编码词，正文能解回原文', () => {
+  const raw = buildRaw({ to: ['a@b.co'], subject: '周报', body: '第一行\n第二行' });
+  const text = Buffer.from(raw, 'base64url').toString('utf8');
+  assert.match(text, /^To: a@b\.co\r\n/);
+  assert.match(text, /Subject: =\?UTF-8\?B\?/);
+  assert.match(text, /Content-Type: text\/plain; charset="UTF-8"/);
+  const b64 = text.split('\r\n\r\n')[1]!.replace(/\r\n/g, '').trim();
+  assert.equal(Buffer.from(b64, 'base64').toString('utf8'), '第一行\n第二行');
+  assert.match(Buffer.from(buildRaw({ to: ['a@b.co'], subject: 'Weekly', body: 'hi' }), 'base64url').toString('utf8'), /Subject: Weekly\r\n/, 'ASCII 主题原样');
+});
+
+// 假的 Google：/token 换令牌，/gmail/v1/users/me/... 读消息、存草稿、发信
 function fakeGoogle() {
   const m1 = M1;
+  const sent: Array<Record<string, unknown>> = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
     const send = (code: number, body: unknown): void => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     if (req.method === 'POST' && url.pathname === '/token') return send(200, { access_token: 'tok-1', expires_in: 3600, token_type: 'Bearer' });
+    if ((req.method === 'POST' && url.pathname === '/gmail/v1/users/me/drafts') || (req.method === 'POST' && url.pathname === '/gmail/v1/users/me/messages/send')) {
+      let body = '';
+      req.on('data', (c: Buffer) => { body += c.toString(); });
+      req.on('end', () => {
+        let parsed: Record<string, unknown> = {};
+        try { parsed = JSON.parse(body) as Record<string, unknown>; } catch { /* 留着原始 */ }
+        sent.push({ path: url.pathname, body: parsed });
+        const raw = (parsed.message as Record<string, unknown> | undefined)?.raw ?? parsed.raw;
+        if (typeof raw !== 'string' || !raw) return send(400, { error: { message: 'raw 没了' } });
+        send(200, url.pathname.endsWith('/drafts') ? { id: 'd1', message: { id: 'm-sent' } } : { id: 'm-sent', threadId: 't-sent' });
+      });
+      return;
+    }
     if (url.pathname === '/gmail/v1/users/me/messages' && req.method === 'GET') return send(200, { messages: [{ id: 'm1', threadId: 't1' }], resultSizeEstimate: 3 });
     if (url.pathname === '/gmail/v1/users/me/messages/m1') return send(200, m1);
     if (url.pathname === '/gmail/v1/users/me/threads/t1') return send(200, { messages: [m1] });
     if (url.pathname === '/gmail/v1/users/me/messages/bad') return send(400, { error: { message: '坏了' } });
     return send(404, { error: 'nope' });
   });
-  return new Promise<{ base: string; close: () => Promise<void> }>((resolve) => {
+  return new Promise<{ base: string; sent: typeof sent; close: () => Promise<void> }>((resolve) => {
     server.listen(0, '127.0.0.1', () => {
       const port = (server.address() as { port: number }).port;
-      resolve({ base: `http://127.0.0.1:${port}`, close: () => new Promise((r) => server.close(() => r())) });
+      resolve({ base: `http://127.0.0.1:${port}`, sent, close: () => new Promise((r) => server.close(() => r())) });
     });
   });
 }
@@ -100,6 +139,23 @@ test('邮件插件进程：轮询出 mail.received 信号，state 报未读；�
     send({ t: 'query', id: 'q3', op: 'message', params: { message_id: '../etc' } });
     await until(() => got.some((m) => m.t === 'result' && m.id === 'q3'));
     assert.equal(got.find((m) => m.t === 'result' && m.id === 'q3')!.ok, false, '不合规的 id 不碰网络');
+    // 动作：存草稿与发信（到这里的请求已经是用户点头过的）
+    send({ t: 'query', id: 'd1', op: 'draft', params: { to: 'a@b.co', subject: '周报', body: '第一行' } });
+    await until(() => got.some((m) => m.t === 'result' && m.id === 'd1'));
+    const d = got.find((m) => m.t === 'result' && m.id === 'd1')!;
+    assert.ok(d.ok && JSON.stringify(d.data).includes('d1'));
+    send({ t: 'query', id: 's1', op: 'send', params: { to: 'a@b.co, c@d.org', subject: '周报', body: '第一行' } });
+    await until(() => got.some((m) => m.t === 'result' && m.id === 's1'));
+    const s = got.find((m) => m.t === 'result' && m.id === 's1')!;
+    assert.ok(s.ok && JSON.stringify(s.data).includes('m-sent'));
+    const sends = g.sent.filter((x) => x.path === '/gmail/v1/users/me/messages/send');
+    assert.equal(sends.length, 1);
+    const rawSent = String((sends[0]!.body as Record<string, unknown>).raw ?? '');
+    assert.match(Buffer.from(rawSent, 'base64url').toString('utf8'), /To: a@b\.co, c@d\.org/, '收件人原样进头部');
+    send({ t: 'query', id: 's2', op: 'send', params: { to: 'bad', subject: 's', body: 'b' } });
+    await until(() => got.some((m) => m.t === 'result' && m.id === 's2'));
+    assert.equal(got.find((m) => m.t === 'result' && m.id === 's2')!.ok, false, '地址不对不碰网络');
+    assert.equal(g.sent.filter((x) => x.path === '/gmail/v1/users/me/messages/send').length, 1);
     send({ t: 'stop' });
     assert.equal(await exited, 0);
   } finally { proc.kill(); await g.close(); }
