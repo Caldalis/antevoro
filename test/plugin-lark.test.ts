@@ -180,12 +180,60 @@ test('查询：message 最多 20 个，thread、search、chats 的参数；自�
 test('plugin.json 合规，声明的每个查询都有实现', async () => {
   const p = parseManifest(JSON.parse(readFileSync(new URL('../plugins/lark/plugin.json', import.meta.url), 'utf8')));
   assert.ok(p.ok);
-  assert.ok(p.manifest.queries.length >= 5);
+  assert.ok(p.manifest.queries.length >= 8);
   const a = rec();
   for (const q of p.manifest.queries) {
     const r = await runQuery(a.q, [], q.op, {});
     assert.ok(r.ok || !r.error.includes('没有叫'), q.op);
   }
+});
+
+test('查询：会议和妙记的搜索与读取：参数先校验、条数封顶 30、妙记链接只取 token', async () => {
+  const a = rec();
+  const none = await runQuery(a.q, [], 'meeting_search', {});
+  assert.ok(!none.ok && none.error.includes('至少给'));
+  const bad = await runQuery(a.q, [], 'meeting_search', { query: '周会', organizer: ['--help'] });
+  assert.ok(!bad.ok && bad.error.includes('ou_xxx'));
+  assert.equal(a.calls.length, 0, '不合规的没碰 lark-cli');
+  assert.ok((await runQuery(a.q, [], 'meeting_search', { query: '--as bot', start: '2026-11-20T09:00:00+08:00', participant: 'ou_abc123,ou_def456', limit: 999, page_token: 'abc123' })).ok);
+  const m = a.calls.at(-1)!;
+  assert.deepEqual(m.slice(0, 2), ['vc', '+search']);
+  for (const f of ['--query=--as bot', '--participant-ids=ou_abc123,ou_def456', '--page-size=30', '--page-token=abc123']) assert.ok(m.includes(f), f);
+  assert.equal(m.filter((x) => x === '--as').length, 1, '自由文本整个是一个参数');
+  assert.ok(m.some((x) => x.startsWith('--start=')));
+  assert.ok((await runQuery(a.q, [], 'meeting_search', { query: '周会', page_token: 'a b;x' })).ok);
+  assert.ok(!a.calls.at(-1)!.some((x) => x.startsWith('--page-token=')), '翻页标记格式不对就不带');
+  assert.ok(!(await runQuery(a.q, [], 'minutes_search', { query: '周会', owner: 'someone' })).ok);
+  assert.ok((await runQuery(a.q, [], 'minutes_search', { query: '周会', owner: 'me', participant: ['ou_abc123'] })).ok);
+  const s = a.calls.at(-1)!;
+  assert.deepEqual(s.slice(0, 2), ['minutes', '+search']);
+  assert.ok(s.includes('--owner-ids=me') && s.includes('--participant-ids=ou_abc123'));
+  const link = 'https://modelbest.feishu.cn/minutes/obcn7r6u6p5xb5r4ggwk984s?from=x';
+  assert.ok((await runQuery(a.q, [], 'minute', { minute_tokens: [link, 'obcother12345'] })).ok);
+  const d = a.calls.at(-1)!;
+  assert.deepEqual(d.slice(0, 2), ['minutes', '+detail']);
+  assert.ok(d.includes('--minute-tokens=obcn7r6u6p5xb5r4ggwk984s,obcother12345'));
+  assert.ok(d.includes('--summary') && d.includes('--todo') && !d.includes('--transcript'), '默认只要总结和待办，不要逐字稿');
+  assert.ok((await runQuery(a.q, [], 'minute', { minute_tokens: ['obcn7r6u6p5xb5r4ggwk984s'], parts: ['chapter', 'keyword'] })).ok);
+  assert.ok(a.calls.at(-1)!.includes('--chapter') && !a.calls.at(-1)!.includes('--summary'));
+  const six = Array.from({ length: 6 }, (_, i) => `obcabcdef${i}`);
+  assert.ok((await runQuery(a.q, [], 'minute', { minute_tokens: six })).ok);
+  assert.equal(a.calls.at(-1)!.find((x) => x.startsWith('--minute-tokens='))!.split(',').length, 5, '一次最多 5 个');
+  const n = a.calls.length;
+  for (const p of [{}, { minute_tokens: ['BAD TOKEN'] }, { minute_tokens: ['obcn7r6u6p5xb5r4ggwk984s'], parts: ['transcript'] }]) assert.ok(!(await runQuery(a.q, [], 'minute', p)).ok);
+  assert.equal(a.calls.length, n, '不合规的没碰 lark-cli');
+});
+
+test('查询：妙记和会议的结果里命中排除名单的整条丢掉', async () => {
+  const a = rec({
+    items: [{ display_info: '秘密项目周会 所有者: 甲', token: 'obcsecret1234' }, { display_info: '团队周会 所有者: 乙', token: 'obcok1234567' }],
+    minutes: [{ minute_token: 'obcsecret1234', title: '秘密项目周会', artifacts: {} }, { minute_token: 'obcok1234567', title: '团队周会', artifacts: { summary: 'x' } }],
+  });
+  const r = await runQuery(a.q, ['秘密'], 'minutes_search', { query: '周会' });
+  assert.ok(r.ok);
+  const d = r.data as { items: Array<{ token: string }>; minutes: Array<{ minute_token: string }> };
+  assert.deepEqual(d.items.map((x) => x.token), ['obcok1234567']);
+  assert.deepEqual(d.minutes.map((x) => x.minute_token), ['obcok1234567']);
 });
 
 test('查询：结果里命中排除名单的消息和群整条丢掉', async () => {

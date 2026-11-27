@@ -4,9 +4,16 @@ import { isoLocal, str } from './cli.ts';
 // 反向通道：心智经 plugin_query 回头查上下文。全是 lark-cli 的只读命令；id 先校验再拼进参数，自由文本用 --flag=值 的写法，不会被当成别的参数
 
 const ID = /^(om|omt|oc|ou)_[A-Za-z0-9]{6,64}$/;
+const USER = /^ou_[A-Za-z0-9]{6,64}$/;
+const WHO = /^(me|ou_[A-Za-z0-9]{6,64})$/;
+const MINUTE = /^[a-z0-9]{8,64}$/;
+const PAGE = /^[A-Za-z0-9_=+/-]{1,200}$/;
+const PARTS = ['summary', 'todo', 'chapter', 'keyword'];
 export type Reply = { ok: true; data: unknown } | { ok: false; error: string };
 
-const size = (v: unknown): string => String(typeof v === 'number' && v >= 1 ? Math.min(50, Math.floor(v)) : 20);
+const size = (v: unknown, max = 50): string => String(typeof v === 'number' && v >= 1 ? Math.min(max, Math.floor(v)) : 20);
+const paging = (p: Record<string, unknown>): string[] => { const t = str(p.page_token); return [`--page-size=${size(p.limit, 30)}`, ...(t && PAGE.test(t) ? [`--page-token=${t}`] : [])]; };
+const minuteOf = (x: string): string => x.split(/[?#]/)[0]!.split('/').filter(Boolean).pop() ?? '';
 const when = (v: unknown): string | null => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isNaN(t) ? null : isoLocal(new Date(t)); };
 const range = (p: Record<string, unknown>): string[] => { const a = when(p.start), b = when(p.end); return [...(a ? [`--start=${a}`] : []), ...(b ? [`--end=${b}`] : [])]; };
 const ids = (v: unknown): string[] => (Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : []).map((x) => String(x).trim()).filter(Boolean);
@@ -42,10 +49,28 @@ function build(op: string, p: Record<string, unknown>): string[] | string {
     if (!q) return '要给 query（群名或成员名关键词）';
     return ['im', '+chat-search', '--as', 'user', `--query=${q}`, `--page-size=${size(p.limit)}`];
   }
+  if (op === 'meeting_search') {
+    const q = str(p.query)?.slice(0, 100), time = range(p), org = ids(p.organizer), who = ids(p.participant);
+    if (!q && !time.length && !org.length && !who.length) return '至少给 query、start、end、organizer、participant 里的一个';
+    if (![...org, ...who].every((x) => USER.test(x))) return 'organizer、participant 要是 ou_xxx';
+    return ['vc', '+search', '--as', 'user', ...(q ? [`--query=${q}`] : []), ...time, ...(org.length ? [`--organizer-ids=${org.join(',')}`] : []), ...(who.length ? [`--participant-ids=${who.join(',')}`] : []), ...paging(p)];
+  }
+  if (op === 'minutes_search') {
+    const q = str(p.query)?.slice(0, 100), owner = ids(p.owner), who = ids(p.participant);
+    if (![...owner, ...who].every((x) => WHO.test(x))) return 'owner、participant 要是 me 或 ou_xxx';
+    return ['minutes', '+search', '--as', 'user', ...(q ? [`--query=${q}`] : []), ...range(p), ...(owner.length ? [`--owner-ids=${owner.join(',')}`] : []), ...(who.length ? [`--participant-ids=${who.join(',')}`] : []), ...paging(p)];
+  }
+  if (op === 'minute') {
+    const tokens = ids(p.minute_tokens ?? p.minute_token).map((x) => minuteOf(x)).slice(0, 5);
+    if (!tokens.length || !tokens.every((x) => MINUTE.test(x))) return 'minute_tokens 要是妙记 token（或妙记链接）的数组，最多 5 个';
+    const asked = ids(p.parts), parts = asked.length ? asked : ['summary', 'todo'];
+    if (!parts.every((x) => PARTS.includes(x))) return `parts 只能从 ${PARTS.join('、')} 里选`;
+    return ['minutes', '+detail', '--as', 'user', `--minute-tokens=${tokens.join(',')}`, ...parts.map((x) => `--${x}`)];
+  }
   return `没有叫 ${op} 的查询`;
 }
 
-// 排除名单：结果里会话名或发送者名命中的消息整条丢掉（只能按结果里带的字段认）
+// 排除名单：结果里会话名或发送者名命中的消息整条丢掉；会议、妙记按标题和所有者那段文字认（只能按结果里带的字段认）
 function dropExcluded(v: unknown, exclude: string[]): unknown {
   const ex = exclude.filter(Boolean).map((x) => x.toLowerCase());
   if (!ex.length) return v;
@@ -54,6 +79,8 @@ function dropExcluded(v: unknown, exclude: string[]): unknown {
     const r = i as Record<string, unknown> | null;
     if (!r || typeof r !== 'object') return false;
     if ('message_id' in r) return hit(r.chat_name) || hit((r.sender as Record<string, unknown> | undefined)?.name);
+    if ('display_info' in r) return hit(r.display_info);
+    if ('minute_token' in r) return hit(r.title);
     return 'chat_id' in r && (hit(r.chat_name) || hit(r.name));
   };
   const walk = (x: unknown, depth: number): unknown => {

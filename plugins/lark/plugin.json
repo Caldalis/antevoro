@@ -1,7 +1,7 @@
 {
   "name": "lark",
   "label": "飞书",
-  "about": "日程、会议、@ 你；可回头查会话上下文（只读）；设置里打开后还能收你发给机器人的私聊",
+  "about": "日程、会议、@ 你；可回头只读地查会话上下文、会议和妙记纪要；设置里打开后还能收你发给机器人的私聊",
   "protocol": 1,
   "tell": true,
   "command": ["node", "main.ts"],
@@ -10,6 +10,9 @@
     { "op": "message", "about": "按消息 id 取一条或几条（信号里写着「消息 om_xxx」）。params：message_ids（数组，最多 20 个）。取到后里面若有 chat_id，可再用 chat_messages 看前后文" },
     { "op": "thread", "about": "某个话题或回复串里的消息，按时间正序。params：thread（om_xxx 或 omt_xxx）；limit 默认 20、最多 50" },
     { "op": "search", "about": "跨会话搜消息。params：query 关键词（必填）；chat_id、sender（发送者 ou_xxx，逗号分隔）、start、end、limit 都可选" },
-    { "op": "chats", "about": "按群名或成员名关键词找会话，拿到 chat_id（oc_xxx）后可用 chat_messages 看消息。params：query（必填）；limit 默认 20、最多 50" }
+    { "op": "chats", "about": "按群名或成员名关键词找会话，拿到 chat_id（oc_xxx）后可用 chat_messages 看消息。params：query（必填）；limit 默认 20、最多 50" },
+    { "op": "meeting_search", "about": "搜已经开过的会议。params：query、start、end（ISO 时间）、organizer、participant（ou_xxx，数组或逗号分隔）至少给一个；limit 默认 20、最多 30；page_token 翻页。结果的描述里写着有没有录制和智能纪要" },
+    { "op": "minutes_search", "about": "搜妙记（会议录制生成的纪要）。params：query、start、end 可选；owner（所有者）、participant（参与者）可填 me 或 ou_xxx；limit 默认 20、最多 30；page_token 翻页。每条结果带 token，拿去用 minute 读内容" },
+    { "op": "minute", "about": "读妙记里的 AI 产物。params：minute_tokens（数组，最多 5 个，也可直接给妙记链接）；parts 从 summary、todo、chapter、keyword 里选，默认 summary 和 todo。不含逐字稿；内容长会被截断，截断了就分几次取不同的 parts" }
   ]
 }
