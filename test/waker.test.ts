@@ -172,6 +172,60 @@ test('守卫：每小时上限推迟并当场答复；插队的次数用完照�
   store.close();
 });
 
+test('缺口复现：出错那一刻等回音的人就被答复了，补跑的唤醒没人在等，结果不会再转述', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  const p = waker.tells.wait(toldReason('查一下纪要'));
+  await waker.process([told('查一下纪要')], at(0));
+  assert.equal(woken[0]!.terminalAttached, true);
+  finish('error', '线程 systemError');
+  const r = await p;
+  assert.equal(r.state, 'failed');
+  assert.ok(r.state === 'failed' && r.retryAt !== null, '已排队，会补跑');
+  await waker.process([], at(MIN));
+  assert.equal(woken.length, 2);
+  assert.match(woken[1]!.reasons.join('\n'), /现在补上[\s\S]*查一下纪要/);
+  assert.equal(woken[1]!.terminalAttached, false, '补跑时没人在等');
+  store.close();
+});
+
+test('出错排了队的那句话：重新登记等回音，补跑时有人在等，结果转述给他；等太久就撤掉登记', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  const p = waker.tells.wait(toldReason('查一下纪要'));
+  await waker.process([told('查一下纪要')], at(0));
+  finish('error', '线程 systemError');
+  const first = await p;
+  assert.ok(first.state === 'failed' && first.retryAt !== null);
+  const follow = waker.tells.follow(toldReason('查一下纪要'), 60_000);
+  await waker.process([], at(MIN));
+  assert.equal(woken.length, 2);
+  assert.equal(woken[1]!.terminalAttached, true, '补跑时有人在等');
+  finish('sleep');
+  const r = await follow;
+  assert.equal(r?.state, 'done');
+  const gone = await waker.tells.follow(toldReason('没人再提'), 20);
+  assert.equal(gone, null);
+  assert.equal(waker.tells.expecting([toldReason('没人再提')]), false, '超时后登记被撤掉');
+  store.close();
+});
+
+test('补跑的那句话被并进另一次新唤醒：照样算有人在等', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  const p = waker.tells.wait(toldReason('查一下纪要'));
+  await waker.process([told('查一下纪要')], at(0));
+  finish('error', '线程 systemError');
+  await p;
+  const follow = waker.tells.follow(toldReason('查一下纪要'), 60_000);
+  await waker.process([batch(['CI 红了'], ['trg-ci'])], at(1000));
+  assert.equal(woken.length, 2);
+  const joined = woken[1]!.reasons.join('\n');
+  assert.match(joined, /CI 红了/);
+  assert.match(joined, /现在补上[\s\S]*查一下纪要/);
+  assert.equal(woken[1]!.terminalAttached, true);
+  finish('sleep');
+  assert.equal((await follow)?.state, 'done');
+  store.close();
+});
+
 test('引擎一直重连、网关确实连不上：给出打断的理由；这种错不白插队，网关一回来那一拍就补', async () => {
   const { store, waker, woken, env, finish, at } = setup();
   env.up = false;

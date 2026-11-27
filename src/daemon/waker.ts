@@ -145,7 +145,7 @@ export class Waker {
       }
       for (let batch of batches) {
         if (batch.deliver !== 'chief') { this.d.log(`[daemon] deliver ${batch.deliver} not supported yet`); continue; }
-        const said = batch.entries?.map((e) => e.reason) ?? batch.reasons;
+        let said = batch.entries?.map((e) => e.reason) ?? batch.reasons;
         const halt = this.d.halted();
         if (halt) {
           // 紧急停止中：什么都不唤醒，触发器也不算触发过（resume 后该响的立刻响）。信号本身已进库，resume 之后的那次唤醒在"其他信号"里看得到
@@ -198,7 +198,10 @@ export class Waker {
           continue;
         }
         // 反正要起一次新的唤醒：之前出错在排队的原因一起带上（整理、冷启动除外）
-        if (!chief.awake) batch = this.pending.withRetries(batch, now, (e) => wholeRound(e.trigger));
+        if (!chief.awake) {
+          batch = this.pending.withRetries(batch, now, (e) => wholeRound(e.trigger));
+          said = batch.entries?.map((e) => e.reason) ?? batch.reasons;   // 并进来的补跑原因也算这次带着的，等回音的人才认得出
+        }
         // 有人在终端里等这句话的结果（antevoro tell）：告诉心智，它睡前说的话会原样回给那个人
         const attached = this.tells.expecting(said);
         try {

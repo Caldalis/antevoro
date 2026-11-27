@@ -16,6 +16,7 @@ import { createInterface } from 'node:readline';
 const out = (o) => console.log(JSON.stringify(o));
 out({ t: 'hello', protocol: 1, version: '0' });
 let ticks = 0;
+let replied = 0;
 createInterface({ input: process.stdin }).on('line', (l) => {
   const m = JSON.parse(l);
   if (m.t === 'init') out({ t: 'health', status: 'ok', detail: '', hint: null });
@@ -27,7 +28,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     for (let i = 0; i < 22; i++) out({ t: 'tell', id: 'f' + i, text: 'n' + i });
     out({ t: 'result', id: m.id, ok: true, data: {} });
   }
-  if (m.t === 'reply') out({ t: 'signal', type: 'demo.replied', key: 'r-' + m.id, summary: m.id + ' ' + m.text, salience: 1 });
+  if (m.t === 'reply') out({ t: 'signal', type: 'demo.replied', key: 'r-' + m.id + '-' + (++replied), summary: m.id + ' ' + m.text, salience: 1 });
   if (m.t === 'stop') process.exit(0);
 });
 `;
@@ -37,7 +38,7 @@ const ON: Record<string, PluginSetting> = { demo: { ...DEFAULT_PLUGIN_SETTING, o
 const until = async (f: () => boolean, ms = 8000): Promise<void> => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('等超时了'); await new Promise((r) => setTimeout(r, 40)); } };
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function setup(settings: Record<string, PluginSetting>, manifestTell: boolean) {
+function setup(settings: Record<string, PluginSetting>, manifestTell: boolean, hooks: { first?: TellReply; follow?: (plugin: string, text: string) => Promise<TellReply | null> } = {}) {
   const dir = tmp('plugin-tell');
   const bundled = join(dir, 'bundled');
   const pdir = join(bundled, 'demo');
@@ -51,7 +52,7 @@ function setup(settings: Record<string, PluginSetting>, manifestTell: boolean) {
   bus.subscribe((s) => signals.push(s));
   const logs: string[] = [];
   const told: Array<{ plugin: string; text: string }> = [];
-  const host = new PluginHost({ home: dir, bundledDir: bundled, settings, store, bus, log: (l) => logs.push(l), onInbox: () => {}, onTell: async (plugin, text) => { told.push({ plugin, text }); return DONE; } });
+  const host = new PluginHost({ home: dir, bundledDir: bundled, settings, store, bus, log: (l) => logs.push(l), onInbox: () => {}, onTell: async (plugin, text) => { told.push({ plugin, text }); return hooks.first ?? DONE; }, ...(hooks.follow ? { onFollow: hooks.follow } : {}) });
   const replies = (): Signal[] => signals.filter((s) => s.type === 'demo.replied');
   return { store, host, logs, told, replies };
 }
@@ -83,6 +84,26 @@ test('tell：每小时最多 20 句，多的不叫醒，只回一句让它晚点
     assert.equal(limited.length, 2);
     assert.equal(replies().length - limited.length, 20);
   } finally { host.stop(); store.close(); }
+});
+
+test('tell：已排队要补的，宿主跟着等补跑的结果并转述；等太久就说一声，不再等', async () => {
+  const failed: TellReply = { state: 'failed', wakeId: 'w1', error: '线程 systemError', retryAt: new Date().toISOString(), did: [] };
+  const cases: Array<{ follow: TellReply | null; want: RegExp }> = [
+    { follow: DONE, want: /补上了：依赖都是新的/ },
+    { follow: null, want: /等了一阵还没轮到它/ },
+  ];
+  for (const c of cases) {
+    const calls: string[] = [];
+    const { store, host, replies } = setup(ON, true, { first: failed, follow: async (_p, text) => { calls.push(text); return c.follow; } });
+    host.start();
+    try {
+      host.tick(new Date());
+      await until(() => replies().length >= 2);
+      assert.match(replies()[0]!.summary, /这句话已排队，稍后自动补上/);
+      assert.match(replies()[1]!.summary, c.want);
+      assert.deepEqual(calls, ['（经示例）看看依赖']);
+    } finally { host.stop(); store.close(); }
+  }
 });
 
 test('tell：清单没声明，或设置里没开 allow_tell，插件交来的话一律丢掉，不叫醒也不回话', async () => {

@@ -164,7 +164,7 @@ export class Daemon {
     this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s), events: this.events, status: () => this.snapshot() });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
     this.docSources = new DocSources(this.workspace, this.bus, this.log);
-    this.plugins = new PluginHost({ home: this.home, bundledDir: BUNDLED_PLUGINS, settings: this.cfg.plugins, store: this.store, bus: this.bus, log: this.log, onInbox: () => this.inbox.renderBadge(), onTell: (name, text) => this.tell({ kind: 'tell', id: `plugin-${name}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, text, wait: true }) });
+    this.plugins = new PluginHost({ home: this.home, bundledDir: BUNDLED_PLUGINS, settings: this.cfg.plugins, store: this.store, bus: this.bus, log: this.log, onInbox: () => this.inbox.renderBadge(), onTell: (name, text) => this.tell({ kind: 'tell', id: `plugin-${name}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, text, wait: true }), onFollow: (_name, text) => this.waker.tells.follow(toldReason(text), 60 * 60_000) });
   }
 
   async start(): Promise<void> {

@@ -23,6 +23,7 @@ const QUERY_CHARS = 12_000;
 const QUERIES_PER_HOUR = 60;
 const CRASHES_BEFORE_NOTICE = 3;
 const TELLS_PER_HOUR = 20;           // 经插件对它说的话，每小时最多这么多句
+const MAX_FOLLOWS = 3;               // 一句话出错排了队或被推迟后，最多再跟几次回音
 const MAX_ACTION_PARAMS = 512 * 1024;   // 一次动作的参数上限（邮件正文这类都在里面）
 
 export const BUNDLED_PLUGINS = fileURLToPath(new URL('../../../plugins', import.meta.url));   // 仓库自带的插件，默认开
@@ -35,6 +36,7 @@ export interface PluginHostDeps {
   home: string; bundledDir: string; settings: Record<string, PluginSetting>;
   store: Store; bus: SignalBus; log: (l: string) => void; onInbox: () => void; node?: string;
   onTell?: (plugin: string, text: string) => Promise<TellReply | { state: 'sent' }>;   // 插件交来的用户的话：叫醒心智并等回音
+  onFollow?: (plugin: string, text: string) => Promise<TellReply | null>;   // 那句话出错排了队或被推迟：重新登记等回音，补跑的结果才有人转述；等太久返回 null
 }
 
 interface Live {
@@ -187,7 +189,20 @@ export class PluginHost {
     const reply = (text: string): void => { if (!this.stopped) l.runner?.send({ t: 'reply', id: m.id, text: redactSecrets(text).slice(0, 2000) }); };
     if (l.tells >= TELLS_PER_HOUR) { reply(`这一小时已经说了 ${TELLS_PER_HOUR} 句，先停一下，晚点再说。`); return; }
     l.tells++;
-    void this.d.onTell(name, `（经${l.status.label}）${m.text}`).then((r) => reply(renderTellReply(r))).catch((e: unknown) => this.d.log(`[plugins] ${name} 的话没交成：${e instanceof Error ? e.message : e}`));
+    void this.relay(name, `（经${l.status.label}）${m.text}`, reply).catch((e: unknown) => this.d.log(`[plugins] ${name} 的话没交成：${e instanceof Error ? e.message : e}`));
+  }
+
+  // 先回第一次的结果；已排队要补、或被推迟的，再跟着等补跑的结果，每次都转述给插件
+  private async relay(name: string, text: string, reply: (t: string) => void): Promise<void> {
+    const retryable = (r: TellReply | { state: 'sent' }): boolean => (r.state === 'failed' && r.retryAt !== null) || r.state === 'deferred';
+    let r = await this.d.onTell!(name, text);
+    reply(renderTellReply(r));
+    for (let i = 0; i < MAX_FOLLOWS && this.d.onFollow && retryable(r); i++) {
+      const next = await this.d.onFollow(name, text);
+      if (!next) { reply('等了一阵还没轮到它，之后有结果会进收件箱。'); return; }
+      r = next;
+      reply(`补上了：${renderTellReply(r)}`);
+    }
   }
 
   private focus(l: Live, focused: boolean): void {

@@ -22,6 +22,16 @@ export class Tells {
 
   wait(reason: string): Promise<TellReply> { return new Promise((resolve) => this.waiting.push({ reason, resolve })); }
 
+  // 那句话出错排了队、或被推迟：原因没变，补跑时还会带着它。重新登记等回音，补跑的结果才有人接；等太久返回 null 并撤掉这条登记
+  follow(reason: string, ms: number): Promise<TellReply | null> {
+    return new Promise((resolve) => {
+      const w: Waiter = { reason, resolve: (r) => { clearTimeout(timer); resolve(r); } };
+      const timer = setTimeout(() => { this.waiting = this.waiting.filter((x) => x !== w); this.bound = this.bound.filter((x) => x !== w); resolve(null); }, ms);
+      timer.unref();
+      this.waiting.push(w);
+    });
+  }
+
   // 这批原因里有没有人在终端里等结果
   expecting(reasons: string[]): boolean { return [...this.waiting, ...this.bound].some((w) => reasons.includes(w.reason)); }
 
