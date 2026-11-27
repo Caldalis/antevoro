@@ -129,7 +129,7 @@ export interface ConfigData {
   web: { enabled: boolean; blocked_domains: string[]; max_calls_per_day: number };
   plugins: {
     gmail: { enabled: boolean; token_file: string; poll_every_min: number; exclude: string[]; max_per_hour: number };
-    lark: { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; calendar_lookahead_hours: number; calendar_every_min: number; meetings_every_sec: number; mentions_every_min: number; exclude: string[]; max_per_hour: number };
+    lark: { enabled: boolean; calendar: boolean; meetings: boolean; mentions: boolean; allow_tell: boolean; calendar_lookahead_hours: number; calendar_every_min: number; meetings_every_sec: number; mentions_every_min: number; exclude: string[]; max_per_hour: number };
   };
 }
 

@@ -11,7 +11,7 @@ export interface PluginStatus {
   name: string; label: string; about: string; enabled: boolean; alive: boolean;
   health: 'starting' | 'ok' | 'needs_auth' | 'error' | 'off' | 'invalid';
   detail: string; hint: string | null; line: string; lastSignalAt: string | null;
-  sentThisHour: number; droppedThisHour: number; focused: boolean; queries: PluginQuery[]; actions: PluginAction[];
+  sentThisHour: number; droppedThisHour: number; focused: boolean; queries: PluginQuery[]; actions: PluginAction[]; tell?: boolean;
 }
 
 export function readPlugins(home: string): PluginStatus[] | null {

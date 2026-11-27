@@ -30,6 +30,18 @@ test('state、health、attention、result 按字段收窄', () => {
   assert.ok(r.ok && r.msg.t === 'result' && !r.msg.ok && r.msg.error === '没权限');
 });
 
+test('tell：要有 id 和 text，来源可空；清单里 tell 只认 true', () => {
+  const ok = parseLine(line({ t: 'tell', id: 'om_1', text: '看看依赖', from: 'ou_me' }));
+  assert.ok(ok.ok && ok.msg.t === 'tell' && ok.msg.text === '看看依赖' && ok.msg.from === 'ou_me');
+  const bare = parseLine(line({ t: 'tell', id: 'om_2', text: '再说一句' }));
+  assert.ok(bare.ok && bare.msg.t === 'tell' && bare.msg.from === null);
+  for (const bad of [line({ t: 'tell', text: 'x' }), line({ t: 'tell', id: 'a' }), line({ t: 'tell', id: 'a', text: '  ' })]) assert.equal(parseLine(bad).ok, false, bad);
+  const base = { name: 'chat', protocol: 1, command: ['node', 'a.mjs'] };
+  const on = parseManifest({ ...base, tell: true });
+  const off = parseManifest({ ...base, tell: 'yes' });
+  assert.ok(on.ok && on.manifest.tell && off.ok && !off.manifest.tell);
+});
+
 test('plugin.json：名字、协议版本、command 要合规；查询只留合规的', () => {
   assert.equal(parseManifest({ name: 'Bad Name', protocol: 1, command: ['x'] }).ok, false);
   assert.equal(parseManifest({ name: 'mail', protocol: 2, command: ['x'] }).ok, false);

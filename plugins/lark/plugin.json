@@ -1,8 +1,9 @@
 {
   "name": "lark",
   "label": "飞书",
-  "about": "日程、会议、@ 你；可回头查会话上下文（只读）",
+  "about": "日程、会议、@ 你；可回头查会话上下文（只读）；设置里打开后还能收你发给机器人的私聊",
   "protocol": 1,
+  "tell": true,
   "command": ["node", "main.ts"],
   "queries": [
     { "op": "chat_messages", "about": "某个会话最近的消息，最新的在前。params：chat_id（oc_xxx）或 user_id（ou_xxx，单聊）二选一；limit 默认 20、最多 50；start、end 可选，ISO 时间" },

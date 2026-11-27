@@ -26,7 +26,7 @@ export const FIELDS: Record<string, Record<string, Field>> = {
   'plugins.gmail': { enabled: { kind: 'bool' }, token_file: { kind: 'string', optional: true }, poll_every_min: { kind: 'int', min: 1, max: 60 }, exclude: { kind: 'strings' }, max_per_hour: { kind: 'int', min: 1, max: 600 } },
   'plugins.lark': {
     enabled: { kind: 'bool' }, exclude: { kind: 'strings' }, max_per_hour: { kind: 'int', min: 1, max: 600 },
-    calendar: { kind: 'bool' }, meetings: { kind: 'bool' }, mentions: { kind: 'bool' },
+    calendar: { kind: 'bool' }, meetings: { kind: 'bool' }, mentions: { kind: 'bool' }, allow_tell: { kind: 'bool' },
     calendar_lookahead_hours: { kind: 'int', min: 1, max: 720 }, calendar_every_min: { kind: 'int', min: 1, max: 240 },
     meetings_every_sec: { kind: 'int', min: 30, max: 3600 }, mentions_every_min: { kind: 'int', min: 1, max: 60 },
   },
@@ -162,7 +162,7 @@ export function readConfig(home: string): ConfigData {
         const n = (k: string, d: number, min: number, max: number): number => (typeof o[k] === 'number' ? Math.min(max, Math.max(min, Math.round(o[k] as number))) : d);
         return {
           enabled: l?.enabled ?? true,
-          calendar: b('calendar'), meetings: b('meetings'), mentions: b('mentions'),
+          calendar: b('calendar'), meetings: b('meetings'), mentions: b('mentions'), allow_tell: o.allow_tell === true,
           calendar_lookahead_hours: n('calendar_lookahead_hours', 36, 1, 720),
           calendar_every_min: n('calendar_every_min', 15, 1, 240), meetings_every_sec: n('meetings_every_sec', 120, 30, 3600), mentions_every_min: n('mentions_every_min', 5, 1, 60),
           exclude: l?.exclude ?? [], max_per_hour: l?.maxPerHour ?? 30,

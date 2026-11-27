@@ -18,6 +18,7 @@ export type PluginMsg =
   | { t: 'state'; line: string; digest: string[] }   // line：状态页一行；digest：进摘要的几行
   | { t: 'attention'; focused: boolean; why: string }   // 插件认为用户此刻在专注（比如开会）
   | { t: 'health'; status: 'ok' | 'needs_auth' | 'error'; detail: string; hint: string | null }
+  | { t: 'tell'; id: string; text: string; from: string | null }   // 用户本人对它说的话；宿主只在清单声明 tell 且设置里开了 allow_tell 时才收
   | { t: 'result'; id: string; ok: boolean; data: unknown; error: string | null };
 
 // daemon -> 插件
@@ -25,6 +26,7 @@ export type HostMsg =
   | { t: 'init'; protocol: number; config: Record<string, unknown>; exclude: string[] }
   | { t: 'tick'; now: string }   // 每拍一次，插件按自己的节奏决定要不要轮询；暗醒时 daemon 不发
   | { t: 'query'; id: string; op: string; params: Record<string, unknown> }
+  | { t: 'reply'; id: string; text: string }   // 心智对那句话想完后的结果，交回给插件转述
   | { t: 'stop' };
 
 export const encode = (m: HostMsg): string => JSON.stringify(m) + '\n';
@@ -55,6 +57,10 @@ export function parseLine(line: string): Parsed {
       const status = r.status === 'needs_auth' || r.status === 'error' ? r.status : 'ok';
       return { ok: true, msg: { t: 'health', status, detail: str(r.detail, 400) ?? '', hint: str(r.hint, 300) } };
     }
+    case 'tell': {
+      const id = str(r.id, 60), text = str(r.text, 2000);
+      return id && text?.trim() ? { ok: true, msg: { t: 'tell', id, text, from: str(r.from, 80) } } : { ok: false, why: 'tell 要有 id 和 text' };
+    }
     case 'result': {
       const id = str(r.id, 60);
       return id ? { ok: true, msg: { t: 'result', id, ok: r.ok === true, data: r.data ?? null, error: str(r.error, 300) } } : { ok: false, why: 'result 没有 id' };
@@ -68,7 +74,7 @@ export function parseLine(line: string): Parsed {
 // effect 决定 R 等级：draft 或别的 R1，send 可撤 R2、不可撤 R3；reversible 只是插件声明的下限，daemon 不信任心智改写。
 export interface PluginQuery { op: string; about: string }
 export interface PluginAction { op: string; about: string; effect: 'draft' | 'send' | 'other'; reversible: boolean }
-export interface Manifest { name: string; label: string; about: string; command: string[]; queries: PluginQuery[]; actions: PluginAction[]; enabledDefault: boolean }
+export interface Manifest { name: string; label: string; about: string; command: string[]; queries: PluginQuery[]; actions: PluginAction[]; enabledDefault: boolean; tell: boolean }
 
 export function parseManifest(raw: unknown): { ok: true; manifest: Manifest } | { ok: false; why: string } {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
@@ -90,5 +96,5 @@ export function parseManifest(raw: unknown): { ok: true; manifest: Manifest } | 
     const effect: PluginAction['effect'] = x.effect === 'send' ? 'send' : x.effect === 'draft' ? 'draft' : 'other';
     return [{ op, about, effect, reversible: x.reversible === true }];
   });
-  return { ok: true, manifest: { name, label: str(r.label, 20) ?? name, about: str(r.about, 200) ?? '', command, queries, actions, enabledDefault: r.enabled_by_default !== false } };
+  return { ok: true, manifest: { name, label: str(r.label, 20) ?? name, about: str(r.about, 200) ?? '', command, queries, actions, enabledDefault: r.enabled_by_default !== false, tell: r.tell === true } };
 }

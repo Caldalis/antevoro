@@ -11,6 +11,8 @@ import { Runner, type Said } from './runner.ts';
 import { raiseNotice, clearNotice } from './notice.ts';
 import { PROTOCOL_VERSION, type PluginAction, type PluginQuery } from './protocol.ts';
 import { pluginStateFile, type PluginStatus } from './state.ts';
+import type { TellReply } from '../tell.ts';
+import { renderTellReply } from './reply.ts';
 
 // 插件宿主：发现、拉起，把插件说的话变成总线上的信号（盖章、限流、去重、脱敏），记状态与健康，替心智转发只读查询。
 // 插件不碰库；这里是它们和 daemon 之间唯一的门。
@@ -20,6 +22,7 @@ const MAX_KEYS = 5000;
 const QUERY_CHARS = 12_000;
 const QUERIES_PER_HOUR = 60;
 const CRASHES_BEFORE_NOTICE = 3;
+const TELLS_PER_HOUR = 20;           // 经插件对它说的话，每小时最多这么多句
 const MAX_ACTION_PARAMS = 512 * 1024;   // 一次动作的参数上限（邮件正文这类都在里面）
 
 export const BUNDLED_PLUGINS = fileURLToPath(new URL('../../../plugins', import.meta.url));   // 仓库自带的插件，默认开
@@ -31,11 +34,12 @@ export type QueryReply = { ok: true; plugin: string; op: string; text: string; t
 export interface PluginHostDeps {
   home: string; bundledDir: string; settings: Record<string, PluginSetting>;
   store: Store; bus: SignalBus; log: (l: string) => void; onInbox: () => void; node?: string;
+  onTell?: (plugin: string, text: string) => Promise<TellReply | { state: 'sent' }>;   // 插件交来的用户的话：叫醒心智并等回音
 }
 
 interface Live {
   status: PluginStatus; set: PluginSetting; runner: Runner | null; digest: string[]; keys: Set<string>;
-  windowStart: number; sent: number; dropped: number; queried: number; crashes: number; bad: number; capWarned: boolean;
+  windowStart: number; sent: number; dropped: number; queried: number; tells: number; crashes: number; bad: number; capWarned: boolean;
 }
 
 export class PluginHost {
@@ -54,8 +58,8 @@ export class PluginHost {
       // 自带的默认开，用户放进来的默认不跑；清单写 enabled_by_default = false 的（如要凭据的邮件）默认也不跑
       const enabled = set.enabled ?? (f.bundled && (m?.enabledDefault ?? true));
       const health = f.error ? 'invalid' : enabled ? 'starting' : 'off';
-      const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', hint: null, line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [], actions: m?.actions ?? [] };
-      const l: Live = { status, set, runner: null, digest: [], keys: new Set(), windowStart: Date.now(), sent: 0, dropped: 0, queried: 0, crashes: 0, bad: 0, capWarned: false };
+      const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', hint: null, line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [], actions: m?.actions ?? [], tell: !!m?.tell && set.options.allow_tell === true };
+      const l: Live = { status, set, runner: null, digest: [], keys: new Set(), windowStart: Date.now(), sent: 0, dropped: 0, queried: 0, tells: 0, crashes: 0, bad: 0, capWarned: false };
       this.all.set(f.name, l);
       if (f.error) this.d.log(`[plugins] ${f.name} 不能用：${f.error}`);
       if (!m || !enabled) continue;
@@ -140,6 +144,7 @@ export class PluginHost {
         return;
       case 'signal': this.signal(l, m); return;
       case 'state': l.status.line = m.line; l.digest = m.digest; this.write(false); return;
+      case 'tell': this.told(l, m); return;
       case 'attention': this.focus(l, m.focused); return;
       case 'health': this.health(l, m.status, m.detail, m.hint); return;
     }
@@ -167,7 +172,22 @@ export class PluginHost {
   private roll(l: Live, t: number): void {
     if (t - l.windowStart < HOUR) return;
     if (l.dropped > 0) this.emit(l, `${l.status.name.replace(/-/g, '_')}.overflow`, null, `${l.status.label}上一小时超出限流（每小时最多 ${l.set.maxPerHour} 条），另有 ${l.dropped} 条没进来`, 1);
-    l.windowStart = t; l.sent = 0; l.dropped = 0; l.queried = 0;
+    l.windowStart = t; l.sent = 0; l.dropped = 0; l.queried = 0; l.tells = 0;
+  }
+
+  // 插件交来的用户的话：清单声明了 tell 且设置里开了 allow_tell 才收。是不是用户本人由插件认，这里只管开关、去重和限流
+  private told(l: Live, m: Extract<Said, { t: 'tell' }>): void {
+    if (this.stopped || !this.d.onTell) return;
+    const name = l.status.name;
+    if (!l.status.tell) { this.d.log(`[plugins] ${name} 交来一句话，但它没声明 tell 或设置里没开 allow_tell，丢掉`); return; }
+    const key = `tell:${m.id}`;
+    if (l.keys.has(key)) return;
+    l.keys.add(key);
+    this.roll(l, Date.now());
+    const reply = (text: string): void => { if (!this.stopped) l.runner?.send({ t: 'reply', id: m.id, text: redactSecrets(text).slice(0, 2000) }); };
+    if (l.tells >= TELLS_PER_HOUR) { reply(`这一小时已经说了 ${TELLS_PER_HOUR} 句，先停一下，晚点再说。`); return; }
+    l.tells++;
+    void this.d.onTell(name, `（经${l.status.label}）${m.text}`).then((r) => reply(renderTellReply(r))).catch((e: unknown) => this.d.log(`[plugins] ${name} 的话没交成：${e instanceof Error ? e.message : e}`));
   }
 
   private focus(l: Live, focused: boolean): void {

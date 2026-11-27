@@ -1,0 +1,130 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import type { LarkQuery } from './cli.ts';
+import { str } from './cli.ts';
+
+// 收你发给机器人的私聊：lark-cli event consume 长连，只认你本人的私聊文字，交给 daemon 当「对它说一句」；心智想完的结果经机器人发回同一个私聊
+
+const BACKOFF_MS = [5_000, 30_000, 120_000, 300_000];
+const STABLE_MS = 60_000;
+const IDENTITY_RETRY_MS = 10 * 60_000;
+const MAX_TEXT = 2000;
+const MAX_AGE_MS = 10 * 60_000;   // 断线重连后补发的旧消息不当指令
+const MAX_MEMORY = 2000;
+const CHAT = /^oc_[A-Za-z0-9]{6,64}$/;
+
+export interface Consumer { stop(): void }
+export interface ConsumeHandlers { onLine(l: string): void; onReady(): void; onExit(why: string): void }
+export type Consume = (h: ConsumeHandlers) => Consumer;
+
+// stdin 要一直开着：consume 把 stdin 关闭当成退出信号，所以停的时候才关它
+export function larkConsume(): Consume {
+  return (h) => {
+    const proc = spawn('lark-cli', ['event', 'consume', 'im.message.receive_v1', '--as', 'bot'], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, NO_COLOR: '1' } });
+    let last = '';
+    let ended = false;
+    const end = (why: string): void => { if (ended) return; ended = true; h.onExit(why); };
+    createInterface({ input: proc.stdout! }).on('line', (l) => h.onLine(l));
+    createInterface({ input: proc.stderr! }).on('line', (l) => { if (l.includes('[event] ready')) h.onReady(); else if (l.trim()) last = l.trim(); });
+    proc.stdin!.on('error', () => { /* 对端没了，exit 会收尾 */ });
+    proc.on('error', (e) => end(`起不来：${e.message}`));
+    proc.on('exit', (code, signal) => end(`退出（code ${code}, signal ${signal}）${last ? `：${last.slice(0, 200)}` : ''}`));
+    return {
+      stop: () => {
+        try { proc.stdin!.end(); } catch { /* 已经关了 */ }
+        setTimeout(() => { try { proc.kill('SIGTERM'); } catch { /* 已经退了 */ } }, 1500).unref();
+      },
+    };
+  };
+}
+
+export interface TellsDeps { config: Record<string, unknown>; query: LarkQuery; consume: Consume; out: (o: Record<string, unknown>) => void; log: (s: string) => void }
+
+export class Tells {
+  private d: TellsDeps;
+  private me: string | null = null;
+  private proc: Consumer | null = null;
+  private ready = false;
+  private starting = false;
+  private stopped = false;
+  private startedAt = 0;
+  private nextAt = 0;
+  private crashes = 0;
+  private why = '';
+  private chats = new Map<string, string>();
+  private seen = new Set<string>();
+
+  constructor(deps: TellsDeps) { this.d = deps; }
+
+  get enabled(): boolean { return this.d.config.allow_tell === true; }
+
+  describe(): string | null {
+    if (!this.enabled) return null;
+    return this.ready ? '私聊指令 在听' : `私聊指令 ${this.why || '启动中'}`;
+  }
+
+  async tick(now: number): Promise<void> {
+    if (!this.enabled || this.stopped || this.proc || this.starting || now < this.nextAt) return;
+    this.starting = true;
+    try {
+      if (!this.me) {
+        const who = await this.d.query(['auth', 'status']);
+        const user = (who.data?.identities as { user?: { openId?: string; available?: boolean } } | undefined)?.user;
+        if (!who.ok || !user?.available || !user.openId) { this.why = 'lark-cli 用户身份不可用'; this.nextAt = now + IDENTITY_RETRY_MS; return; }
+        this.me = user.openId;
+      }
+      if (this.stopped) return;
+      this.startedAt = now;
+      this.proc = this.d.consume({ onLine: (l) => this.line(l), onReady: () => { this.ready = true; this.why = ''; }, onExit: (why) => this.gone(why) });
+    } finally { this.starting = false; }
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.proc?.stop();
+    this.proc = null;
+  }
+
+  private gone(why: string): void {
+    this.proc = null;
+    this.ready = false;
+    if (this.stopped) return;
+    if (Date.now() - this.startedAt > STABLE_MS) this.crashes = 0;
+    const wait = BACKOFF_MS[Math.min(this.crashes, BACKOFF_MS.length - 1)]!;
+    this.crashes++;
+    this.nextAt = Date.now() + wait;
+    this.why = `断了，${wait / 1000} 秒后重连`;
+    this.d.log(`私聊指令：${why}，${wait / 1000} 秒后重连`);
+  }
+
+  // 只认你本人的私聊文字；别人、群里、机器人自己的一律丢掉
+  private line(raw: string): void {
+    let m: Record<string, unknown>;
+    try { m = JSON.parse(raw) as Record<string, unknown>; } catch { return; }
+    const id = str(m.message_id) ?? str(m.id), chat = str(m.chat_id), sender = str(m.sender_id);
+    if (!id || !chat || !this.me || str(m.chat_type) !== 'p2p') return;
+    if (sender !== this.me || (m.sender_type !== undefined && m.sender_type !== 'user')) return;
+    if (this.seen.has(id)) return;
+    if (this.seen.size >= MAX_MEMORY) this.seen.clear();
+    this.seen.add(id);
+    const at = Number(m.create_time);
+    if (Number.isFinite(at) && at > 0 && Date.now() - at > MAX_AGE_MS) { this.d.log(`私聊指令：丢掉一条 ${Math.round((Date.now() - at) / 60_000)} 分钟前的旧消息 ${id}`); return; }
+    if (str(m.message_type) !== 'text') { void this.send(chat, id, '只收文字消息，先用文字说吧。'); return; }
+    const text = (str(m.content) ?? '').trim().slice(0, MAX_TEXT);
+    if (!text) return;
+    if (this.chats.size >= MAX_MEMORY) this.chats.clear();
+    this.chats.set(id, chat);
+    this.d.out({ t: 'tell', id, text, from: sender });
+  }
+
+  async reply(id: string, text: string): Promise<void> {
+    const chat = this.chats.get(id);
+    if (chat) await this.send(chat, id, text);
+  }
+
+  private async send(chat: string, id: string, text: string): Promise<void> {
+    if (!CHAT.test(chat)) return;
+    const r = await this.d.query(['im', '+messages-send', '--as', 'bot', `--chat-id=${chat}`, `--text=${text}`, `--idempotency-key=${`antevoro-re-${id}`.slice(0, 50)}`]);
+    if (!r.ok) this.d.log(`私聊指令：回话没发出去：${(r.error?.message ?? '').slice(0, 160)}`);
+  }
+}

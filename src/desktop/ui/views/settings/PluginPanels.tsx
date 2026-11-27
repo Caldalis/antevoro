@@ -34,6 +34,7 @@ export function LarkPanel({ c }: { c: ConfigDraft }) {
         <Row label="日程" hint="知道你接下来有什么安排，提前准备"><Bool c={c} section={S} name="calendar" disabled={!on} /></Row>
         <Row label="会议" hint="你在开会时算专注，不打扰"><Bool c={c} section={S} name="meetings" disabled={!on} /></Row>
         <Row label="有人 @ 你" hint="作为一条信号告诉它"><Bool c={c} section={S} name="mentions" disabled={!on} /></Row>
+        <Row label="私聊指令" hint="你给飞书机器人发的私聊当作对它说一句，它想完把结果发回同一个私聊。只认你本人的文字消息，别人和群里的一律丢掉。默认关"><Bool c={c} section={S} name="allow_tell" disabled={!on} /></Row>
         <Row label="日程往后看多少小时"><Num c={c} section={S} name="calendar_lookahead_hours" fallback={36} min={1} max={720} /></Row>
       </Section>
       <Section title="多久查一次" hint="越勤越及时，请求也越多。默认值适合大多数情况。">

@@ -11,7 +11,7 @@ const FAILS_BEFORE_ERROR = 3;   // 连着失败这么多次才说出错：偶尔
 const LABEL: Record<LaneName, string> = { calendar: '日程', meetings: '会议', mentions: '@' };
 
 interface Lane { enabled: boolean; ok: boolean | null; error: string | null; missing: string[]; fails: number; nextAt: number }
-export interface LanesDeps { config: Record<string, unknown>; exclude: string[]; query: LarkQuery; out: (o: Record<string, unknown>) => void }
+export interface LanesDeps { config: Record<string, unknown>; exclude: string[]; query: LarkQuery; out: (o: Record<string, unknown>) => void; extra?: () => string | null }
 
 const flag = (v: unknown): boolean => v !== false;
 const num = (v: unknown, min: number, d: number): number => (typeof v === 'number' && v >= min ? v : d);
@@ -117,7 +117,7 @@ export class Lanes {
     }
     const word = (l: Lane): string => (!l.enabled ? '关' : l.ok === null ? '还没查' : l.ok ? '在跑' : l.missing.length ? '缺授权' : '出错');
     const m = this.mem.meeting;
-    this.d.out({ t: 'state', line: `${entries.map(([n, l]) => `${LABEL[n]} ${word(l)}`).join('；')}${m ? `；正在开会「${m.topic}」` : ''}`, digest: this.digest(now) });
+    this.d.out({ t: 'state', line: `${entries.map(([n, l]) => `${LABEL[n]} ${word(l)}`).join('；')}${m ? `；正在开会「${m.topic}」` : ''}${this.d.extra?.() ? `；${this.d.extra()}` : ''}`, digest: this.digest(now) });
   }
 
   private digest(now: Date): string[] {
