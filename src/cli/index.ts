@@ -8,6 +8,7 @@ import { ensureInitialized } from '../daemon/init.ts';
 import { subscribe } from './client.ts';
 import { openStore, ask, notify } from './shared.ts';
 import { webCmd } from './web.ts';
+import { gmailCmd } from './gmail.ts';
 import { enabledKinds, screenAllowed, LOOK_LABEL } from '../daemon/look.ts';
 import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
 import { tell } from './tell.ts';
@@ -482,6 +483,7 @@ switch (command) {
   case 'replay': await replay([sub, ...rest].filter((x): x is string => x !== undefined)); break;
   case 'triggers': triggers(); break;
   case 'web': webCmd(sub, rest); break;
+  case 'gmail': await gmailCmd(sub, rest); break;
   default:
     console.log(`antevoro
 
@@ -502,6 +504,7 @@ switch (command) {
   watch [类…] [--json]    订阅 daemon 的推送，一行一件事（inbox、wake、hands、attention、signal、halt、gui、perception）；桌面壳接同一个口
   perception [grant-browser|grant-accessibility]  感知助手的状态；grant-browser 给浏览器标签授权，grant-accessibility 给窗口标题与 agent 配方授辅助功能权限（会弹系统框的两个时刻）
   lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
+  gmail auth <client_secret.json> [--token-file 路径] [--force]  邮件插件的一次性授权：浏览器里点同意，生成 token 文件
   stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume
   web [n] / web show <id>  心智与手查过什么、读过哪些网页（查询词与网址逐条记账）；show 看结果全文
   metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）

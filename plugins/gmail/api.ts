@@ -14,7 +14,7 @@ export const DEFAULTS: GmailOptions = {
   max_emit: 5,
 };
 
-const expand = (p: string): string => p.replace(/^~(?=$|\/)/, homedir());
+export const expand = (p: string): string => p.replace(/^~(?=$|\/)/, homedir());
 
 export function options(raw: Record<string, unknown>): GmailOptions {
   const s = (k: keyof GmailOptions): string => (typeof raw[k] === 'string' && (raw[k] as string).trim() ? (raw[k] as string).trim() : DEFAULTS[k] as string);
