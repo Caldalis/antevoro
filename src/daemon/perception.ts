@@ -98,7 +98,10 @@ export class Perception {
     const proc = spawn(path, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
     this.proc = proc;
     this.state.alive = true; this.state.reason = null;
-    createInterface({ input: proc.stdout! }).on('line', (line) => { try { this.ingestLine(line); } catch (e) { this.d.log(`[perception] bad line: ${e instanceof Error ? e.message : e}`); } });
+    proc.stdin?.on('error', () => { /* 助手退出后再写不能带走 daemon */ });
+    const rl = createInterface({ input: proc.stdout! });
+    rl.on('error', () => { /* 随 exit 收尾 */ });
+    rl.on('line', (line) => { try { this.ingestLine(line); } catch (e) { this.d.log(`[perception] bad line: ${e instanceof Error ? e.message : e}`); } });
     proc.stderr!.on('data', (b: Buffer) => { const t = b.toString().trim(); if (t) this.d.log(`[perception] ${t.slice(0, 200)}`); });
     proc.on('exit', (code, signal) => {
       this.state.alive = false;

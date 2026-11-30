@@ -38,10 +38,9 @@ export class SocketServer {
     this.server.on('error', (e) => this.d.log(`[socket] ${e.message}`));
     this.server.listen(path, () => { try { chmodSync(path, 0o600); } catch { /* 忽略 */ } this.d.log(`[socket] listening ${path}`); });
     this.unhook = this.d.events?.on((e) => {
-      for (const [sock, kinds] of this.subscribers) {
+      for (const [sock, kinds] of [...this.subscribers]) {
         if (kinds && !kinds.has(e.kind)) continue;
-        if (sock.destroyed) { this.subscribers.delete(sock); continue; }
-        sock.write(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: e }) + '\n');
+        this.write(sock, { jsonrpc: '2.0', method: 'event', params: e });
       }
     }) ?? null;
   }
@@ -58,10 +57,19 @@ export class SocketServer {
 
   private serve(sock: Socket): void {
     this.clients.add(sock);
-    const gone = () => { this.clients.delete(sock); this.subscribers.delete(sock); };
+    const rl = createInterface({ input: sock });
+    let closed = false;
+    const gone = () => {
+      if (closed) return;
+      closed = true;
+      this.clients.delete(sock);
+      this.subscribers.delete(sock);
+      rl.close();
+    };
     sock.on('close', gone);
     sock.on('error', gone);
-    const rl = createInterface({ input: sock });
+    // readline 会把 sock 上的 error（如对端超时断开后的 EPIPE）再转发到 rl，不监听会变成未捕获异常
+    rl.on('error', gone);
     rl.on('line', (line) => { void this.handle(sock, line); });
   }
 
@@ -104,8 +112,13 @@ export class SocketServer {
     }
   }
 
+  private write(sock: Socket, payload: unknown): boolean {
+    if (sock.destroyed || !sock.writable) { this.clients.delete(sock); this.subscribers.delete(sock); return false; }
+    try { sock.write(JSON.stringify(payload) + '\n'); return true; }
+    catch { this.clients.delete(sock); this.subscribers.delete(sock); return false; }
+  }
+
   private reply(sock: Socket, id: unknown, result?: unknown, error?: { code: number; message: string }): void {
-    if (sock.destroyed) return;
-    sock.write(JSON.stringify(error ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result }) + '\n');
+    this.write(sock, error ? { jsonrpc: '2.0', id, error } : { jsonrpc: '2.0', id, result });
   }
 }

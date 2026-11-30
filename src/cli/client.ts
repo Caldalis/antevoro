@@ -16,12 +16,17 @@ async function call(home: string, method: string, params: unknown, timeoutMs: nu
   return new Promise((resolve) => {
     const sock = connect(path);
     let done = false;
+    let connected = false;
     const finish = (r: { ok: true; result: unknown } | { ok: false; why: string; connected: boolean }) => { if (done) return; done = true; clearTimeout(timer); sock.destroy(); resolve(r); };
     const timer = setTimeout(() => finish({ ok: false, why: `daemon ${Math.round(timeoutMs / 1000)} 秒没有回执`, connected: true }), timeoutMs);
-    sock.on('error', (e) => finish({ ok: false, why: `连不上 daemon：${e.message}`, connected: false }));
+    sock.on('error', (e) => finish({ ok: false, why: `连不上 daemon：${e.message}`, connected }));
+    sock.on('close', () => finish({ ok: false, why: 'daemon 关了连接', connected }));
     sock.on('connect', () => {
+      connected = true;
       sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n');
-      createInterface({ input: sock }).on('line', (line) => {
+      const rl = createInterface({ input: sock });
+      rl.on('error', (e) => finish({ ok: false, why: `连不上 daemon：${e.message}`, connected }));
+      rl.on('line', (line) => {
         try {
           const m = JSON.parse(line) as { id?: unknown; result?: unknown; error?: { message?: string } };
           if (m.id !== 1) return;
@@ -70,22 +75,31 @@ export async function status(home: string): Promise<Record<string, unknown> | nu
 export interface PushedEvent { kind: string; ts: string; data: Record<string, unknown> }
 
 // 订阅推送：连接保持打开，daemon 每有事就写一行 {method: "event", params}；返回快照与关闭函数。连不上就 null（没有 spool 可退：推送只在 daemon 在跑时有意义）
-export function subscribe(home: string, kinds: string[], onEvent: (e: PushedEvent) => void, onClose?: (why: string) => void): Promise<{ snapshot: Record<string, unknown> | null; kinds: string[]; close: () => void } | null> {
+export function subscribe(home: string, kinds: string[], onEvent: (e: PushedEvent) => void, onClose?: (why: string) => void, handshakeMs = 5_000): Promise<{ snapshot: Record<string, unknown> | null; kinds: string[]; close: () => void } | null> {
   const path = socketPath(home);
   if (!existsSync(path)) return Promise.resolve(null);
   return new Promise((resolve) => {
     const sock = connect(path);
     let opened = false;
-    sock.on('error', (e) => { if (!opened) resolve(null); else onClose?.(e.message); });
-    sock.on('close', () => { if (opened) onClose?.('daemon 关了连接'); });
+    let settled = false;
+    let closedNotified = false;
+    const fail = () => { if (settled) return; settled = true; clearTimeout(timer); sock.destroy(); resolve(null); };
+    const notifyClose = (why: string) => { if (closedNotified) return; closedNotified = true; onClose?.(why); };
+    const timer = setTimeout(fail, handshakeMs);
+    sock.on('error', (e) => { if (!opened) fail(); else notifyClose(e.message); });
+    sock.on('close', () => { if (!opened) fail(); else notifyClose('daemon 关了连接'); });
     sock.on('connect', () => {
       sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'subscribe', params: { kinds } }) + '\n');
-      createInterface({ input: sock }).on('line', (line) => {
+      const rl = createInterface({ input: sock });
+      rl.on('error', (e) => { if (!opened) fail(); else notifyClose(e.message); });
+      rl.on('line', (line) => {
         let m: { id?: unknown; result?: { snapshot?: Record<string, unknown> | null; kinds?: string[] }; error?: { message?: string }; method?: string; params?: PushedEvent };
         try { m = JSON.parse(line) as typeof m; } catch { return; }
-        if (m.id === 1) {
-          if (m.error) { sock.destroy(); resolve(null); return; }
+        if (m.id === 1 && !opened) {
+          if (m.error) { fail(); return; }
           opened = true;
+          settled = true;
+          clearTimeout(timer);
           resolve({ snapshot: m.result?.snapshot ?? null, kinds: m.result?.kinds ?? kinds, close: () => sock.destroy() });
           return;
         }

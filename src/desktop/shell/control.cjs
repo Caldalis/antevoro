@@ -39,6 +39,7 @@ function startControlServer(sockPath, onOpen) {
   const server = net.createServer((conn) => {
     let buf = '';
     conn.setEncoding('utf8');
+    conn.on('error', () => { /* 客户端超时断开不带走桌面壳 */ });
     conn.on('data', (chunk) => {
       buf += chunk;
       const nl = buf.indexOf('\n');
@@ -46,7 +47,7 @@ function startControlServer(sockPath, onOpen) {
       let route = '';
       try { route = cleanRoute(JSON.parse(buf.slice(0, nl)).route); } catch { /* ignore */ }
       onOpen(route);
-      conn.end('{"ok":true}\n');
+      if (!conn.destroyed && conn.writable) conn.end('{"ok":true}\n');
     });
   });
   server.on('error', () => { /* 监听失败不影响窗口正常使用，仍可走单实例锁 */ });

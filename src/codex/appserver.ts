@@ -45,7 +45,10 @@ export class AppServer extends EventEmitter {
     });
     this.proc = proc;
     this.alive = true;
-    createInterface({ input: proc.stdout! }).on('line', (line) => this.onLine(line));
+    proc.stdin?.on('error', () => { /* 对端退出后再写不能变未捕获异常 */ });
+    const rl = createInterface({ input: proc.stdout! });
+    rl.on('error', () => { /* 随 exit 收尾 */ });
+    rl.on('line', (line) => this.onLine(line));
     proc.stderr!.on('data', (chunk: Buffer) => {
       for (const l of chunk.toString().split('\n')) {
         if (l.trim() && !/Model metadata for/.test(l)) this.opts.log?.(`[app-server] ${l.slice(0, 500)}`);
@@ -109,9 +112,11 @@ export class AppServer extends EventEmitter {
   turnInterrupt(threadId: string, turnId: string): Promise<unknown> { return this.request('turn/interrupt', { threadId, turnId }); }
 
   private send(msg: unknown): void {
+    const stdin = this.proc?.stdin;
+    if (!stdin || stdin.destroyed || !stdin.writable) return;
     const s = JSON.stringify(msg);
     this.opts.log?.(`>> ${s.slice(0, 400)}`);
-    this.proc?.stdin?.write(s + '\n');
+    stdin.write(s + '\n');
   }
 
   private onLine(line: string): void {
