@@ -1,4 +1,5 @@
-import type { Capability, RLevel } from '../../shared/types.ts';
+import type { Capability, HandGrant, RLevel } from '../../shared/types.ts';
+import { describeGrants } from '../grants.ts';
 
 // 落地配方（architecture-v3 §7.3）：会进入真实世界的副作用只能是这几种 daemon 能确定性执行、能分档、能撤销的原语。
 // 手造不出第八种；心智只能把档位往上调，不能往下调。
@@ -19,7 +20,9 @@ export interface PluginActionRecipe { kind: 'plugin.action'; plugin: string; op:
 export interface GoalPatchRecipe { kind: 'goal.patch'; goalId: string; patch: Record<string, unknown> }
 export interface GuardSetRecipe { kind: 'guard.set'; key: string; value: unknown }
 export interface WorkspaceAddRecipe { kind: 'workspace.add'; dir: string }
-export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | FsApplyRecipe | LarkSendRecipe | AgentRecipe | PluginActionRecipe | GoalPatchRecipe | GuardSetRecipe | WorkspaceAddRecipe;
+// 手被权限挡住后用户点头放行的几项：只对这只手这一次任务生效；碰到凭据目录的（credential）按 R3
+export interface HandGrantRecipe { kind: 'hand.grant'; handId: string; grants: HandGrant[]; credential: boolean }
+export type Recipe = GitMergeRecipe | BranchDeleteRecipe | GitPushRecipe | ShellRecipe | HttpRecipe | FsApplyRecipe | LarkSendRecipe | AgentRecipe | PluginActionRecipe | GoalPatchRecipe | GuardSetRecipe | WorkspaceAddRecipe | HandGrantRecipe;
 
 export interface GitResetUndo { kind: 'git.reset'; repo: string; branch: string; to: string; from: string; workBranch: string | null }
 export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
@@ -50,6 +53,7 @@ export function recipeCapability(r: Recipe): Capability | null {
 export function defaultRLevel(r: Recipe): RLevel {
   switch (r.kind) {
     case 'git.merge': case 'fs.apply': case 'git.branch.delete': case 'goal.patch': case 'guard.set': case 'workspace.add': return 'R1';
+    case 'hand.grant': return r.credential ? 'R3' : 'R1';   // 碰凭据目录的放行最严
     case 'git.push': return r.shared ? 'R3' : 'R2';
     case 'shell': return r.undoCmd ? 'R2' : 'R3';   // 有撤销命令且对手认可才算 R2；对手不认可由 inbox 抬回 R3
     case 'http': return 'R3';
@@ -76,6 +80,7 @@ export function describeRecipe(r: Recipe): string {
     case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
     case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
     case 'workspace.add': return `把 ${r.dir} 加进工作区：心智能读里面的文档、派手进去干活，文件变动会进摘要；去掉在 设置 → 工作区 里删`;
+    case 'hand.grant': return `放行手 ${r.handId} 这一次任务的权限：${describeGrants(r.grants)}${r.credential ? '\n碰到凭据目录，按 R3：要你单独 confirm' : ''}；只对这只手生效，它处置掉就没了`;
   }
 }
 
@@ -119,6 +124,16 @@ export function parseRecipe(raw: string | null | undefined): Recipe | null {
     case 'goal.patch': return s('goalId') && r.patch && typeof r.patch === 'object' ? { kind: 'goal.patch', goalId: s('goalId')!, patch: r.patch as Record<string, unknown> } : null;
     case 'guard.set': return s('key') ? { kind: 'guard.set', key: s('key')!, value: r.value } : null;
     case 'workspace.add': return s('dir') ? { kind: 'workspace.add', dir: s('dir')! } : null;
+    case 'hand.grant': {
+      const gs: HandGrant[] = [];
+      for (const g of Array.isArray(r.grants) ? (r.grants as Array<{ mode?: unknown; path?: unknown } | null>) : []) {
+        const mode = g?.mode, path = g?.path;
+        if (mode === 'network') gs.push({ mode: 'network' });
+        else if ((mode === 'write' || mode === 'unlock') && typeof path === 'string') gs.push({ mode, path });
+      }
+      // 缺 credential 按最严算：不认识的写法不该被当成 R1
+      return s('handId') && gs.length ? { kind: 'hand.grant', handId: s('handId')!, grants: gs, credential: r.credential !== false } : null;
+    }
     default: return null;
   }
 }

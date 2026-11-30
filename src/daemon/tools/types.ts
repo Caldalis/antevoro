@@ -1,7 +1,7 @@
 import type { DynamicToolSpec, JsonValue } from '../../codex/types.ts';
 import type { Store } from '../../store/repo.ts';
 import type { Memory } from '../memory.ts';
-import type { GuardValues, HandIsolation } from '../../shared/types.ts';
+import type { GuardValues, HandGrant, HandIsolation } from '../../shared/types.ts';
 import type { Workspace } from '../workspace.ts';
 import type { WebPort } from '../web/index.ts';
 import type { LookPort } from '../look.ts';
@@ -41,7 +41,7 @@ export interface PluginsPort {
 }
 
 export interface HandsPort {
-  dispatch(intent: { goalId: string | null; repo: string | null; dir: string | null; what: string; why: string; isolation: HandIsolation; network: boolean; budgetTokens: number | null; deadline: string | null; freshThread: boolean; wakeId: string; verifyCmd?: string | null; access?: 'default' | 'open' | null }): Promise<{ ok: true; handId: string } | { ok: false; rejected: string }>;
+  dispatch(intent: { goalId: string | null; repo: string | null; dir: string | null; what: string; why: string; isolation: HandIsolation; network: boolean; budgetTokens: number | null; deadline: string | null; freshThread: boolean; wakeId: string; verifyCmd?: string | null; access?: 'default' | 'open' | null; grants?: HandGrant[] | null; origin?: 'user' | 'self' | null }): Promise<{ ok: true; handId: string } | { ok: false; rejected: string }>;
   steer(handId: string, message: string): Promise<{ ok: true } | { ok: false; rejected: string }>;
   stop(handId: string, why: string): Promise<{ ok: true } | { ok: false; rejected: string }>;
   status(handId?: string): unknown;

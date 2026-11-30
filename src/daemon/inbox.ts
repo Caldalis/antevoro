@@ -91,12 +91,13 @@ export class Inbox implements InboxPort {
     } else if (input.type === 'decide' && input.landing) {
       // daemon 自己的工具附的配方：goal.patch、guard.set。改的是账本不是世界，R1，不占能力
       const r = parseRecipe(input.landing);
-      if (!r || (r.kind !== 'goal.patch' && r.kind !== 'guard.set' && r.kind !== 'workspace.add')) return bad('不认识的内部配方');
+      if (!r || (r.kind !== 'goal.patch' && r.kind !== 'guard.set' && r.kind !== 'workspace.add' && r.kind !== 'hand.grant')) return bad('不认识的内部配方');
+      if (r.kind === 'hand.grant') { const v = this.checkGrant(r); if (!v.ok) return bad(v.why); }
       landing = input.landing;
       if (this.d.guard.values().trustMode === 'bypass') detail = `${detail ?? ''}\n\n（现在是落地不问档，但改你给它的权限、守卫、工作区目录这一类仍然要你点头）`.trim();
-      rLevel = 'R1';
+      rLevel = r.kind === 'hand.grant' && r.credential ? 'R3' : 'R1';
       if (r.kind === 'workspace.add' && this.d.store.listItems({ status: ['pending', 'published', 'held'] }).some((i) => i.type === 'decide' && i.landing === input.landing)) return bad('同样的加目录提议已经有一条在等用户决定：同一个意图只端一条');
-      badges.push('R1', r.kind === 'goal.patch' ? '改目标' : r.kind === 'guard.set' ? '改守卫' : '加目录');
+      badges.push(rLevel, r.kind === 'goal.patch' ? '改目标' : r.kind === 'guard.set' ? '改守卫' : r.kind === 'hand.grant' ? '放行' : '加目录');
     } else if (input.type === 'decide') {
       if (!handId) return bad('decide 必须带 hand_id 或 action：要用户决定的只能是一只手准备好的东西，或 daemon 能直接执行的动作');
       const p = this.prepareMerge(input, handId);
@@ -168,6 +169,22 @@ export class Inbox implements InboxPort {
       }
     }
 
+    if (rLevel === 'R3' && !prepared && landing) {
+      const gr = parseRecipe(landing);
+      if (gr?.kind === 'hand.grant') {
+        if (!this.d.adversary) return bad('凭据类放行必须经对手复核，但对手还没接上');
+        const gh = this.d.store.getHand(gr.handId);
+        const gg = goalId ? this.d.store.getGoal(goalId) : this.d.store.getGoal('goal-help');
+        const rv = await this.d.adversary.review({ title: input.title.trim(), goal: gg ? { statement: gg.statement, hypothesis: gg.hypothesis, authority: gg.authority } : null, recipe: describeRecipe(gr), rLevel: 'R3', capability: null, intent: `${gh?.what ?? ''}\n为什么：${gh?.why ?? ''}`, diff: `被挡住的手的报告：\n${(gh?.report ?? '').slice(0, 1500)}`, verification: null, cwd: null });
+        if (!rv.ok) return bad(`凭据类放行必须经对手复核，这次没复核成：${rv.why}。稍后再申请一次`);
+        adversary = rv.verdict;
+        if (rv.verdict.tokens) this.d.store.insertLedgerEntry(now.toISOString(), 'tokens', goalId, rv.verdict.tokens, `adversary:${input.title.trim().slice(0, 40)}`);
+        badges.push(rv.verdict.verdict === 'approve' ? '对手✓' : '对手✗');
+        detail = `${detail ?? ''}\n\n对手（${rv.verdict.model}，${Math.round(rv.verdict.durationMs / 1000)} 秒）：${rv.verdict.verdict === 'approve' ? '通过' : '不通过'}\n${rv.verdict.reasons.map((x) => `- ${x}`).join('\n')}${rv.verdict.unverifiable.length ? `\n验不了：${rv.verdict.unverifiable.join('；')}` : ''}`.trim();
+        if (rv.verdict.verdict === 'reject') return { ok: false as const, rejected: `对手复核不过，没有端给用户：${rv.verdict.reasons.join('；').slice(0, 600)}`, adversary: rv.verdict };
+      }
+    }
+
     // 心智给的是想要的档；此刻投到第几档由投递定，差的那截等空档补（D70）。旁路的发现不抢焦点：最高第 2 档
     const nudge = Math.max(0, Math.min(sidecarHand ? 2 : 4, Math.round(input.nudge)));
     const id = `item-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -232,6 +249,17 @@ export class Inbox implements InboxPort {
     };
     this.d.store.insertItem(status);
     this.delivery.deliver(status, now);
+  }
+
+  // 放行条目发出去之前的校验：手要在、是用户主动派的、已经停了；同一只手不并行两条放行
+  private checkGrant(r: Extract<Recipe, { kind: 'hand.grant' }>): { ok: true } | { ok: false; why: string } {
+    const h = this.d.store.getHand(r.handId);
+    if (!h) return { ok: false, why: `手 ${r.handId} 不存在` };
+    if (h.origin !== 'user') return { ok: false, why: '这只手不是用户主动的任务派的：项目自己醒来做的事保持默认权限，没有放行入口' };
+    if (h.state === 'working' || h.state === 'queued') return { ok: false, why: `手 ${h.id} 还在跑，等它停了再申请放行` };
+    const dup = this.d.store.listItems({ status: ['pending', 'published', 'held'] }).find((i) => { const x = parseRecipe(i.landing); return i.type === 'decide' && x?.kind === 'hand.grant' && x.handId === r.handId; });
+    if (dup) return { ok: false, why: `手 ${r.handId} 已经有一条放行在等用户决定（${dup.id}）` };
+    return { ok: true };
   }
 
   // 一只手的实际改动 → git.merge（R1）

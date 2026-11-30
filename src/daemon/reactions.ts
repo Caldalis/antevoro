@@ -2,7 +2,7 @@ import type { Store } from '../store/repo.ts';
 import { localTime } from '../shared/time.ts';
 import type { SignalBus } from './bus.ts';
 import type { Guard } from './guard.ts';
-import type { InboxItem, ItemStatus, Goal } from '../shared/types.ts';
+import type { InboxItem, ItemStatus, Goal, HandGrant } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
 import { splitOption, toPick, SKIP_OPTION, RECOMMEND_MARK } from '../shared/options.ts';
 import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
@@ -27,7 +27,7 @@ const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
 
 // refresh：落地前把手的改动跟上已经前进的目标分支并重跑验证（refresh.ts，D72）；没接上就按老样子直接试快进
-export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; addWorkspace?: (dir: string) => { ok: boolean; detail: string }; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention; refresh?: (item: InboxItem) => Promise<RefreshOutcome> }
+export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; addWorkspace?: (dir: string) => { ok: boolean; detail: string }; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention; refresh?: (item: InboxItem) => Promise<RefreshOutcome>; regrant?: (handId: string, grants: HandGrant[]) => Promise<{ ok: boolean; detail: string }> }
 
 export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Promise<ReactOutcome[]> {
   const { store, bus } = deps;
@@ -116,7 +116,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
     if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now, seenAt: now, heldUntil: null }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
-      if (nod !== 'user' && (recipe.kind === 'goal.patch' || recipe.kind === 'guard.set' || recipe.kind === 'workspace.add')) return { ok: false, detail: '改权限、守卫、工作区目录的提议只有用户点头才生效，不自动落地' };
+      if (nod !== 'user' && (recipe.kind === 'goal.patch' || recipe.kind === 'guard.set' || recipe.kind === 'workspace.add' || recipe.kind === 'hand.grant')) return { ok: false, detail: '放行手的权限、改权限、守卫、工作区目录的提议只有用户点头才生效，不自动落地' };
       // 发出去收不回的插件动作（如发到外部邮箱）：只有收件箱里点 Y 或单独 confirm 才执行，落地不问和 L4 都不碰
       if (nod !== 'user' && recipe.kind === 'plugin.action' && recipe.effect === 'send' && !recipe.reversible) return { ok: false, detail: '这个插件动作发出去收不回，只有你点头才执行；落地不问和自动落地都不做。条目留在收件箱里等你决定' };
       // 等级不拦用户的点头；能拦的只有他自己设的阶段门（权威上限）。条目仍开着，解除后再点
@@ -147,6 +147,13 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         if (!added.ok) return { ok: false, detail: added.detail };
         close('Y');
         return { ok: true, detail: added.detail };
+      }
+      if (recipe.kind === 'hand.grant') {
+        if (!deps.regrant) return { ok: false, detail: '放行没接上，派不出续做的手' };
+        const g = await deps.regrant(recipe.handId, recipe.grants);
+        if (!g.ok) return { ok: false, detail: g.detail };
+        close('Y');
+        return { ok: true, detail: g.detail };
       }
       // 目标分支在准备之后前进过：先把改动跟上去、重跑验证，过了才落地；跟不上按落地失败处理（心智会被叫醒去重做）
       const followed = recipe.kind === 'git.merge' && deps.refresh ? await deps.refresh(item) : null;
@@ -330,7 +337,7 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
 
 // 最近一次落地，不管有没有撤销：没有撤销的（R3）也要如实告诉用户，不能悄悄跳过去撤更早的
 export function latestLanded(store: Store): InboxItem | null {
-  return store.listItems({ status: ['reacted'] }).filter((i) => ['Y', 'auto'].includes(i.reaction ?? '') && i.landing && !i.undoneAt && parseRecipe(i.landing)?.kind !== 'goal.patch' && parseRecipe(i.landing)?.kind !== 'guard.set' && parseRecipe(i.landing)?.kind !== 'workspace.add').sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
+  return store.listItems({ status: ['reacted'] }).filter((i) => ['Y', 'auto'].includes(i.reaction ?? '') && i.landing && !i.undoneAt && parseRecipe(i.landing)?.kind !== 'goal.patch' && parseRecipe(i.landing)?.kind !== 'guard.set' && parseRecipe(i.landing)?.kind !== 'workspace.add' && parseRecipe(i.landing)?.kind !== 'hand.grant').sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? ''))[0] ?? null;
 }
 
 // 用户说一句（goal add）：这就是确认，不用再 Y（product-design §3.3）

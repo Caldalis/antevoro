@@ -256,6 +256,9 @@ export interface ToolCallRecord {
 
 export type HandStatus = 'queued' | 'working' | 'finished' | 'blocked' | 'failed' | 'stopped' | 'lost';
 
+// 一次放行的一项：write 某目录可写；unlock 某个凭据目录可读；network 开网。只对一只手生效
+export type HandGrant = { mode: 'write' | 'unlock'; path: string } | { mode: 'network' };
+
 export interface Hand {
   id: string;
   goalId: string | null;
@@ -284,6 +287,7 @@ export interface Hand {
   scale?: HandScale | null;         // 手完成后身体算的改动规模与基线漂移（D 类事实）
   baseSha?: string | null;          // 派手时出发点指向的 sha；手完成后核对它还在不在工作分支的历史里
   origin?: 'user' | 'self' | null;  // 派手那次唤醒是不是用户主动发起的；老数据是 null，按项目主动算
+  grants?: HandGrant[] | null;      // 用户逐项点头放行过的权限（一次放行）；只对这只手，老数据和 null 都是没有
   access?: 'default' | 'open' | null;   // open：不受沙箱限制（danger-full-access）；老数据和 null 都是默认档
   verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }

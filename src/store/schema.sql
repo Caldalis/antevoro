@@ -246,6 +246,7 @@ CREATE TABLE IF NOT EXISTS hands (
   base_sha TEXT,
   origin TEXT,
   access TEXT,
+  grants TEXT,
   FOREIGN KEY (goal_id) REFERENCES goals(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_hands_state ON hands(state);

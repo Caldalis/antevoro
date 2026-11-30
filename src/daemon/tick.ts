@@ -46,6 +46,7 @@ import { Refresher } from './refresh.ts';
 import { Waker } from './waker.ts';
 import type { TellReply } from './tell.ts';
 import type { WakeFlags } from './digest.ts';
+import type { HandGrant } from '../shared/types.ts';
 import { announceCeilingLifted } from './announce.ts';
 import { reviewGoals } from './goals-review.ts';
 import { reviewMemory } from './memory-review.ts';
@@ -222,7 +223,7 @@ export class Daemon {
     this.scheduleTick(1000);
   }
 
-  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => { this.sources.noteLanded(repo); this.docSources.noteLanded(repo); }, addWorkspace: (dir: string) => { const r = addWorkspaceDir(this.workspace, this.home, dir); if (r.ok) this.reloadWorkspace(); return r; }, discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow(), refresh: (item: InboxItem) => this.refresher.refresh(item) }; }
+  private reactionDeps() { return { store: this.store, bus: this.bus, guard: this.guard, executors: this.executors, onLanded: (repo: string) => { this.sources.noteLanded(repo); this.docSources.noteLanded(repo); }, addWorkspace: (dir: string) => { const r = addWorkspaceDir(this.workspace, this.home, dir); if (r.ok) this.reloadWorkspace(); return r; }, discardCopy: (p: string) => this.copies.cleanup({ path: p }), halted: () => this.halt !== null, takeover: this.takeover, attention: () => this.attentionNow(), refresh: (item: InboxItem) => this.refresher.refresh(item), regrant: (id: string, grants: HandGrant[]) => this.hands.regrant(id, grants) }; }
 
   // 给 socket 的 status / subscribe：壳一连上就能画
   private snapshot(): Record<string, unknown> {
