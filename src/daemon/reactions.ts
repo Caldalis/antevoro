@@ -176,8 +176,11 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         return { ok: false, detail: `落地失败：${r.why}` };
       }
       close('Y', { undo: r.undo ? JSON.stringify(r.undo) : null });
-      if ((recipe.kind === 'git.merge' || recipe.kind === 'fs.apply') && item.handId) store.updateHand(item.handId, { worktree: null, branch: null, disposed: true });
-      if (recipe.kind === 'fs.apply') deps.discardCopy?.(recipe.from);
+      // scratch 的临时目录路径要留在手上：撤销后才能照它重新 publish；其余手的副本落地后就不再需要
+      const scratchHand = recipe.kind === 'fs.apply' && !!item.handId && store.getHand(item.handId)?.isolation === 'scratch';
+      if ((recipe.kind === 'git.merge' || recipe.kind === 'fs.apply') && item.handId) store.updateHand(item.handId, scratchHand ? { disposed: true } : { worktree: null, branch: null, disposed: true });
+      // scratch 的临时目录是产物唯一的一份：落地后留着，撤销后还能重新交付，没被选中的文件也在里面，由系统清 tmp；copy 的副本是原目录的镜像，用完即删
+      if (recipe.kind === 'fs.apply' && !scratchHand) deps.discardCopy?.(recipe.from);
       bumpRecord(store, item.goalId, 'Y', now);
       if ('repo' in recipe) deps.onLanded?.(recipe.repo);
       if (recipe.kind === 'fs.apply') deps.onLanded?.(recipe.to);

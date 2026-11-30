@@ -12,6 +12,8 @@ export interface ToolContext {
   memory: Memory;
   guard: GuardValues;
   wakeId: string;
+  turnId?: string | null;           // 当前工具调用所在的 turn，由 daemon 填
+  turnOrigin?: 'user' | 'self' | null;   // 这个 turn 是谁驱动的，由 daemon 判；工具自己声明不了
   now: () => Date;
   workspace: Workspace;
   terminalAttached: boolean;

@@ -11,6 +11,9 @@ import { WorktreeManager } from '../src/daemon/worktree.ts';
 import { CopyManager } from '../src/daemon/copydir.ts';
 import { ScratchManager } from '../src/daemon/scratch.ts';
 import { HandManager } from '../src/daemon/hands.ts';
+import { Chief } from '../src/daemon/chief.ts';
+import { Memory } from '../src/daemon/memory.ts';
+import { ensureStoreDefaults } from '../src/daemon/init.ts';
 import { threadAccess } from '../src/codex/permissions.ts';
 import { applyGuardSet } from '../src/daemon/reactions.ts';
 import { requestGuardChange } from '../src/daemon/tools/guard.ts';
@@ -50,6 +53,56 @@ function setup() {
   store.insertWake({ id: 'wake-self', ts, reason: ['巡航'], urgent: false, digestHash: '', flags: { cruise: true } });
   return { dir, store, guard, fake, hm };
 }
+
+function fakeChiefApp() {
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  let turns = 0;
+  const api = {
+    threadStart: async (p: Record<string, unknown>) => { calls.push({ method: 'thread/start', params: p }); return { thread: { id: 'thr-chief' } }; },
+    threadResume: async (p: Record<string, unknown>) => { calls.push({ method: 'thread/resume', params: p }); return { thread: { id: p.threadId } }; },
+    turnStart: async (p: Record<string, unknown>) => { calls.push({ method: 'turn/start', params: p }); return { turn: { id: `turn-${++turns}`, status: 'inProgress' } }; },
+    turnInterrupt: async () => ({}),
+  };
+  return { api, calls };
+}
+
+function setupChief() {
+  const dir = tmp('hand-access-chief');
+  const store = new Store(join(dir, 's.sqlite'));
+  const guard = new Guard(store);
+  ensureStoreDefaults(store, guard, new Date());
+  guard.set('userTaskAccess', 'open', 'user');
+  const memoryDir = join(dir, 'memory');
+  mkdirSync(memoryDir);
+  writeFileSync(join(memoryDir, 'charter.md'), '# charter');
+  const ws = join(dir, 'ws');
+  mkdirSync(ws, { recursive: true });
+  const handFake = fakeApp();
+  const hm = new HandManager({
+    store, appServer: handFake.api as never, config: { models: { hand: { model: 'm', provider: 'p' } } } as never,
+    worktrees: new WorktreeManager(join(dir, 'wts'), () => []), copies: new CopyManager(join(dir, 'cps'), () => []), scratches: new ScratchManager(join(dir, 'sx'), () => []),
+    workspace: new Workspace([ws]), codexHome: dir, charterPath: join(memoryDir, 'charter.md'), bus: new SignalBus(), guard, attention: () => 'gap', log: () => {},
+  });
+  const app = fakeChiefApp();
+  const chief = new Chief({
+    store, memory: new Memory(store, memoryDir), guard, appServer: app.api as never,
+    config: { models: { chief: { model: 'm', provider: 'p' } }, chief: { rotate: 'daily' } } as never,
+    charterPath: join(memoryDir, 'charter.md'), memoryDir, workspace: new Workspace([ws]), wakesDir: join(dir, 'wakes'),
+    hands: hm, inbox: {} as never, wakes: {} as never, log: () => {},
+  });
+  const wakeInput = (flags: Record<string, boolean>, reasons: string[]) => ({ reasons, flags, attention: { state: 'gap' as const, idleMinutes: 1 }, guardCtx: guard.context(new Date(), 'gap'), terminalAttached: true });
+  return { store, guard, hm, chief, wakeInput };
+}
+
+const callTool = async (chief: Chief, turnId: string, tool: string, args: Record<string, unknown>): Promise<Record<string, any>> => {
+  const r = await chief.onToolCall({ threadId: chief.threadId!, turnId, callId: 'c', namespace: null, tool, arguments: args as never });
+  assert.ok(r);
+  const text = r.contentItems.find((i) => i.type === 'inputText');
+  assert.ok(text && text.type === 'inputText');
+  return JSON.parse(text.text);
+};
+
+const dispatchOpen = { what: '实机验证不设限的手', why: '用户说了要', isolation: 'scratch', access: 'open' };
 
 const until = async (f: () => boolean, ms = 3000): Promise<void> => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('等超时了'); await new Promise((r) => setTimeout(r, 20)); } };
 const intent = (over: Record<string, unknown> = {}) => ({ goalId: null, repo: null, dir: null, what: '读别的目录', why: 'y', isolation: 'scratch' as const, network: true, budgetTokens: null, deadline: null, freshThread: false, wakeId: 'wake-user', access: 'open' as const, ...over });
@@ -200,4 +253,49 @@ test('dispatch_hand 工具：access 原样传给 dispatch，不写或写别的�
   assert.equal(got.access, 'default');
   await dispatchHand.handle({ what: 'x', why: 'y', isolation: 'scratch', access: null }, ctx);
   assert.equal(got.access, 'default');
+});
+
+test('醒着时 tell 递进当前唤醒：这句话驱动的 turn 里 dispatch(access=open) 派得出去', async () => {
+  const { store, hm, chief, wakeInput } = setupChief();
+  const wakeId = await chief.wake(wakeInput({ cruise: true }, ['巡航']));
+  const selfTurn = store.getWake(wakeId)!.turnId!;
+  const rejectedBefore = await callTool(chief, selfTurn, 'dispatch_hand', dispatchOpen);
+  assert.equal(rejectedBefore.ok, false, '巡航那个 turn 里还是按项目主动算');
+  assert.match(String(rejectedBefore.rejected), /不是用户主动/);
+
+  await chief.wake(wakeInput({ userInitiated: true, urgent: true }, ['用户说了一句话：派只手实机验证', '用户在终端里等这次唤醒的结果']));
+  const toldTurn = 'turn-2';
+  const told = await callTool(chief, toldTurn, 'dispatch_hand', dispatchOpen);
+  assert.equal(told.ok, true, String(told.rejected));
+  const handId = String(told.handId);
+  const h = store.getHand(handId)!;
+  assert.equal(h.wakeId, wakeId, '还是同一次唤醒');
+  assert.equal(h.origin, 'user');
+  assert.equal(h.access, 'open');
+  await until(() => store.getHand(handId)!.state === 'working');
+  store.close();
+});
+
+test('只是巡航、没有 tell：同一个唤醒里 access=open 仍被拒', async () => {
+  const { store, chief, wakeInput } = setupChief();
+  const wakeId = await chief.wake(wakeInput({ cruise: true }, ['巡航']));
+  const r = await callTool(chief, store.getWake(wakeId)!.turnId!, 'dispatch_hand', dispatchOpen);
+  assert.equal(r.ok, false);
+  assert.match(String(r.rejected), /不是用户主动/);
+  assert.equal(store.listHands().length, 0);
+  store.close();
+});
+
+test('一次 tell 只放开它自己那个 turn：同一唤醒里后到的巡航 turn 再派仍被拒', async () => {
+  const { store, hm, chief, wakeInput } = setupChief();
+  const wakeId = await chief.wake(wakeInput({ cruise: true }, ['巡航']));
+  await chief.wake(wakeInput({ userInitiated: true, urgent: true }, ['用户说了一句话：看一下 CI']));
+  const told = await callTool(chief, 'turn-2', 'dispatch_hand', { ...dispatchOpen, isolation: 'read_only', repo: null, dir: null });
+  assert.equal(told.ok, true, String(told.rejected));
+  await chief.wake(wakeInput({ cruise: true }, ['手 hand-1 finished']));
+  const later = await callTool(chief, 'turn-3', 'dispatch_hand', dispatchOpen);
+  assert.equal(later.ok, false, '后到的项目自发 turn 不能接着用 tell 的口子');
+  assert.match(String(later.rejected), /不是用户主动/);
+  assert.equal(store.listHands().length, 1);
+  store.close();
 });

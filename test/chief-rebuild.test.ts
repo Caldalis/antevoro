@@ -86,7 +86,7 @@ test('线程 systemError 发生在已经调过工具的唤醒里：一样换线�
 });
 
 // 12:50 巡航醒着时用户的话递进当前 turn，唤醒的标志没跟着变，手的来源按项目主动记，不设限的手被拒（用户主动验证时撞到的 bug）
-test('心智醒着时递进来用户的话：这次唤醒改记为用户主动、其余标志保留；别的原因递进来不改；提示只在口子开着时给', async () => {
+test('心智醒着时递进来用户的话：整次唤醒的标志不变（来源按 turn 判，见 hand-access 测试）；提示只在口子开着时给', async () => {
   const { store, chief, calls, wakeInput } = setup();
   await chief.ensureThread();
   const lastText = () => JSON.stringify(calls.filter((c) => c.method === 'turn/start').at(-1)!.params.input);
@@ -99,14 +99,14 @@ test('心智醒着时递进来用户的话：这次唤醒改记为用户主动�
 
   const told = await chief.wake({ ...wakeInput(['用户说了一句话：派一只不设限的手']), flags: { userInitiated: true } });
   assert.equal(told, wakeId);
-  assert.equal(originOfWake(store, wakeId), 'user');
+  assert.equal(originOfWake(store, wakeId), 'self', '整次唤醒的来源不变：只有这一轮算用户主动，由工具调用所在的 turn 判');
   const flags = store.getWake(wakeId)!.flags;
-  assert.equal(flags.userInitiated, true);
+  assert.equal(flags.userInitiated, undefined);
   assert.equal(flags.cruise, true, '原来的标志保留');
   assert.doesNotMatch(lastText(), /用户任务不设限已开/, '口子没开就不提');
 
   await chief.wake({ ...wakeInput(['巡航又到了']), flags: {} });
-  assert.equal(originOfWake(store, wakeId), 'user', '已经算用户主动的，后来别的原因不改回去');
+  assert.equal(originOfWake(store, wakeId), 'self');
 
   new Guard(store).set('userTaskAccess', 'open', 'user');
   await chief.wake({ ...wakeInput(['用户又说了一句']), flags: { userInitiated: true } });

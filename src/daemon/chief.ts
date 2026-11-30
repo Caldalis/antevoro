@@ -51,6 +51,7 @@ export interface ChiefDeps {
 interface ActiveWake {
   wakeId: string;
   turnId: string | null;
+  turnOrigins: Map<string, 'user' | 'self'>;   // 每个 turn 是谁驱动的：唤醒本身按 flags 算，醒着时递进来的按那批原因算
   ctx: ToolContext;
   startedAt: number;
   flags: WakeFlags;
@@ -142,12 +143,14 @@ export class Chief extends EventEmitter {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
-      // 醒着时递进来的是用户的话：这次唤醒从此算用户主动，手的来源和不设限的手都按它认
-      if (input.flags.userInitiated && !this.active.flags.userInitiated) { this.active.flags.userInitiated = true; this.d.store.markWakeUserInitiated(this.active.wakeId); }
-      const hint = input.flags.userInitiated && this.d.guard.values().userTaskAccess === 'open' ? '\n\n用户任务不设限已开：上面有用户主动说的话，这次唤醒现在算用户主动，你可以自己判断要不要派不设限的手（dispatch_hand 的 access=open）。只在默认档做不到、而他要的事确实需要时才用。' : '';
+      // 醒着时递进来的是用户的话：只有这一轮（这个 turn）算用户主动，同一次唤醒里别的 turn 各按各的来源
+      const hint = input.flags.userInitiated && this.d.guard.values().userTaskAccess === 'open' ? '\n\n用户任务不设限已开：上面有用户主动说的话，这一轮算用户主动，你可以自己判断要不要派不设限的手（dispatch_hand 的 access=open）。只在默认档做不到、而他要的事确实需要时才用。' : '';
       const text = `## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}${input.framing?.length ? `\n\n## 醒来的现场\n${input.framing.join('\n')}` : ''}`;
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: text + hint, text_elements: [] }] });
-      if (this.active && r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
+      if (this.active) {
+        if (r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
+        this.active.turnOrigins.set(r.turn.id, input.flags.userInitiated ? 'user' : 'self');
+      }
       this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: this.active?.wakeId ?? null, text: `心智醒着时递进去：${input.reasons.join('；')}`, meta: {} });
       return this.active?.wakeId ?? '';
     }
@@ -166,10 +169,11 @@ export class Chief extends EventEmitter {
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);
-    this.active = { wakeId, turnId: null, ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [] };
+    this.active = { wakeId, turnId: null, turnOrigins: new Map(), ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [] };
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
+      this.active.turnOrigins.set(r.turn.id, flags.userInitiated ? 'user' : 'self');
       this.d.store.setWakeTurn(wakeId, this.threadId!, r.turn.id, this.toolsHash());
       this.d.log(`[chief] wake ${wakeId} turn ${r.turn.id}: ${input.reasons.join('；').slice(0, 120)}`);
       this.emit('started', { wakeId, reasons: input.reasons, flags });
@@ -188,6 +192,9 @@ export class Chief extends EventEmitter {
       return { contentItems: [{ type: 'inputText' as const, text: JSON.stringify({ ok: false, rejected: '没有进行中的唤醒' }) }], success: true };
     }
     this.active.lastActivityAt = Date.now();
+    // 这个工具调用跑在哪个 turn 上由引擎给：唤醒里的 turn 各算各的来源，工具自己声明不了
+    this.active.ctx.turnId = params.turnId;
+    this.active.ctx.turnOrigin = this.active.turnOrigins.get(params.turnId) ?? 'self';
     return dispatchToolCall(params, this.active.ctx);
   }
 

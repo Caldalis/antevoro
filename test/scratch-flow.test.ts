@@ -15,7 +15,7 @@ import { parseRecipe } from '../src/daemon/landing/index.ts';
 import { dispatchHand } from '../src/daemon/tools/hands.ts';
 import type { Hand } from '../src/shared/types.ts';
 
-// scratch 手的全链路：派手 → 临时目录里做出新文件 → publish(hand_id) 附 fs.apply → Y 送进 dir、临时目录清掉 → undo 删掉新增的
+// scratch 手的全链路：派手 → 临时目录里做出新文件 → publish(hand_id) 附 fs.apply → Y 送进 dir、临时目录留着 → undo 删掉新增的、源文件还在，可重新交付
 
 const EXEC = { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }) };
 
@@ -54,7 +54,7 @@ test('派 scratch 手：dir 可不给；给了原样交给 hands.dispatch', asyn
   store.close();
 });
 
-test('scratch 手交付：publish 附 fs.apply（只新增）；Y 送进 dir、临时目录清掉；undo 删掉新增的、原有文件不动', async () => {
+test('scratch 手交付：publish 附 fs.apply（只新增）；Y 送进 dir、临时目录留着；undo 删掉新增的、原有文件不动、源文件还在能重新交付', async () => {
   const { out, store, sm, made, pub, deps, discarded } = setup();
   const h = made('hand-sx2', { 'a.txt': 'A\n', 'b.txt': 'B\n' });
   const p = await pub(h.id);
@@ -68,12 +68,17 @@ test('scratch 手交付：publish 附 fs.apply（只新增）；Y 送进 dir、�
   assert.ok(y[0]!.ok, y[0]!.detail);
   assert.equal(readFileSync(join(out, 'a.txt'), 'utf8'), 'A\n');
   assert.equal(readFileSync(join(out, 'keep.txt'), 'utf8'), '原有\n');
-  assert.deepEqual(discarded, [h.worktree]); assert.ok(!existsSync(h.worktree!), '落地后临时目录清掉');
+  assert.deepEqual(discarded, [], 'scratch 的临时目录是产物唯一的一份，落地后不删');
+  assert.ok(existsSync(join(h.worktree!, 'a.txt')) && existsSync(join(h.worktree!, 'b.txt')), '落地后临时目录和产物都还在');
   assert.equal(store.getHand(h.id)!.disposed, true);
+  assert.equal(store.getHand(h.id)!.worktree, h.worktree, '手上留着临时目录的路径，撤销后才能重新交付');
   const undo = await applyUndo(deps, { kind: 'undo', id: 'u', itemId: item.id, note: '不要' });
   assert.ok(undo.ok, undo.detail);
   assert.ok(!existsSync(join(out, 'a.txt')) && !existsSync(join(out, 'b.txt')), '新增的被删掉');
   assert.equal(readFileSync(join(out, 'keep.txt'), 'utf8'), '原有\n');
+  assert.ok(existsSync(join(h.worktree!, 'a.txt')) && existsSync(join(h.worktree!, 'b.txt')), '撤销之后源文件还在');
+  const again = await pub(h.id);
+  assert.ok(again.ok, (again as { rejected?: string }).rejected ?? '撤销之后能照原来的临时目录重新交付');
   assert.ok(sm);
   store.close();
 });

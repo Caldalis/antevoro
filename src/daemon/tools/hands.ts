@@ -38,6 +38,7 @@ export const dispatchHand: ToolDef = {
       goalId: a.goal_id ?? null, repo: a.repo ?? null, dir: a.dir ?? null, what: String(a.what).trim(), why: String(a.why).trim(), isolation: a.isolation,
       network: a.network ?? true, budgetTokens: a.budget_tokens ?? null, deadline: a.deadline ?? null, freshThread: !!a.fresh_thread, wakeId: ctx.wakeId,
       verifyCmd: a.verify_cmd ? String(a.verify_cmd).trim() : null, access: a.access === 'open' ? 'open' : 'default',
+      origin: ctx.turnOrigin ?? null,
     });
   },
 };
