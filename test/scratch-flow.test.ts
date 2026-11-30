@@ -37,7 +37,7 @@ function setup() {
     store.insertHand(hand);
     return hand;
   };
-  const pub = (handId: string) => inbox.publish({ type: 'decide', title: `交付 ${handId}`, detail: null, whyNow: 'w', nudge: 1, goalId: null, handId, source: null, memoryIds: [] });
+  const pub = (handId: string, files?: string[]) => inbox.publish({ type: 'decide', title: `交付 ${handId}`, detail: null, whyNow: 'w', nudge: 1, goalId: null, handId, source: null, memoryIds: [], ...(files ? { files } : {}) });
   const discarded: string[] = [];
   const deps = { store, bus: new SignalBus(), guard, executors: EXEC, discardCopy: (p: string) => { discarded.push(p); sm.cleanup({ path: p }); } };
   return { root, out, store, ws, sm, made, pub, deps, discarded };
@@ -95,5 +95,37 @@ test('scratch 手交付：dir 里已有同名文件就不落地，原文件不�
   assert.equal(readFileSync(join(out, 'keep.txt'), 'utf8'), '原有\n');
   assert.ok(!existsSync(join(out, 'new.txt')), '这一批整个没落地');
   assert.notEqual(store.getItem(itemId)!.status, 'reacted');
+  store.close();
+});
+
+test('scratch 手交付：files 只交付挑出的文件，没挑的留在临时目录并写进条目；挑了不存在的文件被拒', async () => {
+  const { out, store, made, pub, deps } = setup();
+  const h = made('hand-sx4', { 'small.png': 'S', 'gradient.png': 'G' });
+  const bad = await pub(h.id, ['nope.png']);
+  assert.ok(!bad.ok);
+  assert.match((bad as { rejected: string }).rejected, /不在临时目录的新增文件里/);
+  const p = await pub(h.id, ['small.png']);
+  assert.ok(p.ok, (p as { rejected?: string }).rejected ?? '');
+  const item = store.getItem(p.ok ? p.itemId : '')!;
+  const recipe = parseRecipe(item.landing);
+  assert.ok(recipe?.kind === 'fs.apply' && recipe.created.length === 1 && recipe.created[0] === 'small.png');
+  assert.match(item.detail ?? '', /不交付、留在临时目录：gradient\.png/);
+  const y = await applyReactions(deps, { kind: 'react', id: 'r', note: '', picks: [{ itemId: item.id, reaction: 'Y' }] });
+  assert.ok(y[0]!.ok, y[0]!.detail);
+  assert.ok(existsSync(join(out, 'small.png')));
+  assert.ok(!existsSync(join(out, 'gradient.png')), '没挑的不搬');
+  assert.ok(existsSync(join(h.worktree!, 'gradient.png')), '没挑的还在临时目录');
+  store.close();
+});
+
+test('scratch 手交付：不给 files 仍搬全部新增文件，条目里没有不交付的说明', async () => {
+  const { store, made, pub } = setup();
+  const h = made('hand-sx5', { 'a.txt': 'A', 'b.txt': 'B' });
+  const p = await pub(h.id);
+  assert.ok(p.ok, (p as { rejected?: string }).rejected ?? '');
+  const item = store.getItem(p.ok ? p.itemId : '')!;
+  const recipe = parseRecipe(item.landing);
+  assert.ok(recipe?.kind === 'fs.apply' && recipe.created.length === 2);
+  assert.doesNotMatch(item.detail ?? '', /不交付/);
   store.close();
 });

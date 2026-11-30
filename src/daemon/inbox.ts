@@ -293,7 +293,11 @@ export class Inbox implements InboxPort {
   // 普通目录的手的改动 → fs.apply（R1）：副本里改了哪些文件、原目录当时的哈希、快照放哪
   private prepareFsApply(input: Parameters<InboxPort['publish']>[0], h: Hand): { ok: true; prepared: Prepared } | { ok: false; why: string } {
     if (!h.worktree || !h.dir) return { ok: false, why: `手 ${h.id} 的副本不在了` };
-    const c = h.changes;
+    const c0 = h.changes;
+    const scratchPick = h.isolation === 'scratch' && input.files?.length ? input.files.map((f) => f.trim().replace(/^\.\//, '')).filter(Boolean) : null;
+    const missing = c0 && scratchPick ? scratchPick.filter((f) => !c0.created.includes(f)) : [];
+    if (missing.length) return { ok: false, why: `files 里的 ${missing.join('、')} 不在临时目录的新增文件里；现有：${c0!.created.join('、')}` };
+    const c = c0 && scratchPick ? { ...c0, created: c0.created.filter((f) => scratchPick.includes(f)) } : c0;
     if (!c || (c.modified.length + c.created.length + c.deleted.length) === 0) return { ok: false, why: `手 ${h.id} 没有改动` };
     const risk = assessRisk(c);
     if (risk.decision === 'reject') return { ok: false, why: `手 ${h.id} 的改动被风险规则拒绝：${risk.explanation}` };
@@ -309,7 +313,7 @@ export class Inbox implements InboxPort {
     if (!scratch) try { diff = execFileSync('git', ['diff', '--no-index', '--no-color', '--', h.dir, h.worktree], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }); } catch (e) { diff = (e as { stdout?: string }).stdout ?? null; }
     const detail = [
       input.detail ?? '', '', formatChanges(c), '',
-      scratch ? `送到: ${h.dir}（只新增文件；那里已有同名文件时这一批不会落地）` : `目录: ${h.dir}（不是 git 仓库）`, `${scratch ? '临时目录' : '副本'}: ${h.worktree}`, `风险：${risk.explanation.replace('在 git 控制下，落地是快进合并', '落地是把文件搬回原目录，落地前快照')}`,
+      scratch ? `送到: ${h.dir}（只新增文件；那里已有同名文件时这一批不会落地）${c0 && scratchPick ? `；不交付、留在临时目录：${c0.created.filter((f) => !scratchPick.includes(f)).join('、') || '（没有）'}` : ''}` : `目录: ${h.dir}（不是 git 仓库）`, `${scratch ? '临时目录' : '副本'}: ${h.worktree}`, `风险：${risk.explanation.replace('在 git 控制下，落地是快进合并', '落地是把文件搬回原目录，落地前快照')}`,
       `机器验证：${describeVerification(h.verification)}${h.verification && !h.verification.ok ? `\n${h.verification.tail}` : ''}`,
       h.report ? `\n手的报告：\n${h.report}` : '',
     ].join('\n').trim();

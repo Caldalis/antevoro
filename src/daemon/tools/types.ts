@@ -64,7 +64,7 @@ export interface DecideAction {
 
 // landing：daemon 自己的工具（update_goal 改总目标、升权限、request_guard_change）附的配方 JSON；chief 的 publish 工具不暴露这个字段
 export interface InboxPort {
-  publish(input: { type: 'decide' | 'finding' | 'candidate' | 'status'; title: string; detail: string | null; whyNow: string; nudge: number; goalId: string | null; handId: string | null; source: string | null; memoryIds: string[]; action?: DecideAction | null; landing?: string | null; replaces?: string | null; seeBy?: string | null }): Promise<{ ok: true; itemId: string; [k: string]: unknown } | { ok: false; rejected: string; [k: string]: unknown }>;
+  publish(input: { type: 'decide' | 'finding' | 'candidate' | 'status'; title: string; detail: string | null; whyNow: string; nudge: number; goalId: string | null; handId: string | null; source: string | null; memoryIds: string[]; action?: DecideAction | null; landing?: string | null; replaces?: string | null; seeBy?: string | null; files?: string[] | null }): Promise<{ ok: true; itemId: string; [k: string]: unknown } | { ok: false; rejected: string; [k: string]: unknown }>;
   ask(input: { question: string; options: string[]; why: string; nudge: number; goalId: string | null; blocking: boolean; seeBy?: string | null }): { ok: true; itemId: string; deliveredTo: 'terminal' | 'inbox'; [k: string]: unknown } | { ok: false; rejected: string };
   hold(itemId: string, until: string, why: string): { ok: true; [k: string]: unknown } | { ok: false; rejected: string };
   nudge(itemId: string, nudge: number, seeBy: string | null | undefined, why: string): { ok: true; [k: string]: unknown } | { ok: false; rejected: string };
