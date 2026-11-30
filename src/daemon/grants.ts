@@ -28,8 +28,8 @@ export function parseGrants(raw: unknown, secrets: string[]): ParsedGrants {
     const path = resolve(given);
     if (path === '/' || path === homedir()) return { ok: false, why: `${path} 太宽：给到具体的目录` };
     const tight = secrets.find((s) => s !== path && inside(path, s));
-    if (tight) return { ok: false, why: `${path} 在凭据目录 ${tight} 里面：放行只能对整个凭据目录，不能只放其中一个文件` };
-    const touches = secrets.some((s) => inside(s, path));
+    if (tight && mode === 'write') return { ok: false, why: `${path} 在凭据目录 ${tight} 里面：写不能放进凭据目录里；只需要读的话用 unlock` };
+    const touches = secrets.some((s) => inside(s, path) || inside(path, s));
     if (mode === 'unlock' && !touches) return { ok: false, why: `${path} 本来就能读，不用放行` };
     if (touches) credential = true;
     if (!grants.some((g) => g.mode === mode && 'path' in g && g.path === path)) grants.push({ mode, path });
@@ -37,19 +37,21 @@ export function parseGrants(raw: unknown, secrets: string[]): ParsedGrants {
   return { ok: true, grants, credential };
 }
 
-// 在手的默认权限档上叠加放行项：可写的路径加进 writeRoots；碰到的凭据目录从禁读名单里拿掉；开网
+// 在手的默认权限档上叠加放行项：可写的路径加进 writeRoots；放开禁读的用 unlock——给的是禁读本身或它的上级就摘掉那条禁读，给的是禁读里面的具体路径就保留父目录禁读、只给它单独加一条 read；开网
 export function applyGrants(base: HandPermissions, grants: HandGrant[] | null | undefined): HandPermissions {
   if (!grants?.length) return base;
   const writeRoots = [...base.writeRoots];
+  const readAllow = [...(base.readAllow ?? [])];
   let denyPaths = [...base.denyPaths];
   let network = base.network;
   for (const g of grants) {
     if (g.mode === 'network') { network = true; continue; }
-    if (g.mode === 'write' && !writeRoots.includes(g.path)) writeRoots.push(g.path);
+    if (g.mode === 'write') { if (!writeRoots.includes(g.path)) writeRoots.push(g.path); continue; }
     denyPaths = denyPaths.filter((d) => !inside(d, g.path));
+    if (denyPaths.some((d) => inside(g.path, d)) && !readAllow.includes(g.path)) readAllow.push(g.path);
   }
-  return { ...base, writeRoots, denyPaths, network };
+  return { ...base, writeRoots, denyPaths, readAllow: readAllow.length ? readAllow : undefined, network };
 }
 
 export const describeGrants = (gs: HandGrant[]): string =>
-  gs.map((g) => (g.mode === 'network' ? '开网（经沙箱代理，公网域名）' : g.mode === 'write' ? `可写 ${g.path}` : `可读凭据目录 ${g.path}`)).join('；');
+  gs.map((g) => (g.mode === 'network' ? '开网（经沙箱代理，公网域名）' : g.mode === 'write' ? `可写 ${g.path}` : `可读 ${g.path}`)).join('；');

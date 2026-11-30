@@ -7,6 +7,7 @@ export interface HandPermissions {
   base: ':workspace' | ':read-only';
   writeRoots: string[];       // 工作目录之外额外放开写的绝对路径
   denyPaths: string[];        // 禁读的绝对路径
+  readAllow?: string[];       // 禁读目录里面单独放开的路径（只读）：父目录仍禁读，只有它能读
   network: boolean;           // true 即任何公网域名的 HTTP(S) 都通（经沙箱代理，见下）；false 一点网都没有
   envExclude: string[];       // 从手的 shell 里剔除的环境变量通配
   full?: boolean;             // 不设限：线程用 danger-full-access，不套命名权限档（经 threadAccess）
@@ -29,6 +30,7 @@ export function permissionConfig(p: HandPermissions, profile: string = PROFILE):
   const fs: Record<string, JsonValue> = {};
   for (const r of p.writeRoots) fs[r] = 'write';
   for (const d of p.denyPaths) fs[d] = 'none';
+  for (const r of p.readAllow ?? []) fs[r] = 'read';
   const cfg: Record<string, JsonValue> = {
     [`permissions.${profile}.extends`]: p.base,
     [`permissions.${profile}.network.enabled`]: p.network,
@@ -58,6 +60,7 @@ export function permissionFlags(p: HandPermissions): string[] {
   const fs: Array<[string, string]> = [];
   for (const r of p.writeRoots) fs.push([r, 'write']);
   for (const d of p.denyPaths) fs.push([d, 'none']);
+  for (const r of p.readAllow ?? []) fs.push([r, 'read']);
   if (fs.length) flags.push('-c', `permissions.${PROFILE}.filesystem=${tomlMap(fs)}`);
   flags.push('-c', `permissions.${PROFILE}.network.enabled=${p.network ? 'true' : 'false'}`);
   if (p.network && networkPolicy.proxy) {

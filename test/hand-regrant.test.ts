@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
@@ -97,6 +98,21 @@ test('重启接回：用户主动的手带着放行项，项目主动的手即�
   };
   assert.equal(await run('user'), 'write');
   assert.equal(await run('self'), undefined);
+});
+
+test('放行续做的放行项按文件：禁读目录仍是 none，具体文件加了 read', async () => {
+  const { store, fake, hm } = setup();
+  store.insertHand(hand('hand-file', { state: 'finished', origin: 'user', wakeId: 'wake-user', report: '权限没开' }));
+  const p = join(homedir(), '.lark-cli', 'config.json');
+  const r = await hm.regrant('hand-file', [{ mode: 'unlock', path: p }]);
+  assert.equal(r.ok, true, r.detail);
+  const next = store.listHands().find((h) => h.id !== 'hand-file')!;
+  await until(() => store.getHand(next.id)!.state === 'working');
+  const cfg = fake.calls.find((c) => c.method === 'thread/start')!.params.config as Record<string, unknown>;
+  const fsCfg = cfg['permissions.hand.filesystem'] as Record<string, string>;
+  assert.equal(fsCfg[join(homedir(), '.lark-cli')], 'none');
+  assert.equal(fsCfg[p], 'read');
+  store.close();
 });
 
 const item = (id: string, over: Partial<InboxItem>): InboxItem => {

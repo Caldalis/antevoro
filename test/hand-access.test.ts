@@ -14,7 +14,7 @@ import { HandManager } from '../src/daemon/hands.ts';
 import { Chief } from '../src/daemon/chief.ts';
 import { Memory } from '../src/daemon/memory.ts';
 import { ensureStoreDefaults } from '../src/daemon/init.ts';
-import { threadAccess } from '../src/codex/permissions.ts';
+import { threadAccess, permissionFlags } from '../src/codex/permissions.ts';
 import { applyGuardSet } from '../src/daemon/reactions.ts';
 import { requestGuardChange } from '../src/daemon/tools/guard.ts';
 import { dispatchHand } from '../src/daemon/tools/hands.ts';
@@ -242,6 +242,10 @@ test('threadAccess：默认档给命名权限档，不设限给 danger-full-acce
   assert.equal(full.sandbox, 'danger-full-access');
   assert.equal(full.permissions, undefined);
   assert.deepEqual(full.config, { 'shell_environment_policy.exclude': ['*_TOKEN'] });
+  const ra = threadAccess({ ...base, readAllow: ['/x/secret/ok.txt'] });
+  assert.equal((ra.config['permissions.hand.filesystem'] as Record<string, string>)['/x/secret/ok.txt'], 'read', '线程配置里禁读目录内的文件单独可读');
+  const flags = permissionFlags({ ...base, readAllow: ['/x/secret/ok.txt'] });
+  assert.ok(flags.some((f) => f.includes('ok.txt') && f.includes('read')), '命令行参数里也有 read');
 });
 
 test('dispatch_hand 工具：access 原样传给 dispatch，不写或写别的都是 default', async () => {

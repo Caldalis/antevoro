@@ -18,6 +18,7 @@ test('parseGrants：普通放行不算凭据；碰到凭据目录（含它的上
   assert.equal(plain.credential, false);
   assert.deepEqual(plain.grants, [{ mode: 'write', path: '/tmp/zz-out' }, { mode: 'network' }]);
   assert.equal(parsed([{ mode: 'unlock', path: '/tmp/zz-home/.lark-cli' }]).credential, true);
+  assert.equal(parsed([{ mode: 'unlock', path: '/tmp/zz-home/.lark-cli/config.json' }]).credential, true, '禁读目录里面的具体文件也是凭据');
   assert.equal(parsed([{ mode: 'write', path: '/tmp/zz-home' }]).credential, true, '放开上级目录的写，等于碰到它下面的凭据目录');
 });
 
@@ -30,7 +31,7 @@ test('parseGrants：不合规的都拒绝并说明原因', () => {
   assert.match(whyNot([{ mode: 'write', path: '/tmp/a/../b' }]), /绝对路径/);
   assert.match(whyNot([{ mode: 'write', path: '/' }]), /太宽/);
   assert.match(whyNot([{ mode: 'write', path: homedir() }]), /太宽/);
-  assert.match(whyNot([{ mode: 'unlock', path: '/tmp/zz-home/.lark-cli/config.json' }]), /整个凭据目录/);
+  assert.match(whyNot([{ mode: 'write', path: '/tmp/zz-home/.lark-cli/sub' }]), /写不能放进凭据目录里/);
   assert.match(whyNot([{ mode: 'unlock', path: '/tmp/zz-other' }]), /本来就能读/);
 });
 
@@ -44,6 +45,9 @@ test('applyGrants：可写加进 writeRoots，unlock 只摘掉对应的禁读，
   const u = applyGrants(base, [{ mode: 'unlock', path: '/tmp/zz-home/.lark-cli' }]);
   assert.deepEqual(u.denyPaths, ['/tmp/zz-home/.ssh']);
   assert.equal(u.network, false);
+  const f = applyGrants(base, [{ mode: 'unlock', path: '/tmp/zz-home/.lark-cli/config.json' }]);
+  assert.deepEqual(f.denyPaths, SECRETS, '父目录仍禁读');
+  assert.deepEqual(f.readAllow, ['/tmp/zz-home/.lark-cli/config.json'], '只放开那个文件');
   assert.equal(applyGrants(base, [{ mode: 'network' }]).network, true);
   assert.deepEqual(base.denyPaths, SECRETS, '不改原来的档');
 });
