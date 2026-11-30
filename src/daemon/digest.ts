@@ -21,7 +21,7 @@ import { LOOK_LABEL, type LookKind } from './look.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
-export interface WakeFlags { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean; urgent?: boolean }
+export interface WakeFlags { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean; urgent?: boolean; userInitiated?: boolean }
 
 export interface DigestInput {
   wakeId: string;

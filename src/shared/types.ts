@@ -281,6 +281,7 @@ export interface Hand {
   verifyCmd?: string | null;        // 心智派手时声明的验证命令；有就按它验证，心跳兜底探测
   scale?: HandScale | null;         // 手完成后身体算的改动规模与基线漂移（D 类事实）
   baseSha?: string | null;          // 派手时出发点指向的 sha；手完成后核对它还在不在工作分支的历史里
+  origin?: 'user' | 'self' | null;  // 派手那次唤醒是不是用户主动发起的；老数据是 null，按项目主动算
   verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }
 
@@ -297,7 +298,7 @@ export interface WakeRecord {
   ts: string;
   reason: unknown;
   urgent: boolean;
-  flags: { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean };
+  flags: { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean; userInitiated?: boolean };
   selfNote: string | null;
   tokens: number | null;
   durationMs: number | null;

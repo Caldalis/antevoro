@@ -3,7 +3,7 @@ import { localTime } from '../shared/time.ts';
 import { resolve } from 'node:path';
 import type { AppServer } from '../codex/appserver.ts';
 import type { ToolRequestUserInputParams, ToolRequestUserInputResponse, DynamicToolCallParams, DynamicToolCallResponse } from '../codex/types.ts';
-import { permissionConfig } from '../codex/permissions.ts';
+import { permissionConfig, type HandPermissions } from '../codex/permissions.ts';
 import type { Store } from '../store/repo.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Hand, Attention, Signal, HandScale } from '../shared/types.ts';
@@ -22,6 +22,7 @@ import { redactSecrets } from './scrub.ts';
 import { TokenMeter } from './tokens.ts';
 import { detectVerifyCommand, runVerification, describeVerification } from './verify.ts';
 import { HALT_DENIAL } from './halt.ts';
+import { originOfWake } from './origin.ts';
 import type { Events } from './events.ts';
 import type { WebPort } from './web/index.ts';
 import type { ToolResult } from './tools/types.ts';
@@ -124,7 +125,7 @@ export class HandManager implements HandsPort {
       id, goalId: intent.goalId, threadId: null, state: 'queued', what: intent.what, why: intent.why, isolation: intent.isolation,
       network: intent.network, worktree: null, branch: null, baseBranch: null, budgetTokens: intent.budgetTokens, tokensUsed: 0,
       startedAt: now.toISOString(), finishedAt: null, report: null, risk: null, changes: null, turnId: null, wakeId: intent.wakeId, disposed: false,
-      repo, dir: dir ?? cwd, verification: null, verifyCmd: intent.verifyCmd ?? null, scale: null, baseSha: null,
+      repo, dir: dir ?? cwd, verification: null, verifyCmd: intent.verifyCmd ?? null, scale: null, baseSha: null, origin: originOfWake(this.d.store, intent.wakeId),
     };
     this.d.store.insertHand(hand);
     this.noteState(hand, 'queued');
@@ -162,7 +163,7 @@ export class HandManager implements HandsPort {
       sx = this.d.scratches!.create(hand.id);
       this.d.store.updateHand(hand.id, { worktree: sx.path });
     }
-    const perms = sx ? this.d.scratches!.handPermissions(hand.network) : sc ? this.d.sidecars!.handPermissions(sc, hand.network) : cp ? this.d.copies.handPermissions(hand.network) : this.d.worktrees.handPermissions(wt, hand.network);
+    const perms = this.access(hand, sx ? this.d.scratches!.handPermissions(hand.network) : sc ? this.d.sidecars!.handPermissions(sc, hand.network) : cp ? this.d.copies.handPermissions(hand.network) : this.d.worktrees.handPermissions(wt, hand.network));
     const cwd = wt?.path ?? cp?.path ?? sc?.path ?? sx?.path ?? hand.repo ?? readOnlyCwd ?? this.d.workspace.roots[0]!;
     const t = await this.d.appServer.threadStart({
       model: this.d.config.models.hand.model, modelProvider: this.d.config.models.hand.provider,
@@ -286,7 +287,7 @@ export class HandManager implements HandsPort {
           this.d.store.updateHand(hand.id, { worktree: null });
         } else {
           const command = detectVerifyCommand(cp.dir);   // 按原目录认测试命令，手改不了；在副本里跑
-          if (command) verification = await runVerification(cp.path, command, this.d.copies.handPermissions(hand.network), this.d.codexHome);
+          if (command) verification = await runVerification(cp.path, command, this.access(hand, this.d.copies.handPermissions(hand.network)), this.d.codexHome);
         }
       } catch (e) {
         note += `（分析改动失败：${e instanceof Error ? e.message : e}）`;
@@ -346,7 +347,7 @@ export class HandManager implements HandsPort {
     const command = hand.verifyCmd ? ['sh', '-c', hand.verifyCmd] : detectVerifyCommand(wt.path, wt.baseBranch);
     if (!command) return null;
     this.d.log(`[hand] ${hand.id} verifying: ${command.join(' ')}${hand.verifyCmd ? '（心智声明的）' : ''}`);
-    const v = await runVerification(wt.path, command, this.d.worktrees.handPermissions(wt, hand.network), this.d.codexHome);
+    const v = await runVerification(wt.path, command, this.access(hand, this.d.worktrees.handPermissions(wt, hand.network)), this.d.codexHome);
     this.d.log(`[hand] ${hand.id} verification ${v.ok ? 'passed' : 'FAILED'} in ${Math.round(v.durationMs / 1000)}s`);
     return v;
   }
@@ -471,7 +472,8 @@ export class HandManager implements HandsPort {
   // 线程还在 rollout 里，turn 随上一个 app-server 进程一起没了：接回线程（权限档再给一遍），起一个 turn 让它从停下的地方接着做
   private async reattach(h: Hand): Promise<void> {
     try {
-      const { perms, cwd } = this.permissionsFor(h);
+      const { perms: base, cwd } = this.permissionsFor(h);
+      const perms = this.access(h, base);
       await this.d.appServer.threadResume({
         threadId: h.threadId!, excludeTurns: true, cwd, permissions: 'hand',
         config: { ...permissionConfig(perms), 'shell_environment_policy.set': handEnv() }, developerInstructions: readFileSync(this.d.charterPath, 'utf8'),
@@ -492,6 +494,9 @@ export class HandManager implements HandsPort {
       } else this.fail(h.id, `重启后接不回线程：${why}`);
     }
   }
+
+  // 手的权限档只从这里出：各隔离方式给默认档，再按手的来源和放行叠加；现在还没有叠加项，原样返回
+  private access(_hand: Hand, base: HandPermissions): HandPermissions { return base; }
 
   private permissionsFor(h: Hand): { perms: ReturnType<WorktreeManager['handPermissions']>; cwd: string } {
     if (h.isolation === 'sidecar' && h.worktree && this.d.sidecars) {

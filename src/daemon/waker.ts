@@ -3,6 +3,7 @@ import type { Guard } from './guard.ts';
 import { startOfLocalDay } from './guard.ts';
 import type { Chief } from './chief.ts';
 import type { WakeFlags } from './digest.ts';
+import { userInitiated } from './origin.ts';
 import type { Reachability } from './reachability.ts';
 import type { HaltState } from './halt.ts';
 import type { Attention } from '../shared/types.ts';
@@ -183,6 +184,7 @@ export class Waker {
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
           cruise: batch.triggers.includes(CRUISE.triggerId) || batch.triggers.includes(SETTLED.triggerId),
           urgent,
+          userInitiated: userInitiated(store, batch),
         };
         // 整理去重：今天已经成功整理过一次，排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）。同一批里别的原因照常叫醒
         if (flags.consolidation && this.consolidatedToday(now)) {
@@ -200,6 +202,7 @@ export class Waker {
         // 反正要起一次新的唤醒：之前出错在排队的原因一起带上（整理、冷启动除外）
         if (!chief.awake) {
           batch = this.pending.withRetries(batch, now, (e) => wholeRound(e.trigger));
+          flags.userInitiated = userInitiated(store, batch);
           said = batch.entries?.map((e) => e.reason) ?? batch.reasons;   // 并进来的补跑原因也算这次带着的，等回音的人才认得出
         }
         // 有人在终端里等这句话的结果（antevoro tell）：告诉心智，它睡前说的话会原样回给那个人
