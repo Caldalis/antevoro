@@ -369,11 +369,16 @@ function guiRig(cfg: Parameters<typeof fakeHelper>[1], script: (call: Call) => P
 }
 
 test('GUI 执行器：当面跑不盯人，每步推一条事件，后置条件由 daemon 查；一次只做一件', async () => {
-  const r = guiRig({}, async (call) => { await call('gui_tree'); await call('gui_type', { text: '36' }); await call('gui_check', { contains: '36' }); await call('done', { outcome: 'done', summary: '打了 36' }); });
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  let running!: () => void;
+  const started = new Promise<void>((resolve) => { running = resolve; });
+  const r = guiRig({}, async (call) => { await call('gui_tree'); running(); await hold; await call('gui_type', { text: '36' }); await call('gui_check', { contains: '36' }); await call('done', { outcome: 'done', summary: '打了 36' }); });
   const p = r.gui.run(RECIPE, 'item-x');
-  await sleep(150);
+  await started;   // 第一只已经动手、还没做完：这时再问第二只，不靠 sleep 撞时序
   const second = await r.gui.run(RECIPE, 'item-y');
   assert.ok(!second.ok && /一次只做一件/.test(second.why));
+  release();
   const res = await p;
   assert.ok(res.ok, JSON.stringify(res));
   assert.match(res.detail, /假应用 里做完了：打了 36（3 步/);
@@ -438,6 +443,34 @@ test('GUI 执行器盯人：模型在想的时候每秒问一次助手，人回�
   const rd = await d.gui.run(RECIPE, 'item-d');
   assert.ok(!rd.ok && /桌面助手起不来/.test(rd.why), JSON.stringify(rd));
   d.store.close();
+});
+
+test('GUI 执行器：起步阶段就被紧急停止时不炸、不碰应用，收尾是「被打断」', async () => {
+  const r = guiRig({}, async (call) => { await call('gui_tree'); });
+  const p = r.gui.run(RECIPE, 'item-stop');
+  await r.gui.stopAll();   // 助手还没 hello 回来：这时只有占位
+  const res = await p;
+  assert.ok(!res.ok && res.interrupted === true, JSON.stringify(res));
+  assert.match(res.why, /用户紧急停止/);
+  assert.deepEqual(r.calls, [], '线程都没起');
+  assert.deepEqual(r.helper.ops(), [], '还没开始动手：launch、activate 都不发');
+  assert.equal(r.gui.busy, false);
+  r.store.close();
+});
+
+test('GUI 执行器：起线程失败（比如网关 400）不留占位，下一回照常能跑', async () => {
+  const r = guiRig({}, async (call) => { await call('gui_type', { text: '36' }); await call('done', { outcome: 'done', summary: '打了 36' }); });
+  const inner = (r.gui as unknown as { d: { appServer: { threadStart: (...a: unknown[]) => Promise<unknown> } } }).d.appServer;
+  const orig = inner.threadStart.bind(inner);
+  let fail = true;
+  inner.threadStart = async (...a: unknown[]) => { if (fail) { fail = false; throw new Error('网关 400'); } return orig(...a); };
+  const first = await r.gui.run(RECIPE, 'item-f1');
+  assert.ok(!first.ok && /GUI 线程起不来/.test(first.why), JSON.stringify(first));
+  assert.equal(r.gui.busy, false, '失败不留占位');
+  const second = await r.gui.run(RECIPE, 'item-f2');
+  assert.ok(second.ok, JSON.stringify(second));
+  assert.equal(r.gui.busy, false);
+  r.store.close();
 });
 
 test('感知推送与屏幕休眠断言：锁屏、解锁、前台变了各推一条（状态是改完之后的）；有应用阻止屏幕休眠时不接管', () => {

@@ -83,6 +83,9 @@ interface Run { threadId: string; helper: DesktopHelper; recipe: AgentRecipe; re
 export class GuiAgent {
   private d: DesktopDeps;
   private runs = new Map<string, Run>();
+  private stopEpoch = 0;   // 起步阶段还没有线程，占位不是 Run：用代数让它自己收手
+  private stopNote = '';
+  private stopHard = false;
   constructor(deps: DesktopDeps) { this.d = deps; }
   swap(appServer: AppServer): void { this.d.appServer = appServer; }
   get busy(): boolean { return this.runs.size > 0; }
@@ -150,13 +153,20 @@ export class GuiAgent {
     const placeholder = `placeholder-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     this.runs.set(placeholder, null as never);
     const helper = new DesktopHelper(bin, recipe.app);
+    const epoch = this.stopEpoch;
+    const stopped = (): LandResult | null => (this.stopEpoch === epoch ? null : { ok: false, why: `被打断：${this.stopNote || '已被停止'}，还没开始动手`, interrupted: true });
+    const bail = (r: LandResult): LandResult => { this.runs.delete(placeholder); if (this.stopHard) helper.kill(); else helper.close(); return r; };
     const hello = await withTimeout<HelperReply>(helper.hello, 10_000, { ok: false, error: '助手没起来' });
+    { const s = stopped(); if (s) return bail(s); }
     if (!hello.ok || hello.ax !== true) { this.runs.delete(placeholder); helper.close(); return { ok: false, why: hello.ax === false ? '感知助手没有辅助功能权限（antevoro perception grant-accessibility）' : `桌面助手起不来：${String(hello.error ?? '')}` }; }
     // 盯人从动手之前开始：打开应用、带到前台也算动手
     if (opts.watchUser) await helper.call('guard', { on: true });
+    { const s = stopped(); if (s) return bail(s); }
     const launch = await helper.call('launch', {}, 30_000);
+    { const s = stopped(); if (s) return bail(s); }
     if (!launch.ok) { this.runs.delete(placeholder); helper.close(); return launch.error === USER_ACTIVE ? { ok: false, why: '用户回来了：键鼠动了，还没开始动手', interrupted: true } : { ok: false, why: `打不开 ${recipe.appName}：${String(launch.error ?? '')}` }; }
     const front = await helper.call('activate');
+    { const s = stopped(); if (s) return bail(s); }
     if (front.error === USER_ACTIVE) { this.runs.delete(placeholder); helper.close(); return { ok: false, why: '用户回来了：键鼠动了，还没开始动手', interrupted: true }; }
     const model = this.d.config.models.hand;
     let threadId: string;
@@ -166,7 +176,8 @@ export class GuiAgent {
         developerInstructions: readFileSync(this.d.charterPath, 'utf8'), dynamicTools: GUI_TOOLS,
       });
       threadId = t.thread.id;
-    } catch (e) { helper.close(); return { ok: false, why: `GUI 线程起不来：${e instanceof Error ? e.message : String(e)}` }; }
+    } catch (e) { this.runs.delete(placeholder); helper.close(); return { ok: false, why: `GUI 线程起不来：${e instanceof Error ? e.message : String(e)}` }; }
+    { const s = stopped(); if (s) return bail(s); }
     const t0 = Date.now();
     let resolveRun: (r: Outcome) => void = () => {};
     const finished = new Promise<Outcome>((resolve) => { resolveRun = resolve; });
@@ -207,7 +218,11 @@ export class GuiAgent {
 
   // 停手。紧急停止：先关助手（之后什么都碰不到），不再查后置条件；其他原因（用户回来了、机器睡了）：run 收尾时照查一次再关
   async stopAll(why = '用户紧急停止', hard = why === '用户紧急停止'): Promise<void> {
+    this.stopEpoch++;
+    this.stopNote = why;
+    this.stopHard = hard;
     for (const run of [...this.runs.values()]) {
+      if (!run) continue;   // 起步阶段的占位：run() 自己看代数收手
       if (hard) run.helper.kill();
       this.abort(run, why);
     }
