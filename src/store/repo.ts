@@ -426,6 +426,15 @@ export class Store {
     this.db.prepare('UPDATE wakes SET thread_id = ?, turn_id = ?, tools_hash = ? WHERE id = ?').run(threadId, turnId, toolsHash, id);
   }
 
+  // 心智醒着时递进来用户的话：这次唤醒从此算用户主动，手的来源按它记
+  markWakeUserInitiated(id: string): void {
+    const r = this.db.prepare('SELECT flags FROM wakes WHERE id = ?').get(id) as { flags: string | null } | undefined;
+    if (!r) return;
+    let flags: Record<string, unknown> = {};
+    try { flags = r.flags ? JSON.parse(r.flags) : {}; } catch { /* 读不出来按空的 */ }
+    this.db.prepare('UPDATE wakes SET flags = ? WHERE id = ?').run(JSON.stringify({ ...flags, userInitiated: true }), id);
+  }
+
   finishWake(id: string, patch: { selfNote: string | null; tokens: number | null; durationMs: number; outcome: string; toolCallCount: number; endedWith: WakeRecord['endedWith']; sleepUntil: string | null }): void {
     this.db.prepare(`UPDATE wakes SET self_note = ?, tokens = ?, duration_ms = ?, outcome = ?, tool_call_count = ?, ended_with = ?, sleep_until = ? WHERE id = ?`)
       .run(patch.selfNote, patch.tokens, patch.durationMs, patch.outcome, patch.toolCallCount, patch.endedWith, patch.sleepUntil, id);

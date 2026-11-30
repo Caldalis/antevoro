@@ -142,8 +142,11 @@ export class Chief extends EventEmitter {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
+      // 醒着时递进来的是用户的话：这次唤醒从此算用户主动，手的来源和不设限的手都按它认
+      if (input.flags.userInitiated && !this.active.flags.userInitiated) { this.active.flags.userInitiated = true; this.d.store.markWakeUserInitiated(this.active.wakeId); }
+      const hint = input.flags.userInitiated && this.d.guard.values().userTaskAccess === 'open' ? '\n\n用户任务不设限已开：上面有用户主动说的话，这次唤醒现在算用户主动，你可以自己判断要不要派不设限的手（dispatch_hand 的 access=open）。只在默认档做不到、而他要的事确实需要时才用。' : '';
       const text = `## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}${input.framing?.length ? `\n\n## 醒来的现场\n${input.framing.join('\n')}` : ''}`;
-      const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text, text_elements: [] }] });
+      const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: text + hint, text_elements: [] }] });
       if (this.active && r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
       this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: this.active?.wakeId ?? null, text: `心智醒着时递进去：${input.reasons.join('；')}`, meta: {} });
       return this.active?.wakeId ?? '';
