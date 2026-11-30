@@ -30,12 +30,14 @@ export class Guard {
   values(): GuardValues {
     const out: Record<string, unknown> = { ...DEFAULT_GUARD, ...this.configOverrides };
     out.trustMode = DEFAULT_GUARD.trustMode;   // 放开的档只认用户在界面或 CLI 里设的，config.toml 里写了不算
+    out.userTaskAccess = DEFAULT_GUARD.userTaskAccess;
     for (const key of Object.keys(DEFAULT_GUARD)) {
       const raw = this.store.getGuard(key);
       if (raw === null) continue;
       try { out[key] = JSON.parse(raw); } catch { out[key] = raw; }
     }
     if (!TRUST_MODES.includes(out.trustMode as TrustMode)) out.trustMode = DEFAULT_GUARD.trustMode;
+    if (out.userTaskAccess !== 'open') out.userTaskAccess = DEFAULT_GUARD.userTaskAccess;
     return out as unknown as GuardValues;
   }
 

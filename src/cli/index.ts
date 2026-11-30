@@ -293,7 +293,20 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
     }
     values = { trustMode: mode };
     note = rest.filter((a) => a !== '--yes').join(' ');
-  } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard mode <auto|open|bypass> [为什么] | guard set <键> <JSON> [为什么]'); process.exit(1); }
+  } else if (sub === 'task') {
+    const [mode, ...rest] = args;
+    if (mode !== 'default' && mode !== 'open') { console.log('用法：antevoro guard task <default|open> [为什么]；open：你主动说的任务里，心智可以派不受沙箱限制的手（读写整个家目录和凭据、网络直连，等于你自己在终端里用 codex）；项目自己醒来做的事不受影响，仍是默认档'); process.exit(1); }
+    if (mode === 'open' && !args.includes('--yes')) {
+      console.log('用户任务不设限：开了之后，你主动说的话（antevoro tell、⌘K、飞书私聊）里，心智可以自己判断派不受沙箱限制的手。');
+      console.log('- 这样的手能读写你的家目录和凭据目录，网络直连，用你本机已登录的 CLI。');
+      console.log('- 它读到的网页、文档、聊天里的字可能把心智带到错的事上；管着它的只有紧急停止、并发数、预算、停滞超时和每一次的记录。');
+      console.log('- 项目自己醒来做的事不受影响，仍是默认档；落地（合并、推送、发消息）仍走收件箱。');
+      console.log('看明白了仍要开：antevoro guard task open --yes');
+      process.exit(1);
+    }
+    values = { userTaskAccess: mode };
+    note = rest.filter((a) => a !== '--yes').join(' ');
+  } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard mode <auto|open|bypass> [为什么] | guard set <键> <JSON> [为什么] | guard task <default|open> [为什么]'); process.exit(1); }
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'guard_set', values, note }, 15_000);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log');
 }

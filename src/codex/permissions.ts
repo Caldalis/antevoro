@@ -1,4 +1,4 @@
-import type { JsonValue } from './types.ts';
+import type { JsonValue, SandboxMode } from './types.ts';
 import { TLDS } from './tlds.ts';
 
 // 手的权限档。两种渲染：给 app-server thread/start 的 config 对象（点号键，RESULTS A9），
@@ -9,6 +9,7 @@ export interface HandPermissions {
   denyPaths: string[];        // 禁读的绝对路径
   network: boolean;           // true 即任何公网域名的 HTTP(S) 都通（经沙箱代理，见下）；false 一点网都没有
   envExclude: string[];       // 从手的 shell 里剔除的环境变量通配
+  full?: boolean;             // 不设限：线程用 danger-full-access，不套命名权限档（经 threadAccess）
 }
 
 // 手的网络怎么通（2026-10-31，D62）：开着网的沙箱能连本机任何 unix socket，连上 Docker 守护进程就能挂载任意宿主目录，等于绕开沙箱
@@ -41,6 +42,12 @@ export function permissionConfig(p: HandPermissions, profile: string = PROFILE):
   }
   if (p.envExclude.length) cfg['shell_environment_policy.exclude'] = p.envExclude;
   return cfg;
+}
+
+// 手的线程怎么起：默认档是命名权限档；不设限（full）用 danger-full-access，协议不允许它和 permissions 同给，所以只剩环境变量剔除
+export function threadAccess(p: HandPermissions, profile: string = PROFILE): { permissions?: string; sandbox?: SandboxMode; config: Record<string, JsonValue> } {
+  if (!p.full) return { permissions: profile, config: permissionConfig(p, profile) };
+  return { sandbox: 'danger-full-access', config: p.envExclude.length ? { 'shell_environment_policy.exclude': p.envExclude } : {} };
 }
 
 const tomlArray = (items: string[]) => `[${items.map((s) => JSON.stringify(s)).join(',')}]`;

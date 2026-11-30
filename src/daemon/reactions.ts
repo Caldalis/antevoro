@@ -291,6 +291,7 @@ export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: b
     if (key === 'authorityCeiling' && !(value === '' || /^L[0-4]$/.test(String(value)))) return { ok: false, detail: 'authorityCeiling 只能是 L0 到 L4，或空串表示没有上限' };
     if (key === 'authorityCeilingUntil' && value !== '' && Number.isNaN(new Date(String(value)).getTime())) return { ok: false, detail: 'authorityCeilingUntil 要是 ISO 时刻，或空串' };
     if (key === 'trustMode' && !['auto', 'open', 'bypass'].includes(String(value))) return { ok: false, detail: 'trustMode 只能是 auto、open 或 bypass' };
+    if (key === 'userTaskAccess' && !['default', 'open'].includes(String(value))) return { ok: false, detail: 'userTaskAccess 只能是 default 或 open' };
     if (typeof value !== typeof current || Array.isArray(value) !== Array.isArray(current)) return { ok: false, detail: `${key} 的值应为 ${Array.isArray(current) ? 'array' : typeof current}` };
     checked.push([key as keyof typeof DEFAULT_GUARD, value]);
   }

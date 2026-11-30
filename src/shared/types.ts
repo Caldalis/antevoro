@@ -168,6 +168,7 @@ export interface GuardValues {
   adversaryR2Rate: number;          // R2 动作被对手抽检的比例，0 到 1；R3 必过，R1 不过
   authorityCeiling: '' | Level;     // 阶段门：所有目标、全部能力的有效等级不超过它（阶段 II 只读起步用 L1）；空串即没有上限
   trustMode: TrustMode;             // 权限模式，见上；默认 auto
+  userTaskAccess: 'default' | 'open';   // 用户主动的任务里，心智能不能派不受沙箱限制的手；默认 default，只认用户在界面或 CLI 里设
   authorityCeilingUntil: string;    // 上限到这一刻自动解除（ISO 8601）；空串即直到用户解除
 }
 
@@ -196,6 +197,7 @@ export const DEFAULT_GUARD: GuardValues = {
   authorityCeiling: '',
   authorityCeilingUntil: '',
   trustMode: 'auto',
+  userTaskAccess: 'default',
 };
 
 
@@ -282,6 +284,7 @@ export interface Hand {
   scale?: HandScale | null;         // 手完成后身体算的改动规模与基线漂移（D 类事实）
   baseSha?: string | null;          // 派手时出发点指向的 sha；手完成后核对它还在不在工作分支的历史里
   origin?: 'user' | 'self' | null;  // 派手那次唤醒是不是用户主动发起的；老数据是 null，按项目主动算
+  access?: 'default' | 'open' | null;   // open：不受沙箱限制（danger-full-access）；老数据和 null 都是默认档
   verification: HandVerification | null;   // daemon 自己跑测试的结果（§7.1 机器验证）
 }
 

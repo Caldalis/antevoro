@@ -117,6 +117,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   if (ceiling) L.push(`守卫的${describeCeiling(ceiling)}：下面每个目标的等级都按它截，这是用户设的阶段门，不是战绩，申请升级也越不过它。准备不问：只读与 worktree 的手、发现、候选目标、记忆、约醒照做；到落地（Y、confirm）那一刻才按它截，${ceiling.level === 'L1' ? 'R1 要 L2、R2/R3 要 L3，所以现在点 Y 会落地失败' : ceiling.level === 'L0' ? '而 L0 一个 R1 也不够' : '不够的动作点 Y 会被拒，条目还开着'}。`);
   if (d.guard.trustMode === 'open') L.push(`权限模式：全部放开。用户暂停了权威上限${d.guard.authorityCeiling ? `（${d.guard.authorityCeiling}）` : ''}，各目标按自己的等级；会碰世界的动作仍然每一次要他点头。`);
   if (d.guard.trustMode === 'bypass') L.push('权限模式：落地不问。用户让会碰世界的动作不等他点头就落地：你 publish 的 decide 一端出去就会执行，执行范围（允许的主机、应用）、对手复核、紧急停止仍然管着；改权限、守卫、工作区目录的提议仍然问他。所以端之前自己再核一遍，拿不准的先派只读手核实；每一次落地都会留一条状态并通知他。');
+  if (d.guard.userTaskAccess === 'open') L.push(d.flags.userInitiated ? '用户任务不设限：用户开了这条口子，这次醒来是他主动说的话（或接着他派的手），你可以自己判断要不要派不设限的手（dispatch_hand 的 access=open）。只在默认档做不到、而他要的事确实需要时才用：读写别的目录、用本机已登录的 CLI、手报告了「权限没开」。能用默认档做完的不用它。' : '用户任务不设限已开，但这次醒来不是用户主动说的话（项目自己醒的），不设限的手派不出去，保持默认权限。');
   if (!goals.length) L.push('（没有目标）');
   for (const g of goals) L.push(`- ${goalLine(g, store)}`);
   if (d.goalReview?.lines.length) {
