@@ -3,108 +3,126 @@
   <img src="assets/cover-light.svg" alt="antevoro">
 </picture>
 
+<div align="center">
+  <p>
+    <a href="./README.md">English</a> |
+    <a href="./README_zh.md">简体中文</a>
+  </p>
+  <p>
+    <img src="https://img.shields.io/badge/platform-macOS-000000?logo=apple&logoColor=white" alt="macOS">
+    <img src="https://img.shields.io/badge/node-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js">
+    <img src="https://img.shields.io/badge/package%20manager-pnpm-F69220?logo=pnpm&logoColor=white" alt="pnpm">
+    <img src="https://img.shields.io/badge/brain-Codex%20CLI-10A37F" alt="Codex CLI">
+    <img src="https://img.shields.io/badge/desktop-Electron-47848F?logo=electron&logoColor=white" alt="Electron">
+    <img src="https://img.shields.io/badge/tests-node%3Atest-0A9EDC?logo=nodedotjs&logoColor=white" alt="node:test">
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
+    <a href="https://github.com/Caldalis/antevoro/graphs/commit-activity"><img src="https://img.shields.io/github/commit-activity/m/Caldalis/antevoro" alt="Commits last month"></a>
+    <a href="https://github.com/Caldalis/antevoro/issues"><img src="https://img.shields.io/github/issues/Caldalis/antevoro" alt="Issues"></a>
+  </p>
+</div>
+
 # Antevoro
 
-常驻在 Mac 上的主动助手。它盯着你的项目，把能做的事先准备好，放进收件箱等你点头；你同意了才动手，动了手还能撤销。
+A resident proactive assistant for macOS. It watches your projects, prepares useful work ahead of time, and places it in an inbox waiting for your nod—nothing lands until you approve, and what lands can be undone.
 
-你不用给它写提示词，也不用盯着它。平时它在后台，有需要你拿主意的事才来找你。
+You don't write prompts for it, and you don't babysit it. It stays quietly in the background and only surfaces when there is a decision worth your attention.
 
-## 它做什么
+## What it does
 
-- **主动准备**：看到仓库里有变化、到了约好的时间、或者你说了一句话，它会醒来想一次，然后派出"手"在隔离的副本里改代码、跑测试、查资料；只需要写代码处理图片、生成文件的活，手在系统临时目录里干，不用复制你的目录，新文件经你点头才送进你指定的目录。你的工作目录不会被碰。它也会给自己设"眼睛"：盯一种信号，动静停下来再看，不是每存一次盘就醒。
-- **落地要点头**：准备好的改动、它的发现、要问你的问题，都放进收件箱。合并、推送、执行命令、发消息这些会影响真实世界的事，要你同意才做。不可撤销的动作要单独确认，并先经过另一个模型的复核。
-- **拿不准会先问你**：方向有几种做法都说得通时，它不替你猜，给 2 到 4 个方案，按 A、B、C、D 排，写清各自的代价，有推荐会标出来。你点一个，可以附一句备注，也可以选「暂时不用」或自己写；你的答案和备注原话会回到它下次醒来看到的内容里，它照着调整。
-- **感知可以插件化**：飞书（日程、会议、有人 @ 你）和邮件（Gmail：读信、存草稿、发信）就是现成的两个插件；聊天软件之类的来源照同样的方式接进来，放在 `~/.antevoro/plugins/<名字>/`。每个插件的开关、凭据、查询频率、排除名单和每小时上限都在 设置 → 插件 里调，一个插件一个页签，不用改它本身。信号只说有一条消息时，它能回头只读地查会话上下文再下判断；会开完了想看纪要，也能按会议名或时间搜到妙记，读里面的总结、待办和章节（暂不读逐字稿）。飞书里还能打开「私聊指令」：你给飞书机器人发的私聊当作对它说一句，它想完把结果发回同一个私聊；只认你本人的文字消息，别人和群里的一律丢掉，默认关。插件能做的动作也要走同一条落地：存邮件草稿算小事；发邮件这种收不回的，要你在收件箱点头，哪怕开着「落地不问」也绕不过。邮件第一次要授权：在 Google Cloud 控制台建一个「桌面应用」的 OAuth 客户端并启用 Gmail API，下载它的 JSON，运行 `antevoro gmail auth <那个文件>`，在浏览器里点同意。
-- **可以撤销**：能撤销的改动在落地前留好了退路，一键退回去；撤不回的动作会事先明说，并要你单独确认。
-- **越用越放心**：你对哪类动作点过头，它记得；出过一次问题的那一类，下次会更谨慎。你也可以给它划一个范围，范围里的小事不问就做。
-- **会巡航**：不用等你开口，也不用等有事发生。你不在电脑前时它每 20 分钟看一眼、放手备东西；你在用电脑时照样看，只是不抢键鼠和焦点；你停手一阵、有人单独 @ 你、日程快开始，它也会醒。每一档的间隔在设置的节奏页里调，设成 0 就关；刚醒过不久的重启不会再叫醒它。
-- **不打扰**：它知道你是在专注、有空档还是不在电脑前，挑合适的时候、用最轻的方式提醒你。
-- **会主动看**：除了知道你在用哪个应用，它在需要时能读你打开的那几类窗口里的文字：浏览器里的网页、终端里刚报的错、编辑器里的文件、聊天窗口。每一类你单独打开，默认都关着。
-- **会上网查**：你用的东西可能比模型知道的新。它想事情和干活时都能搜索、读网页（PDF 也行），给建议前先核实版本和现在的做法，结论附来源。
-- **读你的文档**：工作区里的表格、文稿、幻灯片、PDF 它也能读：表格的公式和错误值、文档的批注与修订、每页幻灯片的备注，再告诉你哪里可能有问题、有什么你不知道的更好做法。这些目录里的变动、你正在编辑的文件它都看得见。你常用的文档不在工作区里时，它会提议把那个目录加进来，你点头才加，加了不用重启。
-- **有记忆**：它记住关于你和项目的事实、哪些做法管用，每条都带着来源，你随时能查。
-- **范围可松可紧**：执行范围可以一次放开成"公网任何网站、任何应用"，再拉一份不许名单兜底；密码管理器这类永远不受影响，本机和内网永远不碰，放宽了也还是每一次都要你点头。
-- **你定边界**：能醒多频繁、花多少预算、能碰哪些目录和应用、最多被信任到哪一步，都由你设。还有一个紧急停止。
-- **权限模式有三档**：默认「自动」，它被信任到哪一步看战绩，点头会升级，出事会降级；「全部放开」暂停权限上限，落地仍每一次问你；「落地不问」是最危险的一档，不建议开启，动作不等你点头就落地，每一次都会通知你，开之前会弹窗说明风险。三档都受执行范围、对手复核和紧急停止管着，改权限、守卫、工作区目录的提议永远要你点头。在 设置 → 权限模式 里选，或用 `antevoro guard mode`。另有一个单独的开关「用户任务不设限」（默认关，`antevoro guard task open`）：开了之后，你主动说的话里，它可以自己判断派不受沙箱限制的手，等于你自己在终端里用 codex；它自己醒来做的事不受影响，仍是默认权限。没开这个开关时，你主动说的任务里手被权限挡住了，它会端一条放行条目写清要开哪一项，你点头只放行那一只手的那一次（碰凭据目录的要单独确认，并先过对手复核）。
+- **Proactive preparation**: When a repository changes, a scheduled time arrives, or you tell it something, it wakes up to think and dispatches sandboxed "hands" in isolated copies to edit code, run tests, or research. For script-only work like image processing or file generation, hands work in a system temporary directory without copying your folder, and generated files only move into your target directory after you approve. Your working tree is never touched. It can also set "eyes" for itself to watch a signal and wait until activity settles instead of waking on every save.
+- **Approval before landing**: Prepared changes, findings, and questions go into your inbox. Anything that affects the real world—merging, pushing, running commands, sending messages—waits for your approval. Irreversible actions require separate confirmation and go through an adversarial review by another model first.
+- **Asks before guessing**: When multiple approaches are viable, it won't guess. It lays out 2 to 4 options labeled A, B, C, D with clear trade-offs and flags any recommendation. Pick one, add an optional note, defer it, or write your own answer; your choice and exact note come back into its next wake so it adjusts accordingly.
+- **Pluggable perception**: Bundled plugins cover Lark/Feishu (calendar, meetings, @mentions) and Gmail (reading mail, saving drafts, sending mail). Additional chat or signal sources plug in the same way under `~/.antevoro/plugins/<name>/`. Each plugin's toggle, credentials, polling interval, exclusions, and hourly cap are configured in Settings → Plugins (one tab per plugin, no core changes required). When a signal only mentions a new message, it can look up conversation context read-only before deciding; after a meeting, it can search Lark Minutes by title or time to read summaries, action items, and chapters (transcripts are not read yet). Lark also supports an optional "DM command" mode (off by default): direct messages you send to the bot act like telling Antevoro directly and reply in the same DM—only your own text messages are accepted, while other senders and group chats are ignored. Plugin actions follow the same landing gate: saving an email draft is minor, whereas irreversible email sending always requires your inbox approval—even with "Bypass" mode turned on. First-time Gmail setup: create a Desktop OAuth client in Google Cloud Console, enable the Gmail API, download the JSON, run `antevoro gmail auth <file>`, and authorize in your browser.
+- **Reversible by design**: Reversible changes stage a rollback snapshot before landing for one-click undo; irreversible actions say so explicitly and require separate confirmation.
+- **Earns trust over time**: It remembers which action classes you approve and becomes more cautious if a class ever causes trouble. You can also define a scope where small actions land without asking.
+- **Cruises on its own**: It doesn't wait for you to speak or for an event to fire. When you're away, it checks in every 20 minutes and prepares work; while you're at your Mac, it still checks without stealing focus, keyboard, or mouse; it also wakes after a short idle pause, when someone @mentions you directly, or before an upcoming meeting. Every interval can be tuned in Settings → Pace (set to `0` to disable), and restarts shortly after a recent wake won't trigger another one.
+- **Non-intrusive**: It tracks whether you're focused, at a natural break, or away, choosing the right moment and the lightest notification channel.
+- **Opt-in screen context**: Beyond knowing which app is active, it can read on-screen text when needed across four window categories: browser pages, recent terminal errors, editor files, and chat windows. Each category is toggled individually and off by default.
+- **Web lookup**: Tools and frameworks move faster than model cutoffs. Both thinking and hands can search the web and read pages (including PDFs), verifying current versions and practices before advising, with sources attached.
+- **Reads your documents**: It inspects spreadsheets, documents, slide decks, and PDFs inside your workspaces—formulas and errors in sheets, comments and tracked changes in docs, speaker notes on slides—and highlights issues or better options. It watches changes in those directories and files you're editing. If you regularly edit documents outside a workspace, it proposes adding that directory and only adds it after you approve, with no restart needed.
+- **Persistent memory**: Remembers facts about you and your projects along with lessons learned, each tied to its source and inspectable anytime.
+- **Flexible execution scope**: Execution scope can be opened up to "any public website, any app" with a denylist fallback. Password managers are always excluded, local and private networks stay off-limits, and widening scope still requires your approval every time.
+- **You set the guardrails**: Configure wake frequency, daily budget, allowed directories and apps, and maximum authority ceiling—plus an emergency stop.
+- **Three permission modes**: Default **Auto** adjusts trust from track record (approvals promote, incidents demote); **Open** pauses the authority ceiling while still asking before every landing; **Bypass** is the highest-risk mode (not recommended)—actions land without waiting for approval and notify you every time, with a risk confirmation dialog before enabling. All three modes remain bounded by execution scope, adversarial review, and emergency stop, and proposals to change permissions, guards, or workspaces always require your approval. Switch under Settings → Permission Mode or via `antevoro guard mode`. A separate **Unrestricted User Tasks** toggle (off by default, `antevoro guard task open`) lets Antevoro decide when to dispatch an unsandboxed hand for tasks you explicitly request—equivalent to running `codex` yourself in the terminal—while autonomous wakes stay under default permissions. When off, if a hand for your task is blocked by the sandbox, Antevoro surfaces a one-time grant item specifying exactly what to open; approving grants only that single hand once (touching credential paths still requires separate confirmation and adversarial review).
 
-## 安装
+## Installation
 
-需要 macOS、Node.js 24 或更新版本、pnpm，以及 [Codex CLI](https://github.com/openai/codex)（它用来驱动模型）。
+Requires macOS, Node.js 24 or newer, pnpm, and [Codex CLI](https://github.com/openai/codex) (used to drive the model).
 
 ```bash
 pnpm install
 ```
 
-想在任何目录都能用 `antevoro` 命令，把 `bin/antevoro` 链接到你的 PATH 里：
+To use the `antevoro` command from any directory, symlink `bin/antevoro` into your PATH:
 
 ```bash
 ln -s "$PWD/bin/antevoro" ~/.local/bin/antevoro
 ```
 
-## 开始使用
+## Getting Started
 
-打开桌面端：
+Launch the desktop app:
 
 ```bash
 antevoro desktop
 ```
 
-第一次打开会下载桌面运行时（约 100 MB），稍等一会儿。之后按界面上的三步走：
+On first launch it downloads the desktop runtime (~100 MB), which may take a moment. Then follow the three-step setup in the UI:
 
-1. 填模型密钥。密钥只存在这台电脑上。
-2. 选工作区：它只看、只动这些目录里的仓库。
-3. 安装常驻服务：登录后自动运行，意外退出会自己恢复。
+1. Enter your model API key. It stays strictly on this machine.
+2. Choose workspaces: it only observes and works on repositories inside these directories.
+3. Install the background service: starts automatically at login and recovers if it exits unexpectedly.
 
-然后给它立一个目标，比如"保持这个仓库的依赖最新，并且测试一直通过"，或者直接对它说一句话。
+Then add a goal—such as "Keep this repository's dependencies up to date and tests passing"—or just tell it something directly.
 
-## 桌面端
+## Desktop App
 
-| 页面 | 用来做什么 |
+| View | Purpose |
 | --- | --- |
-| 收件箱 | 看它准备好的改动、发现和问题；同意、不要、自己接手或以后再说；看完整改动；撤销已经落地的 |
-| 总览 | 它此刻在做什么、下次什么时候醒、今天用了多少预算、最近一周的情况 |
-| 目标 | 立目标、归档目标；看每个目标在每类动作上被信任到哪一步，并调整 |
-| 活动 | 它每次醒来的原因和做了什么、派出去的手的报告和验证结果、约好的唤醒 |
-| 记忆 | 搜索它记住的事实和经验，看来源和修改历史 |
-| 指标 | 它醒几次才换来你一次认可、提醒有没有送到、预算花在哪 |
-| 设置 | 外观、模型、工作区、密钥、权限上限、节奏与预算、提醒方式、可以操作的网站和应用、感知、联网、插件 |
+| Inbox | Review prepared changes, findings, and questions; approve, reject, take over, or defer; inspect full diffs; undo landed changes |
+| Overview | What it is doing right now, next scheduled wake, today's budget usage, and the past week at a glance |
+| Goals | Create and archive goals; inspect and adjust earned trust per action class for each goal |
+| Activity | Why each wake happened and what it did, hand reports and verification results, and scheduled wakes |
+| Memory | Search stored facts and lessons with sources and edit history |
+| Metrics | Wakes per approval, notification delivery, and where budget is spent |
+| Settings | Appearance, models, workspaces, API keys, authority ceiling, pace & budget, notifications, allowed hosts & apps, perception, web access, plugins |
 
-任何页面都可以对它说一句话（⌘K），或者按下紧急停止。
+From any view you can speak to it (`⌘K`) or trigger the emergency stop.
 
-主题（浅色、深色、跟随系统）、强调色、字体大小和字体在 设置 → 外观 里调，改了立刻生效。
+Theme (light, dark, system), accent color, font size, and font family live in Settings → Appearance and apply immediately.
 
-常用的键盘操作：⌘1–6 切换页面，⌘, 打开设置；收件箱里 ↑ ↓ 换一条，⌘↵ 做这一条的主要动作，处理完自动跳到下一条。
+Common shortcuts: `⌘1–6` switch views, `⌘,` opens Settings; in Inbox, `↑` / `↓` step through items and `⌘↵` runs the primary action and advances to the next item.
 
-## 命令行
+## CLI
 
-桌面端能做的，命令行都能做：
+Everything the desktop app does is also available from the terminal:
 
 ```bash
-antevoro tell "看看依赖有没有过期的"   # 对它说一句，等它想完告诉你结果
-antevoro inbox                        # 看收件箱
-antevoro react "1Y 2N"                # 第 1 条同意，第 2 条不要
-antevoro undo                         # 撤销最近一次落地
-antevoro status                       # 它现在的状态
-antevoro web                          # 它搜过什么、读过哪些网页
-antevoro stop                         # 紧急停止
-antevoro resume                       # 解除停止
-antevoro doctor                       # 体检：哪一段没接上，怎么接
+antevoro tell "check for outdated dependencies"   # tell it something and wait for the result
+antevoro inbox                                    # view the inbox
+antevoro react "1Y 2N"                            # approve item 1, reject item 2
+antevoro undo                                     # undo the most recent landing
+antevoro status                                   # check current status
+antevoro web                                      # inspect web searches and fetched pages
+antevoro stop                                     # emergency stop
+antevoro resume                                   # lift emergency stop
+antevoro doctor                                   # diagnose setup and see how to fix gaps
 ```
 
-不带参数运行 `antevoro` 可以看到全部命令。
+Run `antevoro` without arguments to list all commands.
 
-装了 [SwiftBar](https://swiftbar.app) 的话，把它的插件目录指到本仓库的 `menubar/`，菜单栏里就能看到等你处理的条数，直接点头或一键打开桌面端对应页面（不弹终端）。
+If you use [SwiftBar](https://swiftbar.app), point its plugin folder to `menubar/` in this repository to see pending inbox counts in the macOS menu bar, react directly, or jump straight into the corresponding desktop view (without opening a terminal).
 
-## 数据与安全
+## Data & Security
 
-- 所有数据都在本机的 `~/.antevoro/`：数据库、记忆、配置、日志。
-- 模型密钥存成只有你能读的文件，只交给模型引擎，它派出去干活的进程拿不到。
-- 干活的进程跑在沙箱里：读不到你的 SSH 密钥和各类凭据，只能改它自己的副本或系统临时目录，写不了你的家目录。你开了「用户任务不设限」时，你主动说的任务里例外。
-- 它做过的每个决定、每次工具调用都有记录，在"活动"里能查。
-- 它只读你在 设置 → 感知 里打开了的那几类窗口；密码管理器这类排除名单里的应用永远不读，读到的内容先洗掉像密钥的东西。
-- 它读文档只在你的工作区目录之内：路径出了工作区、凭据和密钥类文件一律不读，读到的文字同样先洗掉像密钥的东西。整个家目录这样太宽的目录不能加进工作区。
-- 联网时搜索词和网址会离开这台电脑：搜索经模型服务自带的搜索，网页由本机直接读。只读网页、不带你的任何登录状态，本机和内网地址不连。每一次都记着（设置 → 联网，或 `antevoro web`），可以整个关掉，也可以拉黑网站。
+- All data lives locally in `~/.antevoro/`: database, memory, configuration, and logs.
+- Model API keys are stored in a user-readable-only file and passed solely to the model engine; dispatched worker processes cannot access them.
+- Worker processes run inside a sandbox: they cannot read your SSH keys or credentials, can only modify their own isolated copy or a system temp directory, and cannot write to your home directory (except when you enable "Unrestricted User Tasks" for tasks you explicitly request).
+- Every decision and tool call is logged and inspectable under Activity.
+- Screen reading is limited to the window categories you explicitly enable in Settings → Perception; excluded apps such as password managers are never read, and captured text is scrubbed for secret-like strings first.
+- Document reading stays strictly inside your workspaces: paths outside workspaces as well as credential and key files are never read, and extracted text is likewise scrubbed. Overly broad paths such as your entire home directory cannot be added as a workspace.
+- When web access is enabled, search queries and URLs leave this machine: search uses the model provider's built-in search, and web pages are fetched directly from your Mac—read-only, without any of your browser sessions, and never connecting to localhost or private networks. Every request is logged (Settings → Web, or `antevoro web`), and web access can be disabled entirely or restricted with a domain blocklist.
 
 ## License
 
-UNLICENSED（私有项目）
+[MIT](./LICENSE)

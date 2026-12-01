@@ -4,7 +4,7 @@
   "private": true,
   "description": "常驻 Mac 的主动 agent：时钟、心智、手。第 0 步实验阶段。",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "engines": {
     "node": ">=24"
   },
