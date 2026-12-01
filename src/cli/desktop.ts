@@ -72,6 +72,12 @@ export async function launchDesktop(args: string[] = []): Promise<void> {
   if (!rebuild && await openRunningDesktop(control.desktopSocketPath(ANTEVORO_HOME), route)) return;
 
   const root = fileURLToPath(new URL('../..', import.meta.url));
+  // 打包后的应用：没有 node_modules 里的 electron，直接开 .app（控制 socket 已先试过）
+  const bundle = join(root, '..', '..', '..');
+  if (!existsSync(join(root, 'node_modules', '.bin', 'electron')) && existsSync(join(bundle, 'Contents', 'Info.plist'))) {
+    spawn('open', [bundle, ...(route ? ['--args', `--route=${route}`] : [])], { stdio: 'ignore', detached: true }).on('error', () => {}).unref();
+    return;
+  }
   const bin = (name: string) => join(root, 'node_modules', '.bin', name);
   if (!existsSync(bin('electron')) || !existsSync(bin('vite'))) fail('打不开桌面端', `桌面端的依赖还没装：在 ${root} 里运行 pnpm install`);
 

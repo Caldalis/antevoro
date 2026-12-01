@@ -7,4 +7,9 @@ while [ -L "$p" ]; do
   case "$p" in /*) ;; *) p="$dir/$p" ;; esac
 done
 root="$(cd -P "$(dirname "$p")/.." && pwd)"
+# 打包后的应用里没有单独的 node：用应用自己的可执行文件（Node 模式）；源码里退回系统的 node
+app="$root/../../MacOS/Antevoro"
+if [ -x "$app" ]; then
+  ELECTRON_RUN_AS_NODE=1 exec "$app" --experimental-strip-types "$root/src/cli/index.ts" "$@"
+fi
 exec node --experimental-strip-types "$root/src/cli/index.ts" "$@"

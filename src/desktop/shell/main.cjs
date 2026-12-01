@@ -3,6 +3,11 @@ const { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } = requ
 const { existsSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+// 打包后的应用：根目录在 Resources/app（壳的上一级），跑 TypeScript 的 node 就是应用自己的可执行文件
+if (app.isPackaged) {
+  process.env.ANTEVORO_ROOT ||= path.join(__dirname, '..');
+  process.env.ANTEVORO_NODE ||= process.execPath;
+}
 const { startBridge, ROOT } = require('./bridge.cjs');
 const { desktopSocketPath, parseRouteArg, startControlServer } = require('./control.cjs');
 const prefsFile = require('./prefs.cjs');

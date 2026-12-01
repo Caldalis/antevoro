@@ -14,6 +14,13 @@ export function plistPath(): string { return join(homedir(), 'Library', 'LaunchA
 
 export interface PlistInput { home: string; node: string; path: string; cwd: string }
 
+// 从 Finder 打开的桌面端里安装常驻服务时，进程的 PATH 只有系统目录：codex、node 这些都在 homebrew 里，补上
+const STANDARD_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
+export function servicePath(raw: string): string {
+  const rest = raw.split(':').filter((d) => d && !STANDARD_DIRS.includes(d));
+  return [...STANDARD_DIRS, ...rest].join(':');
+}
+
 export function renderPlist(i: PlistInput): string {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const args = [i.node, '--experimental-strip-types', CLI, 'daemon', 'start', '--log', join(i.home, 'daemon.log')];
@@ -32,6 +39,7 @@ ${args.map((a) => `    <string>${esc(a)}</string>`).join('\n')}
     <key>PATH</key><string>${esc(i.path)}</string>
     <key>ANTEVORO_HOME</key><string>${esc(i.home)}</string>
     <key>HOME</key><string>${esc(homedir())}</string>
+    <key>ELECTRON_RUN_AS_NODE</key><string>1</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -51,7 +59,7 @@ export function install(i: PlistInput): string {
   const path = plistPath();
   mkdirSync(join(homedir(), 'Library', 'LaunchAgents'), { recursive: true });
   if (existsSync(path)) { try { launchctl(['bootout', `${domain()}/${LABEL}`]); } catch { /* 没在跑 */ } }
-  writeFileSync(path, renderPlist(i));
+  writeFileSync(path, renderPlist({ ...i, path: servicePath(i.path) }));
   launchctl(['bootstrap', domain(), path]);
   return path;
 }

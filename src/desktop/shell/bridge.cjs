@@ -6,7 +6,8 @@ const path = require('node:path');
 // 壳和桥接进程之间的那条管道：拉起 node 跑 bridge/main.ts，一行一个 JSON。
 // 壳自己不读库、不连 daemon：它带的 Node 跑不了这份 TypeScript，也装不了原生的 sqlite 模块。
 
-const ROOT = path.resolve(__dirname, '../../..');
+// 打包后的应用里根目录是 Resources/app（壳的上一级），源码里是仓库根（shell 往上三级）
+const ROOT = process.env.ANTEVORO_ROOT ? path.resolve(process.env.ANTEVORO_ROOT) : path.resolve(__dirname, '../../..');
 const ENTRY = path.join(ROOT, 'src', 'desktop', 'bridge', 'main.ts');
 
 /** @param {{ onEvent: (e: unknown) => void }} opts */
@@ -27,7 +28,8 @@ function startBridge({ onEvent }) {
 
   const start = () => {
     const node = process.env.ANTEVORO_NODE || 'node';
-    const proc = spawn(node, ['--experimental-strip-types', ENTRY], { cwd: ROOT, env: process.env, stdio: ['pipe', 'pipe', 'inherit'] });
+    // 打包后 node 就是应用自己的可执行文件：Node 模式靠这个环境变量（对真正的 node 无影响）
+    const proc = spawn(node, ['--experimental-strip-types', ENTRY], { cwd: ROOT, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
     child = proc;
     if (proc.stdout) {
       createInterface({ input: proc.stdout }).on('line', (line) => {
