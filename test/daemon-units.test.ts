@@ -8,7 +8,7 @@ import { ScriptTriggers, errorFirst, type ScriptOutcome } from '../src/daemon/tr
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
-import { ensureStoreDefaults, ensureCodexFeatures, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
+import { ensureStoreDefaults, ensureCodexFeatures, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
 import { parseToml } from '../src/shared/toml.ts';
 import { validateBranchDelete, executeRecipe, parseRecipe } from '../src/daemon/landing/index.ts';
 import { applyReactions } from '../src/daemon/reactions.ts';
@@ -301,7 +301,10 @@ test('init：默认目标与两条系统触发器幂等；旧的 user-told 触�
   assert.equal(ensureStoreDefaults(store, guard, new Date()).firstRun, false);
   assert.ok(store.getGoal(DEFAULT_GOAL_ID));
   const ids = store.listTriggers().map((t) => t.id).sort();
-  assert.deepEqual(ids, [CONSOLIDATION_TRIGGER_ID, BOOTSTRAP_TRIGGER_ID].sort());
+  assert.deepEqual(ids, [CONSOLIDATION_TRIGGER_ID, BOOTSTRAP_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID].sort());
+  const deep = store.listTriggers().find((t) => t.id === DEEP_CONSOLIDATION_TRIGGER_ID)!;
+  assert.ok('every' in deep.when && deep.when.every === '7d');
+  assert.equal(new Date('every' in deep.when ? deep.when.anchor! : '').getDay(), 0, '每周深整理的锚点是周日');
   guard.set('consolidationAt', '04:45');
   ensureStoreDefaults(store, guard, new Date());
   const c = store.listTriggers().find((t) => t.id === CONSOLIDATION_TRIGGER_ID)!;

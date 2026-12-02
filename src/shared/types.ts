@@ -229,6 +229,8 @@ export interface MemoryEntry {
   archivedWhy: string | null;
   recallCount: number;
   lastRecalledAt: string | null;
+  volatile?: boolean;               // 会随时间变的事实（版本、依赖、配置）：整理时优先重核
+  verifiedAt?: string | null;       // 最近一次拿证据核对过它、当时仍成立的时刻
 }
 
 export type EpisodeKind = 'wake' | 'signal' | 'report' | 'reaction' | 'tool_call' | 'system' | 'edit';
@@ -305,7 +307,7 @@ export interface WakeRecord {
   ts: string;
   reason: unknown;
   urgent: boolean;
-  flags: { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean; userInitiated?: boolean };
+  flags: { bootstrap?: boolean; consolidation?: boolean; deep?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean; userInitiated?: boolean };
   selfNote: string | null;
   tokens: number | null;
   durationMs: number | null;

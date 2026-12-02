@@ -184,7 +184,9 @@ CREATE TABLE IF NOT EXISTS memory (
   archived_at TEXT,
   archived_why TEXT,
   recall_count INTEGER NOT NULL DEFAULT 0,
-  last_recalled_at TEXT
+  last_recalled_at TEXT,
+  volatile INTEGER NOT NULL DEFAULT 0,
+  verified_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_memory_status ON memory(status, layer);
 CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(id UNINDEXED, text, tags, tokenize='trigram');

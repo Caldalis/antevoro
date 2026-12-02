@@ -95,9 +95,25 @@ test('视图：渲染、用户改动被检测并记为经历、未收下前不�
   assert.match(readFileSync(join(dir, 'world.md'), 'utf8'), /换到 ~\/code/);
 });
 
+test('verify_memory：核对过仍成立的记下时刻；归档的不能核对；工具进清单', async () => {
+  const { ctx, store, memory } = setup();
+  const a = memory.remember({ layer: 'fact', text: '依赖是 pnpm 9', source: { type: 'observed' }, confidence: 0.7, volatile: true }, 'chief');
+  assert.ok(a.ok);
+  const m = store.getMemory((a as { id: string }).id)!;
+  assert.equal(m.volatile, true);
+  assert.equal(m.verifiedAt, null);
+  const r = await parse(call(ctx, 'verify_memory', { id: m.id, how: '重读 package.json 的 packageManager 字段' }));
+  assert.equal(r.ok, true);
+  assert.equal(store.getMemory(m.id)!.verifiedAt, '2026-10-27T10:00:00.000Z');
+  memory.forget(m.id, '不需要了');
+  const bad = await parse(call(ctx, 'verify_memory', { id: m.id, how: 'x' }));
+  assert.equal(bad.ok, false); assert.match(bad.rejected, /不能核对/);
+  assert.ok(CHIEF_TOOL_SPECS.some((s) => s.name === 'verify_memory'));
+});
+
 test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、审计', async () => {
   const { ctx, store } = setup();
-  assert.equal(CHIEF_TOOL_SPECS.length, 30);
+  assert.equal(CHIEF_TOOL_SPECS.length, 31);
   let r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', source: { type: 'web' } }));
   assert.equal(r.ok, true, '缺 confidence 不拒：按 0.6 记');
   assert.equal(store.getMemory((r as { id: string }).id)!.confidence, 0.6);

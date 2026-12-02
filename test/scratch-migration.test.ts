@@ -31,7 +31,7 @@ test('迁移 v15 → v16：旧手的数据与 verify_cmd、scale、base_sha 都�
   seed.close();
 
   const store = new Store(path);
-  assert.equal(store.raw().pragma('user_version', { simple: true }), 18);
+  assert.equal(store.raw().pragma('user_version', { simple: true }), 19);
   assert.match((store.raw().prepare(`SELECT sql FROM sqlite_master WHERE name='hands'`).get() as { sql: string }).sql, /'scratch'/);
   const old = store.getHand('hand-old')!;
   assert.equal(old.isolation, 'copy');

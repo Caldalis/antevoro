@@ -153,6 +153,40 @@ test('唤醒的原因归类', () => {
   assert.equal(wakeCause(w(['x'], {}, 'error')), '出错结束');
 });
 
+test('记忆的账：易过期的事实超过 14 天没核对才列，核对过的降噪；带引用的记忆附上原记录摘录', () => {
+  const { store } = fresh();
+  mem(store, 'mem-vol-old', { volatile: true, createdAt: ago(30 * D) });
+  mem(store, 'mem-vol-fresh', { volatile: true, createdAt: ago(30 * D), verifiedAt: ago(3 * D) });
+  mem(store, 'mem-vol-new', { volatile: true, createdAt: ago(2 * D) });
+  mem(store, 'mem-plain', { createdAt: ago(30 * D), confidence: 0.9 });
+  const handEp = store.appendEpisode({ ts: ago(1 * D), kind: 'report', refId: 'hand-1', text: '测试通过，依赖仍是 pnpm 9', meta: {} });
+  mem(store, 'mem-ev', { sourceRef: `ep-nope 与 ${handEp}`, verifiedAt: null });
+  mem(store, 'mem-ev-done', { sourceRef: handEp, verifiedAt: ago(1 * D) });
+
+  const r = reviewMemory(store, NOW);
+  assert.deepEqual(r.volatile.map((v) => v.id), ['mem-vol-old'], '核对过的不久、刚记的不久、非易过期的不算');
+  assert.equal(r.volatile[0]!.days, 30);
+  assert.equal(r.volatile[0]!.verifiedAt, null);
+  assert.ok(!r.stale.some((s) => s.id.startsWith('mem-vol')), '易过期的从"久没回想"里拿掉，不重复报');
+  assert.equal(r.evidence.length, 1, '近一个月核对过的不进证据摘录');
+  assert.equal(r.evidence[0]!.id, 'mem-ev');
+  assert.equal(r.evidence[0]!.ref, handEp, '引用串里第一个能在库里找到的记录：ep-不存在 跳过，落到真经历');
+  assert.match(r.evidence[0]!.note, /测试通过/);
+  assert.ok(r.lines.some((l) => l.startsWith('易过期、久没核对')) && r.lines.some((l) => l.startsWith('证据摘录')));
+  store.close();
+});
+
+test('一周深度整理的唤醒：带 consolidation 和 deep 两个标志，摘要写明整周与结构整理', () => {
+  const { store } = fresh();
+  const guard = new Guard(store);
+  const flags = { consolidation: true, deep: true } as const;
+  const text = renderDigest(store, { wakeId: 'wake-d', now: NOW, reasons: ['每周深度整理（每 7d）'], flags, attention: { state: 'away', idleMinutes: null }, guardCtx: guard.context(NOW, 'away'), guard: guard.values(), terminalAttached: false, workspace: new Workspace(['/tmp']) });
+  assert.match(text, /deep=true/);
+  assert.match(text, /这次还是每周的深度整理：范围拉到整周/);
+  assert.match(text, /pages\//);
+  store.close();
+});
+
 test('introspect 工具：只读，两本账可分开看，窗口有上限；整理摘要带两节', async () => {
   const { dir, store, memory } = fresh();
   mem(store, 'mem-a', { confidence: 0.5, createdAt: ago(40 * D) });

@@ -13,7 +13,7 @@ import { Tells, summarizeWake } from './tell.ts';
 import { announceOutage, clearOutage, announceBudgetStop, announceGiveUp } from './announce.ts';
 import { HEARTBEAT, CRUISE, SETTLED, isBuiltin } from './wakes.ts';
 import { usesLatch } from './triggers.ts';
-import { BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID } from './init.ts';
+import { BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID } from './init.ts';
 
 // 把叫醒心智的原因送到心智手里（architecture-v3 §4.3、§4.4）：门禁（停止、守卫、断线退避、网关）、排队、出错补跑、给等回音的人答复。
 // 主循环只管把这一拍到期的原因交过来；这里永不调模型，只决定此刻叫不叫、叫不醒的排到什么时候。
@@ -40,7 +40,7 @@ export interface WakerDeps {
 const PENDING_RECHECK_MS = 30 * 60_000;   // 排着队的原因被守卫挡下（安静时段、预算用完）：隔这么久再看
 const OFFLINE = /连不上，引擎一直在重连/;
 const TELL_WAITING = '用户在终端里等这次唤醒的结果（antevoro tell）：你做的每件事会逐条列给他，sleep 的 why 会原样显示给他。把你听懂了什么、接下来会怎样写在 why 里，写给他看；别让他久等，要花时间的事派手去做';
-const wholeRound = (trigger: string): boolean => trigger === CONSOLIDATION_TRIGGER_ID || trigger === BOOTSTRAP_TRIGGER_ID;
+const wholeRound = (trigger: string): boolean => trigger === CONSOLIDATION_TRIGGER_ID || trigger === DEEP_CONSOLIDATION_TRIGGER_ID || trigger === BOOTSTRAP_TRIGGER_ID;
 // 巡航和你停手到期时身体自己会重新算：出错了原样补跑只是再烧一遍
 const selfRenewing = (trigger: string): boolean => trigger === CRUISE.triggerId || trigger === SETTLED.triggerId;
 
@@ -111,10 +111,16 @@ export class Waker {
     this.d.log(`[daemon] gateway ${g.host}:${g.port} reachable again; ${n} waiting wake reasons released`);
   }
 
-  // 今天的每日整理成功过没有（本地日界）：去重用，免得排队和重启各补一次
+  // 今天的每日整理成功过没有（本地日界）：去重用，免得排队和重启各补一次。深整理是另一轮，不算
   private consolidatedToday(now: Date): boolean {
     const dayStart = startOfLocalDay(now).getTime();
-    return this.d.store.listWakes(200).some((w) => w.flags?.consolidation && w.endedWith === 'sleep' && new Date(w.ts).getTime() >= dayStart);
+    return this.d.store.listWakes(200).some((w) => w.flags?.consolidation && !w.flags?.deep && w.endedWith === 'sleep' && new Date(w.ts).getTime() >= dayStart);
+  }
+
+  // 近六天成功做过一次深整理：触发器重启补跑或时钟抖动时别连着做第二次
+  private deepDoneRecently(now: Date): boolean {
+    const since = now.getTime() - 6 * 86_400_000;
+    return this.d.store.listWakes(200).some((w) => w.flags?.deep && w.endedWith === 'sleep' && new Date(w.ts).getTime() >= since);
   }
 
   private markFired(triggerIds: string[], now: Date): void {
@@ -180,19 +186,29 @@ export class Waker {
         }
         const flags = {
           bootstrap: batch.triggers.includes(BOOTSTRAP_TRIGGER_ID),
-          consolidation: batch.triggers.includes(CONSOLIDATION_TRIGGER_ID),
+          consolidation: batch.triggers.includes(CONSOLIDATION_TRIGGER_ID) || batch.triggers.includes(DEEP_CONSOLIDATION_TRIGGER_ID),
+          deep: !batch.triggers.includes(CONSOLIDATION_TRIGGER_ID) && batch.triggers.includes(DEEP_CONSOLIDATION_TRIGGER_ID),
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
           cruise: batch.triggers.includes(CRUISE.triggerId) || batch.triggers.includes(SETTLED.triggerId),
           urgent,
           userInitiated: userInitiated(store, batch),
         };
-        // 整理去重：今天已经成功整理过一次，排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）。同一批里别的原因照常叫醒
-        if (flags.consolidation && this.consolidatedToday(now)) {
+        // 每日整理去重：今天已经成功整理过一次，排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）。同一批里别的原因照常叫醒。深整理是另一轮，不按这个跳过
+        if (flags.consolidation && !flags.deep && this.consolidatedToday(now)) {
           store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `今天的每日整理已经成功过，这次触发跳过：${batch.reasons.join('；').slice(0, 200)}`, meta: {} });
           const rest = this.pending.without(batch, CONSOLIDATION_TRIGGER_ID, now);
           if (!rest) continue;
           batch = rest;
           flags.consolidation = false;
+        }
+        // 深整理去重：近六天已经成功过一次就不再跑（重启、补跑可能重复触发）；同一批里别的原因照常叫醒
+        if (flags.deep && this.deepDoneRecently(now)) {
+          store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `本周的深度整理已经成功过，这次触发跳过：${batch.reasons.join('；').slice(0, 200)}`, meta: {} });
+          const rest = this.pending.without(batch, DEEP_CONSOLIDATION_TRIGGER_ID, now);
+          if (!rest) continue;
+          batch = rest;
+          flags.deep = false;
+          flags.consolidation = batch.triggers.includes(CONSOLIDATION_TRIGGER_ID);
         }
         // 整理和冷启动是整轮的事，不能并入醒着的 turn：等这次唤醒结束再起
         if (chief.awake && (flags.consolidation || flags.bootstrap)) {

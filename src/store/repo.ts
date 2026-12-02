@@ -9,7 +9,7 @@ import type {
 
 export interface WebCallRow { id: string; ts: string; byKind: 'chief' | 'hand'; byRef: string | null; kind: 'search' | 'fetch'; input: string; status: 'ok' | 'error' | 'rejected'; cached: boolean; detail: Record<string, unknown>; content: string | null; tokens: number; ms: number }
 
-const SCHEMA_VERSION = 18; // v18：hands.grants（一次放行）。   // v17：hands.origin（手是用户主动还是项目主动派的）；上一版 v16：hands.isolation 的 CHECK 加 scratch；上一版 v15：triggers.on_wake（触发器醒来时先取好的现场，D79）
+const SCHEMA_VERSION = 19; // v19：memory.volatile / verified_at（易过期的事实与核对时间）。   // v18：hands.grants（一次放行）。   // v17：hands.origin（手是用户主动还是项目主动派的）；上一版 v16：hands.isolation 的 CHECK 加 scratch；上一版 v15：triggers.on_wake（触发器醒来时先取好的现场，D79）
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
@@ -64,6 +64,10 @@ export class Store {
         if (version < 16) this.migrateV15();                                                     // v16：hands.isolation 的 CHECK 加 scratch
         if (version < 17) { this.addColumn('hands', 'origin', 'TEXT'); this.addColumn('hands', 'access', 'TEXT'); }                               // v17：手的来源
         if (version < 18) this.addColumn('hands', 'grants', 'TEXT');   // v18：一次放行
+        if (version < 19) {                                                                      // v19：易过期的事实与核对时间
+          this.addColumn('memory', 'volatile', 'INTEGER NOT NULL DEFAULT 0');
+          this.addColumn('memory', 'verified_at', 'TEXT');
+        }
       })();
     } finally {
       this.db.pragma('legacy_alter_table = OFF');
@@ -464,9 +468,9 @@ export class Store {
 
   insertMemory(m: MemoryEntry): void {
     this.db.prepare(`
-      INSERT INTO memory (id, layer, text, source_type, source_ref, confidence, by, goal_id, tags, status, supersedes, superseded_by, created_at, archived_at, archived_why, recall_count, last_recalled_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(m.id, m.layer, m.text, m.sourceType, m.sourceRef, m.confidence, m.by, m.goalId, JSON.stringify(m.tags), m.status, m.supersedes, m.supersededBy, m.createdAt, m.archivedAt, m.archivedWhy, m.recallCount, m.lastRecalledAt);
+      INSERT INTO memory (id, layer, text, source_type, source_ref, confidence, by, goal_id, tags, status, supersedes, superseded_by, created_at, archived_at, archived_why, recall_count, last_recalled_at, volatile, verified_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(m.id, m.layer, m.text, m.sourceType, m.sourceRef, m.confidence, m.by, m.goalId, JSON.stringify(m.tags), m.status, m.supersedes, m.supersededBy, m.createdAt, m.archivedAt, m.archivedWhy, m.recallCount, m.lastRecalledAt, m.volatile ? 1 : 0, m.verifiedAt ?? null);
     this.db.prepare('INSERT INTO memory_fts (id, text, tags) VALUES (?, ?, ?)').run(m.id, m.text, m.tags.join(' '));
   }
 
@@ -475,9 +479,12 @@ export class Store {
     return r ? this.rowToMemory(r) : null;
   }
 
-  updateMemory(id: string, patch: Partial<Pick<MemoryEntry, 'status' | 'supersededBy' | 'archivedAt' | 'archivedWhy' | 'recallCount' | 'lastRecalledAt'>>): void {
+  updateMemory(id: string, patch: Partial<Pick<MemoryEntry, 'status' | 'supersededBy' | 'archivedAt' | 'archivedWhy' | 'recallCount' | 'lastRecalledAt' | 'volatile' | 'verifiedAt'>>): void {
     const sets: string[] = []; const params: any[] = [];
-    for (const [k, v] of Object.entries(patch)) { sets.push(`${this.camelToSnake(k)} = ?`); params.push(this.serialize(v)); }
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === 'volatile') { sets.push('volatile = ?'); params.push(v ? 1 : 0); continue; }
+      sets.push(`${this.camelToSnake(k)} = ?`); params.push(this.serialize(v));
+    }
     if (!sets.length) return;
     params.push(id);
     this.db.prepare(`UPDATE memory SET ${sets.join(', ')} WHERE id = ?`).run(...params);
@@ -861,6 +868,7 @@ export class Store {
       id: r.id, layer: r.layer, text: r.text, sourceType: r.source_type, sourceRef: r.source_ref, confidence: r.confidence,
       by: r.by, goalId: r.goal_id, tags: JSON.parse(r.tags), status: r.status, supersedes: r.supersedes, supersededBy: r.superseded_by,
       createdAt: r.created_at, archivedAt: r.archived_at, archivedWhy: r.archived_why, recallCount: r.recall_count, lastRecalledAt: r.last_recalled_at,
+      volatile: !!r.volatile, verifiedAt: r.verified_at ?? null,
     };
   }
 

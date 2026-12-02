@@ -21,7 +21,7 @@ import { LOOK_LABEL, type LookKind } from './look.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
 
-export interface WakeFlags { bootstrap?: boolean; consolidation?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean; urgent?: boolean; userInitiated?: boolean }
+export interface WakeFlags { bootstrap?: boolean; consolidation?: boolean; deep?: boolean; rebuilt?: boolean; heartbeat?: boolean; cruise?: boolean; urgent?: boolean; userInitiated?: boolean }
 
 export interface DigestInput {
   wakeId: string;
@@ -60,13 +60,13 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const anchor = last?.endedWith === 'error' ? store.lastSettledWake(d.wakeId) : last;
   const since = last ? d.now.getTime() - new Date(last.ts).getTime() : null;
   L.push(`# 唤醒 ${d.wakeId}，${localTime(d.now)}${since !== null ? `，距上次 ${humanMs(since)}` : '，这是第一次唤醒'}`);
-  L.push(`标志：${['bootstrap', 'consolidation', 'rebuilt', 'heartbeat', 'cruise', 'urgent'].map((k) => `${k}=${!!(d.flags as Record<string, boolean | undefined>)[k]}`).join(' ')} terminalAttached=${d.terminalAttached}`);
+  L.push(`标志：${['bootstrap', 'consolidation', 'deep', 'rebuilt', 'heartbeat', 'cruise', 'urgent'].map((k) => `${k}=${!!(d.flags as Record<string, boolean | undefined>)[k]}`).join(' ')} terminalAttached=${d.terminalAttached}`);
   L.push(`工作区：${d.workspace.describe()}（仓库清单见下）`);
   L.push('');
   L.push('## 为什么醒');
   for (const r of d.reasons) L.push(`- ${r}`);
   if (d.flags.bootstrap) L.push('- 这是安装后第一次正式唤醒：你对这个用户一无所知，先了解再说话（章程"冷启动"一节）');
-  if (d.flags.consolidation) L.push('- 这是每日整理：回想今天的经历，压成事实与经验，标出矛盾，归档没用的，审视目标，核对下面"记忆的账"与"自省的账"，最后给明天的自己写交接（章程"整理"一节）');
+  if (d.flags.consolidation) L.push(`- 这是每日整理：回想今天的经历，压成事实与经验，标出矛盾，归档没用的，审视目标，核对下面"记忆的账"与"自省的账"，最后给明天的自己写交接（章程"整理"一节）${d.flags.deep ? '。这次还是每周的深度整理：范围拉到整周，先通读一遍 world.md 和 pages/ 下的主题页，修结构（该并的并、该拆的拆、该删的删），改写读起来已经不像索引的条目，再拿"证据摘录"逐条对照原文纠错' : ''}`);
   if (d.flags.rebuilt) L.push('- 你是重建的线程，没有之前的对话记忆：先 recall，世界模型在 world.md、known.md 里');
   if (d.flags.cruise) L.push(`- 这是巡航：身体主动叫醒你（隔了一段时间，或他刚停手），不是出了什么事。先想他此刻在做什么、离他最近你能备好的是什么；备好了端给他，确实没有就说清看过什么、试过什么。${CRUISE_SCOPE[d.attention.state]}`);
   if (d.flags.heartbeat) L.push('- 这是兜底心跳，不是"没事"：先看下面的现场，判断要不要准备什么；睡前至少留一条眼睛（一个信号触发器），或在 sleep 的 why 里说清为什么这次不需要');

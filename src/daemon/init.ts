@@ -19,6 +19,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 export const DEFAULT_GOAL_ID = 'goal-help';
 export const BOOTSTRAP_TRIGGER_ID = 'sys-bootstrap';
 export const CONSOLIDATION_TRIGGER_ID = 'sys-consolidation';
+export const DEEP_CONSOLIDATION_TRIGGER_ID = 'sys-consolidation-deep';
 
 export function ensureInitialized(home: string): void {
   for (const d of ['codex', 'memory', 'state', 'worktrees', 'sidecars', 'bin', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
@@ -259,10 +260,28 @@ export function ensureStoreDefaults(store: Store, guard: Guard, now: Date): { fi
       deliver: 'chief', coalesceMs: 0, cooldownMs: 12 * 3_600_000, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     });
   }
+  if (!triggers.some((t) => t.id === DEEP_CONSOLIDATION_TRIGGER_ID)) {
+    // 每周一次的深度整理（周日、晚于当日整理 3 小时）：范围拉到整周，通读视图修结构、对照证据纠错
+    const at = deepAnchor(nextLocalTime(guard.values().consolidationAt, now));
+    store.insertTrigger({
+      id: DEEP_CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: '每周深度整理：通读整个记忆，修结构、核证据、清矛盾', when: { every: '7d', anchor: at.toISOString() },
+      deliver: 'chief', coalesceMs: 0, cooldownMs: 3 * 24 * 3_600_000, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
+    });
+  }
   // 旧版手工插的触发器：user.told 现在是内建唤醒
   for (const t of triggers) if (t.id === 'user-told' || t.id === 'test-clock-wake') store.deleteTrigger(t.id);
   syncConsolidationTrigger(store, guard, now);
   return { firstRun };
+}
+
+// 每周深整理的锚点：下一个周日、每日整理之后 3 小时（当天已是周日的取下一周）
+function weeklyAnchor(daily: Date): Date {
+  const d = new Date(daily);
+  d.setDate(d.getDate() + ((7 - d.getDay()) % 7 || 7));
+  return d;
+}
+function deepAnchor(daily: Date): Date {
+  return weeklyAnchor(new Date(daily.getTime() + 3 * 3_600_000));
 }
 
 // 守卫的 consolidationAt 改了（用户或经条目），整理触发器的锚点跟着动
@@ -274,4 +293,6 @@ export function syncConsolidationTrigger(store: Store, guard: Guard, now: Date):
   const sameClock = have && have.getHours() === want.getHours() && have.getMinutes() === want.getMinutes();
   if (sameClock) return;
   store.updateTrigger(t.id, { when: { every: t.when.every, anchor: want.toISOString() } });
+  const deep = store.listTriggers().find((x) => x.id === DEEP_CONSOLIDATION_TRIGGER_ID);
+  if (deep && 'every' in deep.when) store.updateTrigger(deep.id, { when: { every: deep.when.every, anchor: deepAnchor(want).toISOString() } });
 }

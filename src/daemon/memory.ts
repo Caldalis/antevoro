@@ -44,6 +44,7 @@ export interface RememberInput {
   supersedes?: string | null;
   tags?: string[];
   goalId?: string | null;
+  volatile?: boolean;
 }
 
 export type Rejected = { ok: false; rejected: string };
@@ -141,10 +142,20 @@ export class Memory {
       tags: (input.tags ?? []).map((t) => String(t).trim()).filter(Boolean).slice(0, 8),
       status: 'active', supersedes: superseded, supersededBy: null, createdAt: now.toISOString(),
       archivedAt: null, archivedWhy: null, recallCount: 0, lastRecalledAt: null,
+      volatile: !!input.volatile, verifiedAt: null,
     });
     if (superseded) this.store.updateMemory(superseded, { status: 'superseded', supersededBy: id });
     this.markViewsDirty();
     return { ok: true, id, superseded };
+  }
+
+  // 拿证据核对过、当时仍成立：记下核对时刻，长久被核对的不会被当成可疑的反复报
+  verify(id: string, now: Date = new Date()): { ok: true } | Rejected {
+    const m = this.store.getMemory(id);
+    if (!m) return reject(`${id} 不存在`);
+    if (m.status !== 'active') return reject(`${id} 已是 ${m.status}，不能核对`);
+    this.store.updateMemory(id, { verifiedAt: now.toISOString() });
+    return { ok: true };
   }
 
   // ---- 遗忘：归档，不删 ----

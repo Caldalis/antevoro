@@ -2,7 +2,7 @@ import type { ToolDef } from './types.ts';
 import { obj, str, num, bool, arr, enumOf } from './types.ts';
 import { SOURCE_TYPES } from '../../shared/types.ts';
 
-// 记忆三件：回想、记住、遗忘（architecture-v3 §5.3）。校验在 Memory 类里，这里只做参数到调用的映射。
+// 记忆四件：回想、记住、核对、遗忘（architecture-v3 §5.3）。校验在 Memory 类里，这里只做参数到调用的映射。
 
 export const recall: ToolDef = {
   spec: {
@@ -30,7 +30,7 @@ export const recall: ToolDef = {
 export const remember: ToolDef = {
   spec: {
     type: 'function', name: 'remember',
-    description: '写一条事实或经验。来源类型和可信度（0 到 1）建议都带；缺了按推断处理、可信度封顶 0.7，不会拒。要修正旧的一条就填 supersedes，旧版本会被标记取代但保留。用户亲口说的建议 0.9 而不是 1，因为用户会改主意；网页和推断建议不超过 0.6。',
+    description: '写一条事实或经验。来源类型和可信度（0 到 1）建议都带；缺了按推断处理、可信度封顶 0.7，不会拒。要修正旧的一条就填 supersedes，旧版本会被标记取代但保留。用户亲口说的建议 0.9 而不是 1，因为用户会改主意；网页和推断建议不超过 0.6。会随时间变的事实（版本号、依赖、配置、别人正在做的事）把 volatile 设为 true：整理时身体会优先把它们列出来让你拿证据重核。',
     inputSchema: obj({
       layer: enumOf(['fact', 'experience'], 'fact 是关于用户和世界的判断；experience 是对这个用户什么有效'),
       text: str('一句到几句话，不超过 2000 字'),
@@ -39,14 +39,27 @@ export const remember: ToolDef = {
       supersedes: str('被这条取代的旧记忆 id'),
       tags: arr(str(''), '标签，第一个标签决定它在 world.md 里的小节'),
       goal_id: str('相关的目标 id'),
+      volatile: bool('会随时间变的事实：整理时优先重核'),
     }, ['layer', 'text']),
   },
   handle(a, ctx) {
     const r = ctx.memory.remember({
       layer: a.layer, text: a.text, source: { type: a.source?.type, ref: a.source?.ref ?? null }, confidence: a.confidence,
-      supersedes: a.supersedes ?? null, tags: a.tags ?? [], goalId: a.goal_id ?? null,
+      supersedes: a.supersedes ?? null, tags: a.tags ?? [], goalId: a.goal_id ?? null, volatile: a.volatile === true,
     }, 'chief', ctx.now());
     return r;
+  },
+};
+
+export const verifyMemory: ToolDef = {
+  spec: {
+    type: 'function', name: 'verify_memory',
+    description: '拿证据核对一条事实或经验，当时仍成立就调它：记下核对时刻，整理时就不会再把它当可疑的反复报。证据不成立就别调它：用 remember(supersedes) 记新的，或 forget 归档。',
+    inputSchema: obj({ id: str('记忆 id'), how: str('拿什么核对的，一句：重新读了哪个文件、派手查了什么、问了用户什么') }, ['id', 'how']),
+  },
+  handle(a, ctx) {
+    const r = ctx.memory.verify(a.id, ctx.now());
+    return r.ok ? { ok: true, id: a.id, how: a.how } : r;
   },
 };
 

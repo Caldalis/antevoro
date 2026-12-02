@@ -32,7 +32,7 @@ test('迁移 v1 → 现行：补列、reports 放宽、items 外键仍指向 rep
   const path = v1Db();
   const store = new Store(path);
   const raw = store.raw();
-  assert.equal(raw.pragma('user_version', { simple: true }), 18);
+  assert.equal(raw.pragma('user_version', { simple: true }), 19);
   const itemsSql = (raw.prepare(`SELECT sql FROM sqlite_master WHERE name='items'`).get() as { sql: string }).sql;
   assert.ok((raw.prepare(`PRAGMA table_info(items)`).all() as Array<{ name: string }>).some((c) => c.name === 'undone_at'), 'v4 补了 undone_at');
   assert.ok((raw.prepare(`PRAGMA table_info(hands)`).all() as Array<{ name: string }>).some((c) => c.name === 'verification'), 'v4 补了 hands.verification');
@@ -99,7 +99,7 @@ test('迁移 v12 → v13：旧条目的档位算已投、还开着的按之后�
   seed.close();
 
   const store = new Store(path);
-  assert.equal(store.raw().pragma('user_version', { simple: true }), 18);
+  assert.equal(store.raw().pragma('user_version', { simple: true }), 19);
   const open = store.getItem('i-open')!;
   assert.equal(open.delivered, 2); assert.equal(open.seenAt, '2026-11-02T09:00:00.000Z'); assert.equal(open.nudgedAt, '2026-11-01T00:00:00.000Z');
   assert.equal(store.getItem('i-unseen')!.seenAt, null, '发布之后没人看过收件箱');

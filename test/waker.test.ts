@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
-import { ensureStoreDefaults, CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
+import { ensureStoreDefaults, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
 import { Waker } from '../src/daemon/waker.ts';
 import type { WakeBatch } from '../src/daemon/pending.ts';
 import type { TellReply } from '../src/daemon/tell.ts';
@@ -246,5 +246,21 @@ test('引擎一直重连、网关确实连不上：给出打断的理由；这�
   assert.match(woken[1]!.reasons[1]!, /演示前提醒我/);
   finish('sleep');
   assert.equal(waker.waiting, 0);
+  store.close();
+});
+
+test('每周深整理：带 consolidation+deep 整轮跑；六天内再触发跳过，每日整理不受影响', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  await waker.process([batch(['每周深度整理（每 7d）'], [DEEP_CONSOLIDATION_TRIGGER_ID])], at(0));
+  assert.equal(woken.length, 1);
+  assert.equal(woken[0]!.flags.consolidation, true);
+  assert.equal(woken[0]!.flags.deep, true);
+  finish('sleep', 'ok');
+  await waker.process([batch(['每周深度整理（每 7d）'], [DEEP_CONSOLIDATION_TRIGGER_ID])], at(2 * MIN));
+  assert.equal(woken.length, 1, '六天内成功过，再触发跳过');
+  await waker.process([batch(['每日整理（每 1d）'], [CONSOLIDATION_TRIGGER_ID])], at(3 * MIN));
+  assert.equal(woken.length, 2);
+  assert.equal(woken[1]!.flags.consolidation, true);
+  assert.equal(woken[1]!.flags.deep, false, '每日整理不会被当成深整理');
   store.close();
 });
