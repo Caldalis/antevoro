@@ -47,7 +47,9 @@ You don't write prompts for it, and you don't babysit it. It stays quietly in th
 
 ## Installation
 
-Requires macOS, Node.js 24 or newer, pnpm, and [Codex CLI](https://github.com/openai/codex) (used to drive the model).
+**Install the app (recommended).** Download `Antevoro-0.0.1-arm64.dmg`, open it, and drag Antevoro into Applications. On first launch, right-click the app and choose Open — builds are ad-hoc signed until they are notarized. The app bundles its own runtime, the Codex CLI, and a precompiled perception helper, so no Node.js, pnpm, or Xcode Command Line Tools are needed.
+
+**From source.** Requires macOS, Node.js 24 or newer, pnpm, and [Codex CLI](https://github.com/openai/codex) (used to drive the model).
 
 ```bash
 pnpm install
@@ -61,13 +63,7 @@ ln -s "$PWD/bin/antevoro" ~/.local/bin/antevoro
 
 ## Getting Started
 
-Launch the desktop app:
-
-```bash
-antevoro desktop
-```
-
-On first launch it downloads the desktop runtime (~100 MB), which may take a moment. Then follow the three-step setup in the UI:
+Open Antevoro from Applications, or run `antevoro desktop` from source (the first source launch downloads the desktop runtime, ~100 MB). Then follow the three-step setup in the UI:
 
 1. Enter your model API key. It stays strictly on this machine.
 2. Choose workspaces: it only observes and works on repositories inside these directories.

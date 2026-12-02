@@ -47,7 +47,9 @@
 
 ## 安装
 
-需要 macOS、Node.js 24 或更新版本、pnpm，以及 [Codex CLI](https://github.com/openai/codex)（它用来驱动模型）。
+**装应用（推荐）。** 下载 `Antevoro-0.0.1-arm64.dmg`，打开后把 Antevoro 拖进「应用程序」。第一次打开时右键点它、选「打开」——公证之前是 ad-hoc 签名。应用自带运行环境、Codex CLI 和预编译好的感知助手，不需要装 Node.js、pnpm 或 Xcode 命令行工具。
+
+**从源码运行。** 需要 macOS、Node.js 24 或更新版本、pnpm，以及 [Codex CLI](https://github.com/openai/codex)（它用来驱动模型）。
 
 ```bash
 pnpm install
@@ -61,13 +63,7 @@ ln -s "$PWD/bin/antevoro" ~/.local/bin/antevoro
 
 ## 开始使用
 
-打开桌面端：
-
-```bash
-antevoro desktop
-```
-
-第一次打开会下载桌面运行时（约 100 MB），稍等一会儿。之后按界面上的三步走：
+从「应用程序」打开 Antevoro；从源码运行用 `antevoro desktop`（第一次打开会下载桌面运行时，约 100 MB）。之后按界面上的三步走：
 
 1. 填模型密钥。密钥只存在这台电脑上。
 2. 选工作区：它只看、只动这些目录里的仓库。
