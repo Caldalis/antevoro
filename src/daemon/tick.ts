@@ -451,7 +451,7 @@ export class Daemon {
     const dir = join(this.home, 'memory');
     let timer: NodeJS.Timeout | null = null;
     try {
-      this.memWatcher = watch(dir, () => {
+      this.memWatcher = watch(dir, { recursive: true }, () => {
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => this.ingestMemoryEdits(), 2000);
       });

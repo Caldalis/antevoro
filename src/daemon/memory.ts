@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { localTime } from '../shared/time.ts';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { MemoryEntry, MemoryLayer, SourceType, Episode, Goal, InboxItem } from '../shared/types.ts';
 import { SOURCE_TYPES } from '../shared/types.ts';
@@ -159,16 +159,26 @@ export class Memory {
     return { ok: true };
   }
 
-  // ---- 视图：渲染、用户改动检测（§3.5）----
+  // ---- 视图：索引、主题页、用户改动检测（§3.5）----
 
-  private viewPath(f: ViewFile): string { return join(this.memoryDir, f); }
+  private viewPath(f: string): string { return join(this.memoryDir, f); }
 
   markViewsDirty(): void { this.store.setChief('views_dirty', '1'); }
 
+  // 已经渲染过的主题页（相对路径）。用户没碰过的旧页面在重新渲染时删掉，碰过的等心智收下再删
+  private renderedPages(): string[] {
+    try {
+      const a = JSON.parse(this.store.getChief('view_pages') ?? '[]') as unknown;
+      return Array.isArray(a) ? a.filter((x): x is string => typeof x === 'string') : [];
+    } catch { return []; }
+  }
+
+  private viewFiles(): string[] { return ['world.md', 'known.md', ...this.renderedPages()]; }
+
   // 返回被用户改过、尚未被心智收下的视图。改动存进经历并由调用方发 memory.edited 信号。
-  detectUserEdits(now: Date = new Date()): Array<{ file: ViewFile; diff: string; episodeId: string }> {
-    const out: Array<{ file: ViewFile; diff: string; episodeId: string }> = [];
-    for (const f of VIEW_FILES) {
+  detectUserEdits(now: Date = new Date()): Array<{ file: string; diff: string; episodeId: string }> {
+    const out: Array<{ file: string; diff: string; episodeId: string }> = [];
+    for (const f of this.viewFiles()) {
       const path = this.viewPath(f);
       if (!existsSync(path)) continue;
       const current = readFileSync(path, 'utf8');
@@ -189,24 +199,36 @@ export class Memory {
 
   // 心智处理过一次唤醒之后调：清掉"等心智收下"的标记，允许重新渲染
   ackUserEdits(): void {
-    for (const f of VIEW_FILES) this.store.setChief(`view_pending:${f}`, null);
+    for (const f of this.viewFiles()) this.store.setChief(`view_pending:${f}`, null);
   }
 
   // 没有未收下的用户改动、且内容有变化时才写文件
-  renderViews(now: Date = new Date()): ViewFile[] {
-    const written: ViewFile[] = [];
-    const texts: Record<ViewFile, string> = { 'world.md': this.renderWorld(now), 'known.md': this.renderKnown(now) };
-    for (const f of VIEW_FILES) {
+  renderViews(now: Date = new Date()): string[] {
+    const texts = this.renderAll(now);
+    const written: string[] = [];
+    for (const [f, text] of texts) {
       if (this.store.getChief(`view_pending:${f}`)) continue;
       const path = this.viewPath(f);
-      const text = texts[f];
       const h = sha(text);
       if (existsSync(path) && this.store.getChief(`view_hash:${f}`) === h && sha(readFileSync(path, 'utf8')) === h) continue;
+      mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, text);
       this.store.setChief(`view_hash:${f}`, h);
       this.store.setChief(`view_text:${f}`, text);
       written.push(f);
     }
+    // 主题没了：删掉我们渲染过、用户没动过的旧页；用户动过的等收下后再删
+    const prev = this.renderedPages();
+    const next = [...texts.keys()].filter((f) => f.startsWith(`${PAGE_DIR}/`));
+    const keepPending: string[] = [];
+    for (const f of prev) {
+      if (next.includes(f)) continue;
+      if (this.store.getChief(`view_pending:${f}`)) { keepPending.push(f); continue; }
+      rmSync(this.viewPath(f), { force: true });
+      this.store.setChief(`view_hash:${f}`, null);
+      this.store.setChief(`view_text:${f}`, null);
+    }
+    this.store.setChief('view_pages', JSON.stringify([...next, ...keepPending]));
     this.store.setChief('views_dirty', null);
     return written;
   }
@@ -218,42 +240,210 @@ export class Memory {
   }
 
   // 某一刻的视图文本（回放用）：那时还活着的记忆、那时之前的反应；不写文件
-  renderViewsAsOf(at: Date): Record<ViewFile, string> {
-    return { 'world.md': this.renderWorld(at, at.toISOString()), 'known.md': this.renderKnown(at, at.toISOString()) };
+  renderViewsAsOf(at: Date): Record<string, string> & { 'world.md': string; 'known.md': string } {
+    const all = this.renderAll(at, at.toISOString());
+    return {
+      'world.md': all.get('world.md')!,
+      'known.md': all.get('known.md')!,
+      ...Object.fromEntries([...all].filter(([f]) => f !== 'world.md' && f !== 'known.md')),
+    };
   }
 
-  private renderWorld(now: Date, asOf: string | null = null): string {
-    const facts = asOf ? this.store.listMemory({ layer: 'fact', status: ['active', 'superseded', 'archived'] }).filter((m) => statusAsOf(this.store, m, asOf) === 'active') : this.store.listMemory({ layer: 'fact', status: ['active'] });
-    const sections = new Map<string, MemoryEntry[]>();
-    for (const m of facts) {
-      const sec = m.tags[0] ?? '其他';
-      if (!sections.has(sec)) sections.set(sec, []);
-      sections.get(sec)!.push(m);
+  // 摘要里的记忆索引：顶层小，细节在主题页和 recall 里
+  index(): MemoryIndex {
+    const facts = this.store.listMemory({ layer: 'fact', status: ['active'] });
+    const exps = this.store.listMemory({ layer: 'experience', status: ['active'] });
+    const counts = new Map<string, { facts: number; experiences: number }>();
+    const add = (tag: string, layer: 'facts' | 'experiences') => {
+      const c = counts.get(tag) ?? { facts: 0, experiences: 0 };
+      c[layer]++; counts.set(tag, c);
+    };
+    for (const m of facts) add(sectionOf(m), 'facts');
+    for (const m of exps) add(sectionOf(m), 'experiences');
+    const sections = [...counts.entries()].map(([tag, c]) => ({ tag, ...c }))
+      .sort((a, b) => b.facts + b.experiences - (a.facts + a.experiences) || a.tag.localeCompare(b.tag, 'zh'));
+    return { facts: facts.length, experiences: exps.length, core: pickCore(facts).slice(0, 5), sections };
+  }
+
+  private renderAll(now: Date, asOf: string | null = null): Map<string, string> {
+    const { facts, exps } = this.loadActive(asOf);
+    const pages = pageNames(neededPageTags(facts, exps));
+    const out = new Map<string, string>();
+    out.set('world.md', this.renderWorld(now, facts, pages));
+    out.set('known.md', this.renderKnown(now, exps, pages));
+    for (const [tag, page] of pages) {
+      const f = facts.filter((m) => tagsOf(m).includes(tag));
+      const e = exps.filter((m) => tagsOf(m).includes(tag));
+      if (f.length || e.length) out.set(page, this.renderPage(tag, now, f, e, pages));
     }
+    return out;
+  }
+
+  private loadActive(asOf: string | null): { facts: MemoryEntry[]; exps: MemoryEntry[] } {
+    const load = (layer: MemoryLayer) => {
+      const rows = asOf
+        ? this.store.listMemory({ layer, status: ['active', 'superseded', 'archived'] }).filter((m) => statusAsOf(this.store, m, asOf) === 'active')
+        : this.store.listMemory({ layer, status: ['active'] });
+      return rows;
+    };
+    return { facts: load('fact'), exps: load('experience') };
+  }
+
+  private factLine(m: MemoryEntry, pages: Map<string, string>): string {
+    const mark = m.sourceType === 'user_said' || m.sourceType === 'user_edited' ? '' : ' ⚑';
+    const page = pages.get(sectionOf(m));
+    return `- ${m.text}${mark} （${m.sourceType} ${m.confidence}，${m.id}${page ? `，[主题页](${page})` : ''}）`;
+  }
+
+  private renderWorld(now: Date, facts: MemoryEntry[], pages: Map<string, string>): string {
     const L = [this.header('world.md：我对你的世界的理解', now)];
-    if (!facts.length) L.push('\n（还没有事实。冷启动之后这里会有内容。）\n');
-    for (const [sec, ms] of [...sections.entries()].sort((a, b) => a[0].localeCompare(b[0], 'zh'))) {
-      L.push(`\n## ${sec}\n`);
-      for (const m of ms) L.push(`- ${m.text}${m.sourceType === 'user_said' || m.sourceType === 'user_edited' ? '' : ' ⚑'} （${m.sourceType} ${m.confidence}，${m.id}）`);
+    L.push('> 这是索引：核心事实在「核心」，每个主题只列几条；完整内容在 pages/ 下按主题分页，或者用 recall 查具体条目。\n');
+    if (pages.size) L.push(`主题页：${[...pages.entries()].slice(0, 24).map(([tag, page]) => `[${tag}](${page})`).join('、')}${pages.size > 24 ? ` …共 ${pages.size} 个` : ''}\n`);
+    const core = pickCore(facts);
+    if (core.length) {
+      L.push('\n## 核心\n');
+      for (const m of sortedEntries(core)) L.push(this.factLine(m, pages));
+    }
+    const sections = groupBySection(facts);
+    L.push(`\n## 主题（${sections.size}）\n`);
+    if (!facts.length) L.push('（还没有事实。冷启动之后这里会有内容。）');
+    for (const [sec, ms] of sortGroups(sections)) {
+      const page = pages.get(sec);
+      if (ms.length <= SECTION_INLINE || !page) {
+        L.push(`\n### ${sec}\n`);
+        for (const m of sortedEntries(ms)) L.push(this.factLine(m, pages));
+      } else {
+        L.push(`\n### [${sec}](${page})（${ms.length} 条）\n`);
+        for (const m of sortedEntries(ms).slice(0, SECTION_TOP)) L.push(this.factLine(m, pages));
+        L.push(`- …还有 ${ms.length - SECTION_TOP} 条，见 [主题页](${page})，或 recall 查「${sec}」`);
+      }
     }
     L.push('\n⚑ 标记的来自观察、手、网页或推断，不是你亲口说的。\n');
     return L.join('\n');
   }
 
-  private renderKnown(now: Date, asOf: string | null = null): string {
-    const exps = asOf ? this.store.listMemory({ layer: 'experience', status: ['active', 'superseded', 'archived'] }).filter((m) => statusAsOf(this.store, m, asOf) === 'active') : this.store.listMemory({ layer: 'experience', status: ['active'] });
+  private renderKnown(now: Date, exps: MemoryEntry[], pages: Map<string, string>): string {
     const L = [this.header('known.md：什么对你有效', now)];
-    L.push('\n## 经验\n');
+    const sections = groupBySection(exps);
+    L.push(`\n## 经验（${exps.length} 条）\n`);
     if (!exps.length) L.push('（还没有经验。）');
-    for (const m of exps) L.push(`- ${m.text} （${m.sourceType} ${m.confidence}，${m.id}）`);
+    for (const [sec, ms] of sortGroups(sections)) {
+      if (sections.size > 1) L.push(`\n### ${sec}\n`);
+      for (const m of sortedEntries(ms)) L.push(this.factLine(m, pages));
+    }
     const since = new Date(now.getTime() - 30 * 86_400_000).toISOString();
-    const reacted = this.store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') >= since && (!asOf || (i.reactedAt ?? '') <= asOf)).slice(0, 40);
+    const reacted = this.store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') >= since).slice(0, 40);
     L.push('\n## 最近 30 天你的反应\n');
     if (!reacted.length) L.push('（无）');
     for (const i of reacted) L.push(`- ${(i.reactedAt ?? '').slice(0, 10)} ${i.reaction} 「${i.title.slice(0, 60)}」`);
     L.push('');
     return L.join('\n');
   }
+
+  private renderPage(tag: string, now: Date, facts: MemoryEntry[], exps: MemoryEntry[], pages: Map<string, string>): string {
+    const L = [this.header(`主题：${tag}`, now)];
+    L.push(`> world.md 索引里「${tag}」的完整内容。\n`);
+    L.push(`\n## 事实（${facts.length}）\n`);
+    if (!facts.length) L.push('（无）');
+    for (const m of sortedEntries(facts)) L.push(this.factLine(m, pages));
+    L.push(`\n## 经验（${exps.length}）\n`);
+    if (!exps.length) L.push('（无）');
+    for (const m of sortedEntries(exps)) L.push(this.factLine(m, pages));
+    const related = relatedTags([...facts, ...exps], tag, pages);
+    if (related.length) {
+      L.push('\n## 相关主题\n');
+      for (const r of related) L.push(`- [${r.tag}](${pages.get(r.tag)})（一起出现 ${r.n} 次）`);
+    }
+    const goals = relatedGoals(this.store, [...facts, ...exps]);
+    if (goals.length) {
+      L.push('\n## 相关目标\n');
+      for (const g of goals) L.push(`- ${describeGoal(g)}`);
+    }
+    L.push('');
+    return L.join('\n');
+  }
+}
+
+export interface MemoryIndex {
+  facts: number;
+  experiences: number;
+  core: MemoryEntry[];
+  sections: Array<{ tag: string; facts: number; experiences: number }>;
+}
+
+const PAGE_DIR = 'pages';
+const SECTION_INLINE = 5;
+const SECTION_TOP = 3;
+const CORE_LIMIT = 12;
+
+const tagsOf = (m: MemoryEntry): string[] => (m.tags.length ? m.tags : ['其他']);
+const sectionOf = (m: MemoryEntry): string => tagsOf(m)[0]!;
+
+function sortedEntries(ms: MemoryEntry[]): MemoryEntry[] {
+  return [...ms].sort((a, b) => b.confidence - a.confidence || b.recallCount - a.recallCount || b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
+}
+
+function pickCore(facts: MemoryEntry[]): MemoryEntry[] {
+  return sortedEntries(facts.filter((m) => m.tags.includes('核心') || ((m.sourceType === 'user_said' || m.sourceType === 'user_edited') && m.confidence >= 0.8))).slice(0, CORE_LIMIT);
+}
+
+function groupBySection(ms: MemoryEntry[]): Map<string, MemoryEntry[]> {
+  const out = new Map<string, MemoryEntry[]>();
+  for (const m of ms) {
+    const t = sectionOf(m);
+    if (!out.has(t)) out.set(t, []);
+    out.get(t)!.push(m);
+  }
+  return out;
+}
+
+function sortGroups(groups: Map<string, MemoryEntry[]>): Array<[string, MemoryEntry[]]> {
+  return [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0], 'zh'));
+}
+
+// 主题页只为"长大"的主题或跨多条的主题建：小主题留在 world.md 里，避免一页一条的碎片
+function neededPageTags(facts: MemoryEntry[], exps: MemoryEntry[]): string[] {
+  const count = new Map<string, number>();
+  const sectionCount = new Map<string, number>();
+  for (const m of [...facts, ...exps]) {
+    for (const t of tagsOf(m)) count.set(t, (count.get(t) ?? 0) + 1);
+    const s = sectionOf(m);
+    sectionCount.set(s, (sectionCount.get(s) ?? 0) + 1);
+  }
+  return [...count.keys()].filter((t) => (sectionCount.get(t) ?? 0) > SECTION_INLINE || (count.get(t) ?? 0) >= 2).sort((a, b) => a.localeCompare(b, 'zh'));
+}
+
+function sanitizeTag(s: string): string {
+  return s.trim().replace(/[\/\\:：]+/g, '-').replace(/\s+/g, '-').replace(/[^\p{L}\p{N}._-]/gu, '').replace(/^\.+/, '').slice(0, 60);
+}
+
+function pageNames(tags: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const used = new Set<string>();
+  for (const tag of [...new Set(tags)].sort((a, b) => a.localeCompare(b, 'zh'))) {
+    const base = sanitizeTag(tag) || '其他';
+    let name = base;
+    if (used.has(name)) name = `${base}-${sha(tag).slice(0, 6)}`;
+    while (used.has(name)) name = `${base}-${sha(`${tag}:${name}`).slice(0, 6)}`;
+    used.add(name);
+    out.set(tag, `${PAGE_DIR}/${name}.md`);
+  }
+  return out;
+}
+
+function relatedTags(ms: MemoryEntry[], tag: string, pages: Map<string, string>): Array<{ tag: string; n: number }> {
+  const count = new Map<string, number>();
+  for (const m of ms) for (const t of tagsOf(m)) if (t !== tag) count.set(t, (count.get(t) ?? 0) + 1);
+  return [...count.entries()]
+    .filter(([t]) => pages.has(t))
+    .map(([t, n]) => ({ tag: t, n }))
+    .sort((a, b) => b.n - a.n || a.tag.localeCompare(b.tag, 'zh'))
+    .slice(0, 8);
+}
+
+function relatedGoals(store: Store, ms: MemoryEntry[]): Goal[] {
+  const ids = [...new Set(ms.map((m) => m.goalId).filter((x): x is string => !!x))].slice(0, 6);
+  return ids.map((id) => store.getGoal(id)).filter((g): g is Goal => !!g);
 }
 
 export function describeGoal(g: Goal): string {

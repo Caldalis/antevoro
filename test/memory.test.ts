@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
@@ -89,7 +89,7 @@ test('视图：渲染、用户改动被检测并记为经历、未收下前不�
   assert.equal(memory.detectUserEdits().length, 0, '同一版改动只记一次');
   assert.equal(store.getEpisode(edits[0]!.episodeId)!.kind, 'edit');
   memory.remember({ layer: 'fact', text: '用户换到 ~/code 了', source: { type: 'user_edited', ref: edits[0]!.episodeId }, confidence: 0.9, tags: ['环境'] }, 'chief');
-  assert.deepEqual(memory.renderViews(), [], '用户改过的 world.md 在收下前不覆盖；known.md 没变不重写');
+  assert.deepEqual(memory.renderViews(), ['pages/环境.md'], '用户改过的 world.md 在收下前不覆盖；known.md 没变不重写；环境的第二条事实让主题页出现');
   memory.ackUserEdits();
   assert.deepEqual(memory.renderViews(), ['world.md']);
   assert.match(readFileSync(join(dir, 'world.md'), 'utf8'), /换到 ~\/code/);
@@ -147,5 +147,55 @@ test('视图：用户改过的 world.md 在 detectUserEdits 收下之前不会�
   memory.ackUserEdits();
   memory.renderViews();
   assert.doesNotMatch(readFileSync(path, 'utf8'), /我改的/, '心智处理过一次之后按库重新渲染');
+  store.close();
+});
+
+test('视图：主题长大后 world.md 只留核心与几条，完整内容进 pages/，带相关主题和目标的链接', () => {
+  const { memory, store, dir } = setup();
+  const now = new Date('2026-10-27T10:00:00Z');
+  store.insertGoal({
+    id: 'goal-1', kind: 'small', by: 'chief', statement: '把依赖保持在最新', hypothesis: 'h', serves: [], tags: [], dependsOn: [], roots: [],
+    state: 'trial', priority: 50, budgetTokens: 1, authority: {} as never, record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 },
+    history: [], createdAt: now.toISOString(), trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: null,
+  });
+  for (let i = 0; i < 6; i++) {
+    memory.remember({ layer: 'fact', text: `项目事实 ${i}`, source: { type: 'observed', ref: 'hand-1' }, confidence: 0.5 + i * 0.05, tags: ['项目', i % 2 ? '环境' : '依赖'], goalId: 'goal-1' }, 'chief', now);
+  }
+  memory.remember({ layer: 'fact', text: '用户要求测试永远绿', source: { type: 'user_said' }, confidence: 0.9, tags: ['偏好'] }, 'chief', now);
+  memory.renderViews();
+  const world = readFileSync(join(dir, 'world.md'), 'utf8');
+  assert.match(world, /## 核心\n\n- 用户要求测试永远绿/);
+  assert.match(world, /### \[项目\]\(pages\/项目\.md\)（6 条）/);
+  assert.match(world, /…还有 3 条/);
+  assert.equal((world.match(/项目事实/g) ?? []).length, 3, '索引里只留三条，完整在页面里');
+  const page = readFileSync(join(dir, 'pages', '项目.md'), 'utf8');
+  for (let i = 0; i < 6; i++) assert.match(page, new RegExp(`项目事实 ${i}`));
+  assert.match(page, /## 相关主题\n\n- \[环境\]\(pages\/环境\.md\)（一起出现 3 次）/);
+  assert.match(page, /## 相关目标\n\n- goal-1 \[small, trial, by chief\] 把依赖保持在最新/);
+  store.close();
+});
+
+test('视图：主题页也能改，收下前不覆盖；主题没了页面会删', () => {
+  const { memory, store, dir } = setup();
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const r = memory.remember({ layer: 'fact', text: `事实 ${i}`, source: { type: 'observed' }, confidence: 0.6, tags: ['项目'] }, 'chief');
+    if (r.ok) ids.push(r.id);
+  }
+  memory.renderViews();
+  const pagePath = join(dir, 'pages', '项目.md');
+  assert.ok(existsSync(pagePath));
+  writeFileSync(pagePath, readFileSync(pagePath, 'utf8') + '\n- 用户手写的一条\n');
+  const edits = memory.detectUserEdits();
+  assert.equal(edits.length, 1);
+  assert.equal(edits[0]!.file, 'pages/项目.md');
+  memory.renderViews();
+  assert.match(readFileSync(pagePath, 'utf8'), /用户手写的一条/, '收下前不覆盖');
+  memory.ackUserEdits();
+  memory.renderViews();
+  assert.doesNotMatch(readFileSync(pagePath, 'utf8'), /用户手写的一条/, '收下后按库重渲染');
+  for (const id of ids) memory.forget(id, '不需要了');
+  memory.renderViews();
+  assert.equal(existsSync(pagePath), false, '主题没了，页面删掉');
   store.close();
 });

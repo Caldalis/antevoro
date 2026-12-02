@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { AppServer } from '../../codex/appserver.ts';
 import type { DynamicToolCallParams } from '../../codex/types.ts';
 import type { Store } from '../../store/repo.ts';
@@ -173,7 +173,11 @@ export class Replay {
     const dir = join(this.d.wakesDir, wake.id, 'memory-asof');
     mkdirSync(dir, { recursive: true });
     const views = this.d.memory.renderViewsAsOf(new Date(wake.ts));
-    for (const [f, text] of Object.entries(views)) writeFileSync(join(dir, f), text);
+    for (const [f, text] of Object.entries(views)) {
+      const p = join(dir, f);
+      mkdirSync(dirname(p), { recursive: true });
+      writeFileSync(p, text);
+    }
     writeFileSync(join(dir, 'charter.md'), charter);
     return dir;
   }
