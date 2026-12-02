@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { permissionFlags, scrubEnv, type HandPermissions } from '../../codex/permissions.ts';
 import { ENV_EXCLUDE, handEnv, secretPaths } from '../worktree.ts';
+import { codexBin } from '../../shared/codex-bin.ts';
 import type { ShellRecipe, ShellUndo, LandResult, UndoResult } from './types.ts';
 import type { Workspace } from '../workspace.ts';
 
@@ -50,7 +51,7 @@ export function codexShellRunner(codexHome: string, repos: () => string[]): Shel
     const args = ['sandbox', '-C', cwd, ...permissionFlags(p), '-P', 'hand', '--', '/bin/zsh', '-c', cmd];
     const t0 = Date.now();
     try {
-      const { stdout, stderr } = await execFileP('codex', args, { cwd, env: { ...scrubEnv(process.env, p.envExclude), ...handEnv(), CODEX_HOME: codexHome }, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+      const { stdout, stderr } = await execFileP(codexBin(), args, { cwd, env: { ...scrubEnv(process.env, p.envExclude), ...handEnv(), CODEX_HOME: codexHome }, timeout: TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
       return { exitCode: 0, stdout, stderr, durationMs: Date.now() - t0, timedOut: false };
     } catch (e) {
       const err = e as { code?: number | string; killed?: boolean; stdout?: string; stderr?: string };

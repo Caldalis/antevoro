@@ -1,8 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { tmp } from './support/tmp.ts';
 import { renderPlist, servicePath } from '../src/daemon/launchd.ts';
+import { codexBin } from '../src/shared/codex-bin.ts';
+import { useBundledHelper } from '../src/daemon/perception.ts';
 
 // 打包后的应用（Antevoro.app）：同一份可执行文件既是桌面壳，也是跑 TypeScript 的 node。
 // 这里锁住三件打包依赖的事实：桥接进程的根目录、常驻服务的 PATH、plist 里的 Node 模式标记。
@@ -24,6 +29,30 @@ test('常驻服务的 PATH：补上 homebrew 两个目录，已有的不重复',
   assert.equal(servicePath('/usr/bin:/bin'), '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin');
   assert.equal(servicePath('/opt/homebrew/bin:/usr/bin'), '/opt/homebrew/bin:/usr/local/bin:/usr/bin');
   assert.equal(servicePath(''), '/opt/homebrew/bin:/usr/local/bin');
+});
+
+test('codex 二进制的查找：ANTEVORO_CODEX 优先，其次包内自带的，都没有才用 PATH 里的', () => {
+  const dir = tmp('codex-bin');
+  const bundled = join(dir, 'codex');
+  writeFileSync(bundled, 'bin');
+  assert.equal(codexBin({ ANTEVORO_CODEX: '/opt/other/codex' }, bundled), '/opt/other/codex');
+  assert.equal(codexBin({}, bundled), bundled);
+  assert.equal(codexBin({}, join(dir, 'nope')), 'codex');
+});
+
+test('打包时预编译的感知助手：哈希对得上就拷到 ~/.antevoro/bin，不再调 swiftc', () => {
+  const dir = tmp('helper-bundle');
+  const bundled = join(dir, 'bundled-helper');
+  writeFileSync(bundled, 'binary');
+  writeFileSync(`${bundled}.hash`, 'abc123\n');
+  const dest = join(dir, 'home', 'bin', 'antevoro-perception');
+  mkdirSync(dirname(dest), { recursive: true });
+  assert.equal(useBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest, destStamp: `${dest}.hash`, hash: 'abc123' }), true);
+  assert.equal(readFileSync(dest, 'utf8'), 'binary', '拷过来的就是那份二进制');
+  assert.equal(readFileSync(`${dest}.hash`, 'utf8').trim(), 'abc123', '哈希一并写上，之后不再重拷');
+  assert.equal(useBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest, destStamp: `${dest}.hash`, hash: 'other' }), false, '源码变过（哈希对不上）不用旧的');
+  assert.equal(useBundledHelper({ bundled: join(dir, 'missing'), bundledStamp: join(dir, 'missing.hash'), dest, destStamp: `${dest}.hash`, hash: 'abc123' }), false, '没预编译就照旧走编译');
+  assert.ok(existsSync(dest));
 });
 
 test('plist：带上 Node 模式标记，打包后同一份可执行文件也能被 launchd 当 node 拉起', () => {

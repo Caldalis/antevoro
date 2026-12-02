@@ -8,6 +8,7 @@ import type { JsonValue } from '../codex/types.ts';
 import type { Changes } from './risk.ts';
 import type { HandScale } from '../shared/types.ts';
 import { ANTEVORO_HOME } from '../shared/config.ts';
+import { codexBin } from '../shared/codex-bin.ts';
 
 const execFileP = promisify(execFile);
 
@@ -18,7 +19,7 @@ export async function installDeps(path: string, perms: HandPermissions, codexHom
   const args = ['sandbox', '-C', path, ...permissionFlags(perms), '-P', 'hand', '--', 'pnpm', 'install', '--frozen-lockfile', '--prefer-offline', ...(root ? ['--store-dir', root] : [])];
   const t0 = Date.now();
   try {
-    await execFileP('codex', args, { cwd: path, env: { ...scrubEnv(process.env, perms.envExclude), ...handEnv(), CODEX_HOME: codexHome }, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+    await execFileP(codexBin(), args, { cwd: path, env: { ...scrubEnv(process.env, perms.envExclude), ...handEnv(), CODEX_HOME: codexHome }, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
     return `依赖已按 pnpm-lock.yaml 装好（${Math.round((Date.now() - t0) / 1000)} 秒），node_modules 就绪。`;
   } catch (e) {
     const err = e as { stdout?: string; stderr?: string; message?: string };

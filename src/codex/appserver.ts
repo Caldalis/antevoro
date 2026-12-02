@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import type {
   ThreadStartParams, ThreadStartResponse, ThreadResumeParams, ThreadForkParams, TurnStartParams, TurnStartResponse,
 } from './types.ts';
+import { codexBin } from '../shared/codex-bin.ts';
 
 // codex app-server 的 stdio 客户端：一行一条 JSON-RPC。daemon 是它唯一的客户端（architecture-v3 §1、§9）。
 // 三类消息：我们发的请求及其响应；服务端通知（无 id）；服务端请求（有 method 有 id，必须应答，如 item/tool/call）。
@@ -39,7 +40,7 @@ export class AppServer extends EventEmitter {
   async start(): Promise<void> {
     const args = ['app-server'];
     for (const [k, v] of Object.entries(this.opts.configOverrides ?? {})) args.push('-c', `${k}=${v}`);
-    const proc = spawn('codex', args, {
+    const proc = spawn(codexBin(), args, {
       env: { ...(this.opts.env ?? process.env), CODEX_HOME: this.opts.codexHome },
       stdio: ['pipe', 'pipe', 'pipe'],
     });

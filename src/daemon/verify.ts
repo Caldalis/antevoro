@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { permissionFlags, scrubEnv, type HandPermissions } from '../codex/permissions.ts';
 import { handEnv } from './worktree.ts';
+import { codexBin } from '../shared/codex-bin.ts';
 
 const execFileP = promisify(execFile);
 
@@ -91,7 +92,7 @@ export async function runVerification(dir: string, command: string[], perms: Han
   const args = ['sandbox', '-C', dir, ...permissionFlags(perms), '-P', 'hand', '--', ...command];
   const env = { ...scrubEnv(process.env, perms.envExclude), ...handEnv(), CODEX_HOME: codexHome, CI: '1' };
   try {
-    const { stdout, stderr } = await execFileP('codex', args, { cwd: dir, env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout, stderr } = await execFileP(codexBin(), args, { cwd: dir, env, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 });
     return { command: command.join(' '), ok: true, exitCode: 0, durationMs: Date.now() - t0, tail: tailOf(stdout, stderr), ranAt: new Date().toISOString(), limited: null };
   } catch (e) {
     const err = e as { code?: number | string; killed?: boolean; stdout?: string; stderr?: string; message?: string };

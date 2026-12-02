@@ -6,6 +6,7 @@ import type { Trigger } from '../shared/types.ts';
 import { permissionFlags } from '../codex/permissions.ts';
 import { ENV_EXCLUDE, handEnv, secretPaths } from './worktree.ts';
 import { isLive, parseDuration } from './triggers.ts';
+import { codexBin } from '../shared/codex-bin.ts';
 
 const execFileP = promisify(execFile);
 
@@ -83,7 +84,7 @@ export async function runTriggerScript(path: string, codexHome: string, repos: s
   const args = ['sandbox', '-C', dirname(path), ...permissionFlags(perms), '-P', 'hand', '--', process.execPath, '--experimental-strip-types', path];
   let stdout = '';
   try {
-    const r = await execFileP('codex', args, { cwd: dirname(path), env: { ...process.env, ...handEnv(), CODEX_HOME: codexHome }, timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
+    const r = await execFileP(codexBin(), args, { cwd: dirname(path), env: { ...process.env, ...handEnv(), CODEX_HOME: codexHome }, timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
     stdout = r.stdout;
   } catch (e) {
     const err = e as { killed?: boolean; stdout?: string; stderr?: string; message?: string };

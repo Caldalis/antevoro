@@ -1,6 +1,6 @@
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
@@ -294,6 +294,18 @@ function sysctlWake(): { wake: number; sleep: number | null } | null {
   } catch { return null; }
 }
 
+// 打包时预编译的助手：源码哈希对得上就拷过去，写同样的哈希，之后不再重拷
+export function useBundledHelper(o: { bundled: string; bundledStamp: string; dest: string; destStamp: string; hash: string }): boolean {
+  try {
+    if (!existsSync(o.bundled) || !existsSync(o.bundledStamp)) return false;
+    if (readFileSync(o.bundledStamp, 'utf8').trim() !== o.hash) return false;
+    copyFileSync(o.bundled, o.dest);
+    chmodSync(o.dest, 0o755);
+    writeFileSync(o.destStamp, o.hash);
+    return true;
+  } catch { return false; }
+}
+
 // 编译助手到 ~/.antevoro/bin/，按源码哈希缓存；没有 swiftc 就说清楚，感知退回键鼠空闲
 export function buildHelper(home: string, log: (l: string) => void): { ok: true; path: string } | { ok: false; why: string } {
   if (process.platform !== 'darwin') return { ok: false, why: '只有 macOS 有感知助手' };
@@ -304,6 +316,12 @@ export function buildHelper(home: string, log: (l: string) => void): { ok: true;
   const stamp = `${bin}.hash`;
   const hash = createHash('sha256').update(readFileSync(HELPER_SOURCE)).update(readFileSync(DESKTOP_SOURCE)).update(readFileSync(LOOK_SOURCE)).digest('hex');
   if (existsSync(bin) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) return { ok: true, path: bin };
+  // 打包时预编译好的直接用：装机的人不用装 Xcode 命令行工具
+  const bundled = fileURLToPath(new URL('../../bin/antevoro-perception', import.meta.url));
+  if (useBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest: bin, destStamp: stamp, hash })) {
+    log('[perception] helper taken from the bundled build');
+    return { ok: true, path: bin };
+  }
   // launchd 下没有 shell 环境：工具链的 swiftc 直接调找不到标准库，要经 xcrun 并显式给 SDK（2026-10-31 实测 unable to load standard library）
   let sdk: string;
   try { sdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return { ok: false, why: '没有 Swift 工具链（装 Xcode 命令行工具：xcode-select --install）' }; }
