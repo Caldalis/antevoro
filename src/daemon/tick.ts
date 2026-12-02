@@ -497,8 +497,9 @@ export class Daemon {
       attention: this.attentionCache, repos: this.sources.snapshot(lastTs), docs: recentDocs(this.workspace, lastTs ? Date.parse(lastTs) : now.getTime() - 7 * 86_400_000), goalReview: reviewGoals(this.store, now, this.guard.values()),
       activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), pluginLines: this.plugins.digestLines(),
       // 整理时才算记忆的账与自省的账：平时心智要看就调 introspect
-      memoryReview: flags.consolidation ? reviewMemory(this.store, now, this.workspace.roots) : null,
+      memoryReview: flags.consolidation ? reviewMemory(this.store, now, [...this.workspace.roots, ...this.workspace.repos().map((r) => r.path)]) : null,
       introspection: flags.consolidation ? introspect(this.store, now, this.guard.values(), 7, this.home) : null,
+      memoryIndex: this.memory.index(),
     };
   }
 

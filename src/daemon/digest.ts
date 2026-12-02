@@ -17,6 +17,7 @@ export { humanMs };
 import type { ActivitySummary, PerceptionSnapshot } from './perception.ts';
 import type { MemoryReview } from './memory-review.ts';
 import type { Introspection } from './introspection.ts';
+import type { MemoryIndex } from './memory.ts';
 import { LOOK_LABEL, type LookKind } from './look.ts';
 
 // 态势摘要（architecture-v3 §5.2）：一到两千 token 的 markdown，不带原始日志，不放"你应该做什么"。
@@ -40,6 +41,7 @@ export interface DigestInput {
   perception?: PerceptionSnapshot | null;
   memoryReview?: MemoryReview | null;       // 整理时：记忆的账（memory-review.ts）
   introspection?: Introspection | null;     // 整理时：自省的账（introspection.ts）
+  memoryIndex?: MemoryIndex | null;         // 每次醒来都带的一页世界模型索引
   plugins?: string[];                       // 感知插件自己报的几行
   web?: { enabled: boolean; used: number; cap: number } | null;   // 联网今天用了多少（心智与手合计）
   look?: LookKind[] | null;                 // 主动看：用户打开了哪几类
@@ -126,6 +128,15 @@ export function renderDigest(store: Store, d: DigestInput): string {
   }
   L.push('');
 
+  if (d.memoryIndex) {
+    const mi = d.memoryIndex;
+    L.push(`## 世界模型（${mi.facts} 条事实、${mi.experiences} 条经验）`);
+    if (mi.core.length) L.push(`核心：${mi.core.slice(0, 3).map((m) => `${m.text.slice(0, 60)}（${m.id}）`).join('；')}`);
+    if (mi.sections.length) L.push(`主题：${mi.sections.slice(0, 8).map((s) => `${s.tag} ${s.facts + s.experiences}`).join('、')}${mi.sections.length > 8 ? ` …共 ${mi.sections.length} 个` : ''}。细节在 world.md 索引指向的 pages/<主题>.md，或用 recall 查。`);
+    else L.push('（还没有记忆。先了解这个用户。）');
+    L.push('');
+  }
+
   const hands = store.listHands({ limit: 12 }).filter((h) => h.state === 'working' || h.state === 'queued' || !h.disposed);
   L.push(`## 手（${hands.length}）`);
   if (!hands.length) L.push('（没有在跑或待处置的手）');
@@ -200,7 +211,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   const mine = triggers.filter((t) => t.by === 'chief' && isLive(t, d.now.getTime()));
   L.push(`你约过的醒：${mine.length ? mine.map((t) => `${t.id} ${JSON.stringify(t.when)} "${t.why.slice(0, 40)}"`).join('；') : '（无）'}。系统触发器：${triggers.filter((t) => t.by === 'system').map((t) => `${t.id} ${JSON.stringify(t.when)}`).join('；') || '（无）'}。`);
   L.push('');
-  L.push('细节用 recall、hand_status 取。读 world.md、known.md 看全貌。做完调 sleep，带上为什么。');
+  L.push('细节用 recall、hand_status 取。先读 world.md 的索引，主题细节在 pages/。做完调 sleep，带上为什么。');
   return L.join('\n');
 }
 

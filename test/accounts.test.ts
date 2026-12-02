@@ -187,6 +187,22 @@ test('一周深度整理的唤醒：带 consolidation 和 deep 两个标志，�
   store.close();
 });
 
+test('摘要里的世界模型索引：条数、核心、主题，细节指到 pages 与 recall', () => {
+  const { dir, store, memory } = fresh();
+  const guard = new Guard(store);
+  const base = { wakeId: 'wake-m', now: NOW, reasons: ['r'], flags: {}, attention: { state: 'gap' as const, idleMinutes: 1 }, guardCtx: guard.context(NOW, 'gap'), guard: guard.values(), terminalAttached: false, workspace: new Workspace([dir]) };
+  assert.match(renderDigest(store, { ...base, memoryIndex: memory.index() }), /## 世界模型（0 条事实、0 条经验）\n（还没有记忆/);
+  memory.remember({ layer: 'fact', text: '用户喜欢短回复', source: { type: 'user_said' }, confidence: 0.9, tags: ['偏好'] }, 'chief');
+  memory.remember({ layer: 'fact', text: 'antevoro 用 pnpm', source: { type: 'observed' }, confidence: 0.8, tags: ['antevoro'] }, 'chief');
+  memory.remember({ layer: 'experience', text: '早上别派重活', source: { type: 'user_reacted' }, confidence: 0.7, tags: ['时机'] }, 'chief');
+  const text = renderDigest(store, { ...base, memoryIndex: memory.index() });
+  assert.match(text, /## 世界模型（2 条事实、1 条经验）/);
+  assert.match(text, /核心：用户喜欢短回复/);
+  assert.match(text, /主题：.*偏好 1/);
+  assert.match(text, /pages\/<主题>\.md/);
+  store.close();
+});
+
 test('introspect 工具：只读，两本账可分开看，窗口有上限；整理摘要带两节', async () => {
   const { dir, store, memory } = fresh();
   mem(store, 'mem-a', { confidence: 0.5, createdAt: ago(40 * D) });

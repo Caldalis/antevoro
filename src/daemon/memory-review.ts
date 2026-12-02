@@ -3,6 +3,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import type { Store } from '../store/repo.ts';
 import type { MemoryEntry } from '../shared/types.ts';
+import { textSimilarity } from '../shared/similarity.ts';
 import { statusAsOf } from './memory.ts';
 
 // 记忆的账（product-design §3.5 记忆清洁）：身体只算事实，不归档、不改可信度，归档与取代是心智整理时的判断。
@@ -168,7 +169,7 @@ function findConflicts(active: MemoryEntry[]): MemoryReview['conflicts'] {  cons
       const a = group[i]!, b = group[j]!;
       const key = [a.id, b.id].sort().join('|');
       if (seen.has(key)) continue;
-      const sim = jaccard(trigrams(a.text), trigrams(b.text));
+      const sim = textSimilarity(a.text, b.text);
       if (sim < 0.3) continue;
       const negA = (a.text.match(NEGATION) ?? []).length, negB = (b.text.match(NEGATION) ?? []).length;
       const numA = new Set(a.text.match(/\d+(?:\.\d+)*/g) ?? []), numB = new Set(b.text.match(/\d+(?:\.\d+)*/g) ?? []);
@@ -182,15 +183,3 @@ function findConflicts(active: MemoryEntry[]): MemoryReview['conflicts'] {  cons
   return out;
 }
 
-function trigrams(s: string): Set<string> {
-  const t = s.toLowerCase().replace(/[\s\p{P}]/gu, '');
-  const out = new Set<string>();
-  for (let i = 0; i + 3 <= t.length; i++) out.add(t.slice(i, i + 3));
-  return out;
-}
-function jaccard(a: Set<string>, b: Set<string>): number {
-  if (!a.size || !b.size) return 0;
-  let inter = 0;
-  for (const x of a) if (b.has(x)) inter++;
-  return inter / (a.size + b.size - inter);
-}

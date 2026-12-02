@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { localTime } from '../shared/time.ts';
+import { textSimilarity } from '../shared/similarity.ts';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
@@ -33,6 +34,7 @@ export interface RecallHit {
   recallCount?: number;
   supersedes?: string | null;
   kind?: string;                    // episode 的种类
+  via?: string;                     // 顺着这条的标签带出来的相关条目
   score: number;
 }
 
@@ -105,8 +107,14 @@ export class Memory {
         hits.push({ id: g.id, layer: 'goal', text: describeGoal(g), ts: g.createdAt, status: g.state, score: 0.8 });
       }
     }
+    if (q.query?.trim()) this.expandRelated(hits, wantMemory, statuses, inRange);
     hits.sort((a, b) => b.score - a.score);
-    const out = hits.slice(0, limit);
+    const kept: RecallHit[] = [];
+    for (const h of hits) {
+      if ((h.layer === 'fact' || h.layer === 'experience') && kept.some((k) => k.layer === h.layer && k.status === h.status && textSimilarity(k.text, h.text) >= 0.9)) continue;
+      kept.push(h);
+    }
+    const out = kept.slice(0, limit);
     const ts = now.toISOString();
     for (const h of out) {
       if (opts.touch !== false && (h.layer === 'fact' || h.layer === 'experience')) {
@@ -114,6 +122,29 @@ export class Memory {
       }
     }
     return out;
+  }
+
+  // 顺着标签把相关条目带出来：想起一个主题时，和它同主题的别的条目常也有用
+  private expandRelated(hits: RecallHit[], layers: MemoryLayer[], statuses: MemoryEntry['status'][], inRange: (ts: string) => boolean): void {
+    const seeds = hits.filter((h) => h.layer === 'fact' || h.layer === 'experience').slice(0, 3);
+    if (!seeds.length) return;
+    const seen = new Set(hits.map((h) => h.id));
+    const all = this.store.listMemory({ status: statuses });
+    for (const seed of seeds) {
+      const tags = new Set(seed.tags ?? []);
+      if (!tags.size) continue;
+      for (const m of all) {
+        if (seen.has(m.id) || !layers.includes(m.layer) || !statuses.includes(m.status) || !inRange(m.createdAt)) continue;
+        const shared = m.tags.filter((t) => tags.has(t)).length;
+        if (!shared) continue;
+        seen.add(m.id);
+        hits.push({
+          id: m.id, layer: m.layer, text: m.text, ts: m.createdAt, source: { type: m.sourceType, ref: m.sourceRef },
+          confidence: m.confidence, status: m.status, tags: m.tags, recallCount: m.recallCount, supersedes: m.supersedes,
+          via: seed.id, score: seed.score * 0.4 * Math.min(1, shared / tags.size),
+        });
+      }
+    }
   }
 
   // ---- 记住 ----
@@ -300,10 +331,12 @@ export class Memory {
     return { facts: load('fact'), exps: load('experience') };
   }
 
-  private factLine(m: MemoryEntry, pages: Map<string, string>): string {
+  private factLine(m: MemoryEntry, pages: Map<string, string>, max = 0): string {
     const mark = m.sourceType === 'user_said' || m.sourceType === 'user_edited' ? '' : ' ⚑';
     const page = pages.get(sectionOf(m));
-    return `- ${m.text}${mark} （${m.sourceType} ${m.confidence}，${m.id}${page ? `，[主题页](${page})` : ''}）`;
+    const chars = [...m.text];
+    const text = max > 0 && chars.length > max ? `${chars.slice(0, max).join('')}…` : m.text;
+    return `- ${text}${mark} （${m.sourceType} ${m.confidence}，${m.id}${page ? `，[主题页](${page})` : ''}）`;
   }
 
   private renderWorld(now: Date, facts: MemoryEntry[], pages: Map<string, string>): string {
@@ -313,7 +346,7 @@ export class Memory {
     const core = pickCore(facts);
     if (core.length) {
       L.push('\n## 核心\n');
-      for (const m of sortedEntries(core)) L.push(this.factLine(m, pages));
+      for (const m of sortedEntries(core)) L.push(this.factLine(m, pages, 200));
     }
     const sections = groupBySection(facts);
     L.push(`\n## 主题（${sections.size}）\n`);
@@ -322,10 +355,10 @@ export class Memory {
       const page = pages.get(sec);
       if (ms.length <= SECTION_INLINE || !page) {
         L.push(`\n### ${sec}\n`);
-        for (const m of sortedEntries(ms)) L.push(this.factLine(m, pages));
+        for (const m of sortedEntries(ms)) L.push(this.factLine(m, pages, 160));
       } else {
         L.push(`\n### [${sec}](${page})（${ms.length} 条）\n`);
-        for (const m of sortedEntries(ms).slice(0, SECTION_TOP)) L.push(this.factLine(m, pages));
+        for (const m of sortedEntries(ms).slice(0, SECTION_TOP)) L.push(this.factLine(m, pages, 160));
         L.push(`- …还有 ${ms.length - SECTION_TOP} 条，见 [主题页](${page})，或 recall 查「${sec}」`);
       }
     }
@@ -340,7 +373,7 @@ export class Memory {
     if (!exps.length) L.push('（还没有经验。）');
     for (const [sec, ms] of sortGroups(sections)) {
       if (sections.size > 1) L.push(`\n### ${sec}\n`);
-      for (const m of sortedEntries(ms)) L.push(this.factLine(m, pages));
+      for (const m of sortedEntries(ms)) L.push(this.factLine(m, pages, 180));
     }
     const since = new Date(now.getTime() - 30 * 86_400_000).toISOString();
     const reacted = this.store.listItems({ status: ['reacted'] }).filter((i) => (i.reactedAt ?? '') >= since).slice(0, 40);
@@ -421,7 +454,7 @@ function neededPageTags(facts: MemoryEntry[], exps: MemoryEntry[]): string[] {
     const s = sectionOf(m);
     sectionCount.set(s, (sectionCount.get(s) ?? 0) + 1);
   }
-  return [...count.keys()].filter((t) => (sectionCount.get(t) ?? 0) > SECTION_INLINE || (count.get(t) ?? 0) >= 2).sort((a, b) => a.localeCompare(b, 'zh'));
+  return [...count.keys()].filter((t) => (sectionCount.get(t) ?? 0) > SECTION_INLINE || (count.get(t) ?? 0) >= 3).sort((a, b) => a.localeCompare(b, 'zh'));
 }
 
 function sanitizeTag(s: string): string {

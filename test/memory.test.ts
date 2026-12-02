@@ -89,10 +89,25 @@ test('视图：渲染、用户改动被检测并记为经历、未收下前不�
   assert.equal(memory.detectUserEdits().length, 0, '同一版改动只记一次');
   assert.equal(store.getEpisode(edits[0]!.episodeId)!.kind, 'edit');
   memory.remember({ layer: 'fact', text: '用户换到 ~/code 了', source: { type: 'user_edited', ref: edits[0]!.episodeId }, confidence: 0.9, tags: ['环境'] }, 'chief');
-  assert.deepEqual(memory.renderViews(), ['pages/环境.md'], '用户改过的 world.md 在收下前不覆盖；known.md 没变不重写；环境的第二条事实让主题页出现');
+  assert.deepEqual(memory.renderViews(), [], '用户改过的 world.md 在收下前不覆盖；known.md 没变不重写；两条还没到建主题页的阈值');
   memory.ackUserEdits();
   assert.deepEqual(memory.renderViews(), ['world.md']);
   assert.match(readFileSync(join(dir, 'world.md'), 'utf8'), /换到 ~\/code/);
+});
+
+test('recall：顺着标签带出相关条目（带 via），近乎重复的只留一条', () => {
+  const { memory } = setup();
+  const a = memory.remember({ layer: 'fact', text: 'antevoro 用 pnpm 管理依赖', source: { type: 'observed' }, confidence: 0.8, tags: ['antevoro', '工具'] }, 'chief');
+  assert.ok(a.ok);
+  memory.remember({ layer: 'fact', text: 'antevoro 的测试命令是 node --test', source: { type: 'observed' }, confidence: 0.7, tags: ['antevoro', '工具'] }, 'chief');
+  memory.remember({ layer: 'experience', text: 'antevoro 早上别派重活', source: { type: 'user_reacted' }, confidence: 0.6, tags: ['antevoro', '时机'] }, 'chief');
+  const hits = memory.recall({ query: 'pnpm', limit: 10 });
+  assert.equal(hits[0]!.text, 'antevoro 用 pnpm 管理依赖');
+  assert.ok(hits.some((h) => h.via === hits[0]!.id && /测试命令/.test(h.text)), '同标签的事实被带出来');
+  assert.ok(hits.some((h) => h.via === hits[0]!.id && /早上别派重活/.test(h.text)), '同标签的经验也被带出来');
+  memory.remember({ layer: 'fact', text: 'antevoro 用 pnpm 管理依赖', source: { type: 'web' }, confidence: 0.5, tags: ['antevoro'] }, 'chief');
+  const dup = memory.recall({ query: 'pnpm', limit: 10 }).filter((h) => /pnpm 管理依赖/.test(h.text));
+  assert.equal(dup.length, 1, '近乎重复的只留分数高的那条');
 });
 
 test('verify_memory：核对过仍成立的记下时刻；归档的不能核对；工具进清单', async () => {
