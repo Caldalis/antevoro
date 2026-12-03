@@ -47,6 +47,20 @@ const byName = new Map(CHIEF_TOOLS.map((t) => [t.spec.name, t]));
 // 联网另有每天的次数上限（[web] max_calls_per_day），不占一次唤醒的工具调用上限：查一个问题读二三十页是常事，不该把它截在半路
 export const countsTowardCap = (tool: string): boolean => tool !== 'web_search' && tool !== 'web_fetch';
 
+// 模型偶尔把 when 里的字段直接放在最外层（{"at": ...} 而不是 {"when": {"at": ...}}）：
+// 兼容这种写法，别让一次参数形状错误丢掉一次约醒
+export function normalizeToolArgs(tool: string, args: Record<string, unknown>): Record<string, unknown> {
+  if (tool !== 'schedule_wake' || args.when !== undefined) return args;
+  const keys = ['at', 'every', 'cron', 'signal', 'state', 'script'] as const;
+  const when: Record<string, unknown> = {};
+  for (const k of keys) if (args[k] !== undefined) when[k] = args[k];
+  if (!Object.keys(when).length) return args;
+  const out = { ...args };
+  for (const k of keys) delete out[k];
+  out.when = when;
+  return out;
+}
+
 // 门禁：工具存在、sleep 之后不再执行、一次唤醒的调用上限。回放的 dry-run 也走这一套
 export function gateToolCall(tool: string, ctx: { asleep: boolean; toolCallCount: number; guard: Pick<ToolContext['guard'], 'maxToolCallsPerWake'> }): string | null {
   if (!byName.has(tool)) return `没有叫 ${tool} 的工具`;
@@ -66,7 +80,7 @@ export function validateToolArgs(tool: string, args: Record<string, unknown>): s
 // 工具返回的 path 字段如果是图片，作为 vision content item 返回。
 export async function dispatchToolCall(params: DynamicToolCallParams, ctx: ToolContext): Promise<DynamicToolCallResponse> {
   const t0 = Date.now();
-  const args = (params.arguments ?? {}) as Record<string, unknown>;
+  const args = normalizeToolArgs(params.tool, (params.arguments ?? {}) as Record<string, unknown>);
   let result: ToolResult;
   let outcome: 'accepted' | 'rejected' | 'failed' = 'accepted';
   let success = true;
