@@ -30,6 +30,8 @@ import { Guard } from '../daemon/guard.ts';
 import { describeCeiling } from '../daemon/record.ts';
 import { BYPASS_RISKS, TRUST_HELP, TRUST_LABEL } from '../shared/trust.ts';
 import { reviewMemory } from '../daemon/memory-review.ts';
+import { Memory } from '../daemon/memory.ts';
+import { evalMemory } from '../daemon/memory-eval.ts';
 import { DEFAULT_GUARD } from '../shared/types.ts';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -123,7 +125,20 @@ function memorySearch(q: string): void {
 function memoryReview(): void {
   const store = openStore();
   const cfg = loadConfig(ANTEVORO_HOME);
-  const r = reviewMemory(store, new Date(), workspaceRoots(cfg.workspaces.roots));
+  const ws = new Workspace(workspaceRoots(cfg.workspaces.roots));
+  const r = reviewMemory(store, new Date(), [...ws.roots, ...ws.repos().map((x) => x.path)]);
+  store.close();
+  for (const l of r.lines) console.log(`- ${l}`);
+}
+
+// 记忆评测：改述检索、行为（决定前查没查记忆）、预取覆盖、体积与信任审计
+function memoryEval(daysArg?: string): void {
+  const store = openStore();
+  const cfg = loadConfig(ANTEVORO_HOME);
+  const memory = new Memory(store, join(ANTEVORO_HOME, 'memory'));
+  const ws = new Workspace(workspaceRoots(cfg.workspaces.roots));
+  const days = daysArg && /^\d+$/.test(daysArg) ? Number(daysArg) : 30;
+  const r = evalMemory(store, memory, { home: ANTEVORO_HOME, days, roots: [...ws.roots, ...ws.repos().map((x) => x.path)] });
   store.close();
   for (const l of r.lines) console.log(`- ${l}`);
 }
@@ -488,7 +503,8 @@ switch (command) {
     if (sub === 'search') memorySearch(rest.join(' '));
     else if (sub === 'show') memoryShow(rest[0] ?? '');
     else if (sub === 'review') memoryReview();
-    else console.log('用法：antevoro memory search <词> | memory show <id> | memory review');
+    else if (sub === 'eval') memoryEval(rest[0]);
+    else console.log('用法：antevoro memory search <词> | memory show <id> | memory review | memory eval [天数]');
     break;
   case 'hands': hands(); break;
   case 'wakes': wakes(sub === 'show' ? rest[0] : undefined); break;
@@ -524,7 +540,8 @@ switch (command) {
   overview                总览一页：目标与战绩、手、收件箱、下次会醒、近 7 天的账、工作区
   doctor                  体检：密钥、网关、常驻、socket、梯子每一档的接线、钩子挂载、菜单栏读者、工作区，断了的给出接上的命令
   hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
-  memory search <词>      查事实与经验；memory show <id> 看版本链；memory review 记忆的账（久没回想、来源失效、疑似矛盾、取代链、体积）
+  memory search <词>      查事实与经验；memory show <id> 看版本链；memory review 记忆的账（久没回想、来源失效、疑似矛盾、取代链、易过期、无佐证的"你说"、体积）
+  memory eval [天数]     记忆评测：改述检索命中、做决定前查没查记忆、预取覆盖、页面体积与信任审计（默认 30 天）
   replay <wakeId> [--charter 路径] [--model 名] [--fresh]
                           从原线程在那次唤醒之前分叉、同一份摘要重跑心智（工具不执行），对比工具调用序列；replay list|show <wakeId>
   hands / wakes / wakes show <id> / tools / triggers`);
