@@ -161,7 +161,7 @@ export class Chief extends EventEmitter {
     this.d.store.insertWake({ id: wakeId, ts: now.toISOString(), reason: input.reasons, urgent: !!flags.urgent, digestHash: '', flags });
     const ctx: ToolContext = {
       store: this.d.store, memory: this.d.memory, guard, wakeId, now: () => new Date(), workspace: this.d.workspace, home: this.d.config.home,
-      terminalAttached: input.terminalAttached, hands: this.d.hands, inbox: this.d.inbox, wakes: this.d.wakes, web: this.d.web, look: this.d.look, docs: this.d.docs, plugins: this.d.plugins,
+      terminalAttached: input.terminalAttached, vision: this.d.config.models.chief.vision === true, hands: this.d.hands, inbox: this.d.inbox, wakes: this.d.wakes, web: this.d.web, look: this.d.look, docs: this.d.docs, plugins: this.d.plugins,
       endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
       toolCallCount: 0, asleep: false,
     };

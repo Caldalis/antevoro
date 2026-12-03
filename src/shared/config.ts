@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseToml, type TomlValue } from './toml.ts';
 
-export interface ModelRole { model: string; provider: string; effort?: 'low' | 'medium' | 'high' | 'xhigh' }
+export interface ModelRole { model: string; provider: string; effort?: 'low' | 'medium' | 'high' | 'xhigh'; vision?: boolean }
 
 // 梯子第 3 档走哪条流：飞书私聊（要 lark-cli 已登录，给 chat_id 或自己的 user_id）或通知中心静默档
 export interface NudgeConfig { tier3: 'lark' | 'notification'; larkChatId: string | null; larkUserId: string | null }
@@ -54,6 +54,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
       model: str(r.model) ?? fallback.model,
       provider: str(r.provider) ?? fallback.provider,
       ...(str(r.effort) ? { effort: str(r.effort) as ModelRole['effort'] } : {}),
+      vision: r.vision === true,   // 默认不回图：未知模型发图片会被上游 400，整条线程坏掉
     };
   };
   const ws = obj(raw.workspaces);

@@ -91,13 +91,18 @@ export async function dispatchToolCall(params: DynamicToolCallParams, ctx: ToolC
     result: trimForAudit(result), whyRejected: result.ok ? null : result.rejected, durationMs: Date.now() - t0,
   });
 
-  // vision：工具返回里有 path 且是图片文件，作为 inputImage 返回；文字结果也一起带上
+  return { contentItems: outputContentItems(result, ctx.vision === true), success };
+}
+
+// 工具结果怎么回到模型：文字总带上；图片只在模型收图时作为 vision 内容发。
+// 文本模型（deepseek 这类）收到 inputImage 会被上游 400，整条线程坏掉——默认不发，[models.chief] vision = true 才发
+export function outputContentItems(result: ToolResult, vision: boolean): Array<{ type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string }> {
   const contentItems: Array<{ type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string }> = [];
-  if (result.ok && typeof result.path === 'string' && /\.(png|jpe?g|gif|webp)$/i.test(result.path)) {
+  if (vision && result.ok && typeof result.path === 'string' && /\.(png|jpe?g|gif|webp)$/i.test(result.path)) {
     contentItems.push({ type: 'inputImage', imageUrl: `file://${result.path}` });
   }
   contentItems.push({ type: 'inputText', text: JSON.stringify(result) });
-  return { contentItems, success };
+  return contentItems;
 }
 
 function trimForAudit(r: ToolResult): unknown {

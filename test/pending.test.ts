@@ -150,6 +150,28 @@ test('模型一直没响应可以一直补；心智动过手之后连着出错�
   store.close();
 });
 
+test('用户亲口说的话永远不放弃：连错三次也留在队里，一小时后重试', () => {
+  const { store } = fresh();
+  const q = new PendingWakes(store);
+  const told = toldReason('帮我看一下 CI');
+  q.fly(batch([told], ['builtin:user.told'], true), T0);
+  let gave: ReturnType<PendingWakes['settle']> = { requeued: [], gaveUp: [] };
+  for (let k = 0; k < MAX_WORKED; k++) {
+    const now = new Date(T0.getTime() + k * 5000);
+    gave = q.settle({ ok: false, why: '线程 systemError', worked: true, retryAt: now.getTime() + 5000, quick: true }, now);
+    if (k < MAX_WORKED - 1) q.take(new Date(now.getTime() + 5000));
+  }
+  assert.equal(gave.gaveUp.length, 0, '用户说的话不走放弃补跑');
+  assert.equal(gave.requeued.length, 1);
+  const e = q.list()[0]!;
+  assert.equal(q.size, 1);
+  assert.equal(e.worked, MAX_WORKED);
+  assert.equal(e.urgent, false, '不再占插队名额，但消息还在');
+  assert.equal(q.take(new Date(T0.getTime() + 59 * MIN)), null, '一小时后再试');
+  assert.ok(q.take(new Date(T0.getTime() + 61 * MIN)), '到点还能取出来');
+  store.close();
+});
+
 test('今天已经整理过：从一批里拿掉整理，别的原因照常叫醒；正常结束的唤醒把队里同一句也清掉；队太长留紧急的和最新的', () => {
   const { store } = fresh();
   const q = new PendingWakes(store);

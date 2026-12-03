@@ -17,6 +17,7 @@ export interface ToolContext {
   now: () => Date;
   workspace: Workspace;
   terminalAttached: boolean;
+  vision?: boolean;                 // 当前模型收不收图片（[models.chief] vision，默认 false）：拒收的模型绝不能收到 inputImage
   home?: string;
   // 下面几项在后面的步骤里接上；没接上时工具会被拒绝并说明
   hands?: HandsPort;

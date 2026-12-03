@@ -25,6 +25,8 @@ export type WakeEnd = { ok: true } | { ok: false; why: string; worked: boolean; 
 const KEY = 'pending_wakes';
 export const MAX_WORKED = 3;
 export const URGENT_RETRY_MS = 60_000;   // 用户说话、用户反应这类：第一次出错一分钟后就再试，再错才跟着退避走
+const USER_TELL = 'builtin:user.told';
+const USER_HOLD_MS = 60 * 60_000;   // 用户亲口说的话永远不放弃：连错多次也留在队里，一小时后再试
 const MAX_QUEUE = 60;
 const LATE_MS = 5 * 60_000;
 
@@ -82,7 +84,8 @@ export class PendingWakes {
     // 队太长说明心智很久没醒成：紧急的全留，其余留最新的
     const before = this.queue.length;
     if (before > MAX_QUEUE) {
-      const urgent = this.queue.filter((e) => e.urgent), rest = this.queue.filter((e) => !e.urgent);
+      const urgent = this.queue.filter((e) => e.urgent || e.trigger === USER_TELL);
+      const rest = this.queue.filter((e) => !e.urgent && e.trigger !== USER_TELL);
       this.queue = [...urgent, ...rest.slice(Math.max(0, rest.length - Math.max(0, MAX_QUEUE - urgent.length)))];
     }
     this.save();
@@ -149,7 +152,18 @@ export class PendingWakes {
       for (const f of flown) {
         if (skip(f)) continue;
         const e: WakeReason = { ...f, tries: f.tries + 1, worked: f.worked + (end.worked ? 1 : 0), why: end.why };
-        if (e.worked >= MAX_WORKED) { gaveUp.push(e); continue; }
+        if (e.worked >= MAX_WORKED) {
+          if (e.trigger === USER_TELL) {
+            // 用户亲口说的话不放弃：留在队里，一小时后再试；重启或解除停止会立刻放出来
+            e.notBefore = now.getTime() + USER_HOLD_MS;
+            e.urgent = false;
+            e.jumped = false;
+            this.put(e);
+            requeued.push(e);
+            continue;
+          }
+          gaveUp.push(e); continue;
+        }
         if (end.quick) e.notBefore = end.retryAt;
         else if (end.offline) e.notBefore = later;
         else if (e.urgent && !e.jumped) { e.notBefore = now.getTime() + URGENT_RETRY_MS; e.jumped = true; }
