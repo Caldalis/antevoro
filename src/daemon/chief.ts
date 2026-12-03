@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import type { AppServer } from '../codex/appserver.ts';
 import type { DynamicToolCallParams } from '../codex/types.ts';
 import type { Store } from '../store/repo.ts';
-import type { Memory } from './memory.ts';
+import type { Memory, MemoryIndex } from './memory.ts';
 import type { Guard, GuardContext } from './guard.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Attention } from '../shared/types.ts';
@@ -139,7 +139,7 @@ export class Chief extends EventEmitter {
   }
 
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
-  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; docs?: DocScan | null; pluginLines?: string[]; framing?: string[] }): Promise<string> {
+  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; memoryIndex?: MemoryIndex | null; docs?: DocScan | null; pluginLines?: string[]; framing?: string[] }): Promise<string> {
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {
@@ -165,7 +165,9 @@ export class Chief extends EventEmitter {
       endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
       toolCallCount: 0, asleep: false,
     };
-    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspace: this.d.workspace, repos: input.repos, docs: input.docs ?? null, goalReview: input.goalReview, activity: input.activity ?? null, perception: input.perception ?? null, memoryReview: input.memoryReview ?? null, introspection: input.introspection ?? null, plugins: input.pluginLines ?? [], web: this.d.web ? { enabled: this.d.web.config.enabled, used: this.d.web.usedToday(now), cap: this.d.web.config.maxCallsPerDay } : null, look: this.d.look ? this.d.look.enabledKinds() : null, framing: input.framing ?? null });
+    // 预取只按醒来的原因里的标签和英文标识符匹配，故意保守：相关记忆对，比多给几条更重要
+    const related = input.reasons.length ? this.d.memory.prefetch(input.reasons, 5) : [];
+    const digest = renderDigest(this.d.store, { wakeId, now, reasons: input.reasons, flags, attention: input.attention, guardCtx: input.guardCtx, guard, terminalAttached: input.terminalAttached, workspace: this.d.workspace, repos: input.repos, docs: input.docs ?? null, goalReview: input.goalReview, activity: input.activity ?? null, perception: input.perception ?? null, memoryReview: input.memoryReview ?? null, introspection: input.introspection ?? null, memoryIndex: input.memoryIndex ?? null, relatedMemory: related.length ? related : null, plugins: input.pluginLines ?? [], web: this.d.web ? { enabled: this.d.web.config.enabled, used: this.d.web.usedToday(now), cap: this.d.web.config.maxCallsPerDay } : null, look: this.d.look ? this.d.look.enabledKinds() : null, framing: input.framing ?? null });
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);

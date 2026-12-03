@@ -63,6 +63,18 @@ export const verifyMemory: ToolDef = {
   },
 };
 
+export const updateMemory: ToolDef = {
+  spec: {
+    type: 'function', name: 'update_memory',
+    description: '改一条已存在事实或经验的易过期标记。整理时看到"高置信的易过期候选"，判断真会随时间变（版本、PR 状态、临时结论、外部状态）就标 volatile=true；确认它其实稳定就标 false。改内容用 remember(supersedes)，核对成立用 verify_memory。',
+    inputSchema: obj({ id: str('记忆 id'), volatile: bool('true 标为易过期；false 取消标记'), why: str('为什么这么标，一句') }, ['id', 'volatile', 'why']),
+  },
+  handle(a, ctx) {
+    const r = ctx.memory.setVolatile(a.id, a.volatile === true);
+    return r.ok ? { ok: true, id: a.id, volatile: r.volatile, why: a.why } : r;
+  },
+};
+
 export const forget: ToolDef = {
   spec: {
     type: 'function', name: 'forget',

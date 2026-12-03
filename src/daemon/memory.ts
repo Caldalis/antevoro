@@ -189,6 +189,39 @@ export class Memory {
     return { ok: true };
   }
 
+  // 整理时发现一条事实会随时间变（版本、PR 状态、临时结论）：标成易过期，之后按账重核；确认稳定了可以取消
+  setVolatile(id: string, volatile: boolean): { ok: true; volatile: boolean } | Rejected {
+    const m = this.store.getMemory(id);
+    if (!m) return reject(`${id} 不存在`);
+    if (m.status !== 'active') return reject(`${id} 已是 ${m.status}，不能改标记`);
+    this.store.updateMemory(id, { volatile });
+    this.markViewsDirty();
+    return { ok: true, volatile };
+  }
+
+  // 每次醒来自动预取：只按"为什么醒"里出现的标签和英文标识符匹配，故意保守——宁可少给，不要拿噪音占住注意力
+  prefetch(reasons: string[], limit = 5): MemoryEntry[] {
+    const text = reasons.join(' ');
+    if (!text.trim()) return [];
+    const active = this.store.listMemory({ status: ['active'] });
+    const freq = new Map<string, number>();
+    for (const m of active) for (const t of new Set(m.tags)) freq.set(t, (freq.get(t) ?? 0) + 1);
+    const ascii = [...new Set((text.match(/[A-Za-z][\w.+#-]{1,30}/g) ?? []).map((w) => w.toLowerCase()))].filter((w) => w.length >= 2);
+    const scored: Array<{ m: MemoryEntry; score: number }> = [];
+    for (const m of active) {
+      let score = 0;
+      for (const t of new Set(m.tags)) {
+        if (t.length < 2 || !text.includes(t)) continue;
+        score += 1 / Math.log(2 + (freq.get(t) ?? 1));   // 越少见的标签越有指向性
+      }
+      const lower = m.text.toLowerCase();
+      for (const w of ascii) if (lower.includes(w)) score += 0.8;
+      if (score >= PREFETCH_MIN) scored.push({ m, score });
+    }
+    scored.sort((a, b) => b.score - a.score || b.m.confidence - a.m.confidence || b.m.createdAt.localeCompare(a.m.createdAt));
+    return scored.slice(0, limit).map((x) => x.m);
+  }
+
   // ---- 遗忘：归档，不删 ----
 
   forget(id: string, why: string, now: Date = new Date()): { ok: true } | Rejected {
@@ -387,12 +420,28 @@ export class Memory {
   private renderPage(tag: string, now: Date, facts: MemoryEntry[], exps: MemoryEntry[], pages: Map<string, string>): string {
     const L = [this.header(`主题：${tag}`, now)];
     L.push(`> world.md 索引里「${tag}」的完整内容。\n`);
+    // 日志型主题按时间倒序，只留最近几条；其余主题按可信度/召回排，页面上限挡住无限膨胀
+    const log = LOG_TAGS.has(tag);
+    const order = log
+      ? [...facts, ...exps].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id))
+      : [...sortedEntries(facts), ...sortedEntries(exps)];
+    const cap = log ? LOG_KEEP : PAGE_MAX_ENTRIES;
+    const pickedF: MemoryEntry[] = []; const pickedE: MemoryEntry[] = [];
+    let omitted = 0; let chars = 0;
+    for (const m of order) {
+      const line = this.factLine(m, pages);
+      const count = pickedF.length + pickedE.length;
+      if (count >= cap || (count > 0 && chars + line.length > PAGE_MAX_CHARS)) { omitted++; continue; }
+      chars += line.length;
+      (m.layer === 'fact' ? pickedF : pickedE).push(m);
+    }
     L.push(`\n## 事实（${facts.length}）\n`);
-    if (!facts.length) L.push('（无）');
-    for (const m of sortedEntries(facts)) L.push(this.factLine(m, pages));
+    if (!pickedF.length) L.push('（无）');
+    for (const m of pickedF) L.push(this.factLine(m, pages));
     L.push(`\n## 经验（${exps.length}）\n`);
-    if (!exps.length) L.push('（无）');
-    for (const m of sortedEntries(exps)) L.push(this.factLine(m, pages));
+    if (!pickedE.length) L.push('（无）');
+    for (const m of pickedE) L.push(this.factLine(m, pages));
+    if (omitted) L.push(`\n- …还有 ${omitted} 条没列出（${log ? `日志只留最近 ${LOG_KEEP} 条` : `页面最多列 ${PAGE_MAX_ENTRIES} 条或约 ${Math.round(PAGE_MAX_CHARS / 1000)}KB`}）：用 recall 查「${tag}」`);
     const related = relatedTags([...facts, ...exps], tag, pages);
     if (related.length) {
       L.push('\n## 相关主题\n');
@@ -419,6 +468,13 @@ const PAGE_DIR = 'pages';
 const SECTION_INLINE = 5;
 const SECTION_TOP = 3;
 const CORE_LIMIT = 12;
+// 主题页是"按需读细节"的地方，不是档案馆：一个主题长到几万 token 就失去按需的价值（文章里 wiki 膨胀到语料 1.77 倍的反例）
+const PAGE_MAX_ENTRIES = 40;
+const PAGE_MAX_CHARS = 16_000;
+// 日志型主题（交接）：按时间流水，旧的不再回到页面，只留最近几条指回 recall
+const LOG_TAGS = new Set(['交接']);
+const LOG_KEEP = 12;
+const PREFETCH_MIN = 0.35;
 
 const tagsOf = (m: MemoryEntry): string[] => (m.tags.length ? m.tags : ['其他']);
 const sectionOf = (m: MemoryEntry): string => tagsOf(m)[0]!;

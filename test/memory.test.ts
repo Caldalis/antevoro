@@ -128,7 +128,7 @@ test('verify_memory：核对过仍成立的记下时刻；归档的不能核对�
 
 test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、审计', async () => {
   const { ctx, store } = setup();
-  assert.equal(CHIEF_TOOL_SPECS.length, 31);
+  assert.equal(CHIEF_TOOL_SPECS.length, 32);
   let r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', source: { type: 'web' } }));
   assert.equal(r.ok, true, '缺 confidence 不拒：按 0.6 记');
   assert.equal(store.getMemory((r as { id: string }).id)!.confidence, 0.6);
@@ -229,4 +229,52 @@ test('视图：主题页也能改，收下前不覆盖；主题没了页面会�
   memory.renderViews();
   assert.equal(existsSync(pagePath), false, '主题没了，页面删掉');
   store.close();
+});
+
+test('update_memory：给存量事实补标易过期，也能取消；归档的不能改', async () => {
+  const { ctx, store, memory } = setup();
+  const a = memory.remember({ layer: 'fact', text: '打包产物当前是 13.0', source: { type: 'observed' }, confidence: 0.8 }, 'chief');
+  assert.ok(a.ok);
+  const id = (a as { id: string }).id;
+  const r = await parse(call(ctx, 'update_memory', { id, volatile: true, why: '版本会变' }));
+  assert.equal(r.ok, true);
+  assert.equal(store.getMemory(id)!.volatile, true);
+  assert.ok(CHIEF_TOOL_SPECS.some((s) => s.name === 'update_memory'));
+  const off = await parse(call(ctx, 'update_memory', { id, volatile: false, why: '其实是稳定事实' }));
+  assert.equal(off.ok, true);
+  assert.equal(store.getMemory(id)!.volatile, false);
+  memory.forget(id, '不需要');
+  const bad = await parse(call(ctx, 'update_memory', { id, volatile: true, why: 'x' }));
+  assert.equal(bad.ok, false); assert.match(bad.rejected, /不能改标记/);
+  store.close();
+});
+
+test('预取：只按醒来的原因里少见的标签和英文标识符匹配，常见标签不占注意力', () => {
+  const { memory } = setup();
+  memory.remember({ layer: 'fact', text: '周报每周五截止', source: { type: 'observed' }, confidence: 0.8, tags: ['周报', '飞书'] }, 'chief');
+  memory.remember({ layer: 'fact', text: 'llama.cpp PR #33440 已提交', source: { type: 'observed' }, confidence: 0.8, tags: ['llama.cpp'] }, 'chief');
+  for (let i = 0; i < 20; i++) memory.remember({ layer: 'fact', text: `用户偏好 ${i}`, source: { type: 'user_said' }, confidence: 0.9, tags: ['用户'] }, 'chief');
+  const weekly = memory.prefetch(['周报提醒：周五前填完']);
+  assert.deepEqual(weekly.map((m) => m.tags[0]), ['周报']);
+  const cruise = memory.prefetch(['巡航：距上次醒 20 分钟，用户此刻在专注']);
+  assert.equal(cruise.length, 0, '出现二十多次的"用户"标签没有指向性');
+  const pr = memory.prefetch(['检查 llama.cpp 的 PR']);
+  assert.equal(pr.length, 1); assert.match(pr[0]!.text, /llama\.cpp/);
+});
+
+test('主题页有机械上限：普通主题最多 40 条，交接这类日志只留最近 12 条', () => {
+  const { memory, dir } = setup();
+  const base = new Date('2026-10-27T10:00:00Z');
+  for (let i = 0; i < 45; i++) memory.remember({ layer: 'fact', text: `项目事实 ${i}`, source: { type: 'observed' }, confidence: 0.6, tags: ['项目'] }, 'chief', new Date(base.getTime() + i * 60_000));
+  memory.renderViews();
+  const page = readFileSync(join(dir, 'pages', '项目.md'), 'utf8');
+  assert.equal((page.match(/项目事实 \d+/g) ?? []).length, 40);
+  assert.match(page, /还有 5 条没列出/);
+  for (let i = 0; i < 20; i++) memory.remember({ layer: 'fact', text: `交接 ${i}`, source: { type: 'observed' }, confidence: 0.6, tags: ['交接'] }, 'chief', new Date(base.getTime() + i * 60_000));
+  memory.renderViews();
+  const log = readFileSync(join(dir, 'pages', '交接.md'), 'utf8');
+  assert.match(log, /交接 19 ⚑ （/);
+  assert.doesNotMatch(log, /交接 7 ⚑ （/);
+  assert.match(log, /还有 8 条没列出/);
+  assert.match(log, /日志只留最近 12 条/);
 });

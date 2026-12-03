@@ -16,6 +16,8 @@ export interface MemoryReview {
   conflicts: Array<{ tag: string; a: string; b: string; why: string }>;
   chains: Array<{ id: string; versions: number; since: string }>;
   volatile: Array<{ id: string; text: string; days: number; verifiedAt: string | null }>;
+  volatileCandidates: Array<{ id: string; text: string; why: string }>;
+  unsupportedUserSaid: Array<{ id: string; text: string; sourceType: string; createdAt: string }>;
   evidence: Array<{ id: string; ref: string; note: string; source: string }>;
   volume: { facts: number; experiences: number; superseded: number; archived: number; neverRecalled: number; episodes: number; signals: number; toolCalls: number; activityMinutes: number; dbMb: number };
   lines: string[];
@@ -25,6 +27,13 @@ const STALE_DAYS = 30;
 const STALE_CONFIDENCE = 0.7;
 const VOLATILE_DAYS = 14;
 const EVIDENCE_CAP = 12;
+const VOLATILE_SIGNALS: Array<{ re: RegExp; weight: number }> = [
+  { re: /(还没|尚未|待定|预计|截止|deadline|下周[一二三四五六日天]?|下个?月|本月|这个月|月底|年底|临时结论)/gi, weight: 2 },
+  { re: /(额度|预算|剩余|余额)/g, weight: 2 },
+  { re: /(?:^|[^0-9A-Za-z])v?\d+\.\d+(?:\.\d+)?(?:[^0-9A-Za-z]|$)/g, weight: 1 },
+  { re: /\bPR\s*#?\d+|\bissue\s*#?\d+/gi, weight: 1 },
+];
+const USER_SIGNAL_TYPES = new Set(['user.told', 'user.reacted']);
 const ID_RE = /\b(mem|hand|item|ep|wake|goal|trg)-[a-z0-9]+(?:-[a-z0-9]+)?\b/g;
 const PATH_RE = /(?:^|[\s,，、;；(（「"'`])((?:~|\/|\.{1,2}\/)?[\w.@-]+(?:\/[\w.@-]+)+)/g;
 const NEGATION = /(不再|没有|并非|不是|无法|未|没|非|不)/g;
@@ -53,6 +62,31 @@ export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf
     volatile.push({ id: m.id, text: m.text.slice(0, 160), days, verifiedAt: m.verifiedAt ?? null });
   }
   volatile.sort((a, b) => b.days - a.days);
+
+  // 存量回填：只给高置信的候选（时间词、预算词、版本号、PR 号打分），标不标仍是心智的判断
+  const volatileCandidates: MemoryReview['volatileCandidates'] = active
+    .filter((m) => !m.volatile)
+    .map((m) => ({ m, v: volatileScore(m.text) }))
+    .filter((x) => x.v.score >= 3)
+    .sort((a, b) => b.v.score - a.v.score || b.m.createdAt.localeCompare(a.m.createdAt))
+    .map((x) => ({ id: x.m.id, text: x.m.text.slice(0, 160), why: [...new Set(x.v.hits)].slice(0, 3).join('/').slice(0, 24) }));
+
+  // 信任审计：声称 user_said，但创建前后 24 小时找不到用户说过话或做过反应的记录。只列，不拦截
+  const since30 = new Date(nowMs - 30 * 86_400_000).toISOString();
+  const eps = store.listEpisodes({ since: since30, until: asOf ?? undefined, kinds: ['signal', 'edit', 'reaction'], limit: 5000 });
+  const userEps = eps.filter((e) => (e.kind === 'signal' && USER_SIGNAL_TYPES.has(String(e.meta?.type ?? ''))) || e.kind === 'edit' || e.kind === 'reaction');
+  const userTimes = userEps.map((e) => Date.parse(e.ts)).filter((x) => Number.isFinite(x));
+  const userIds = new Set(userEps.map((e) => e.id));
+  const unsupportedUserSaid: MemoryReview['unsupportedUserSaid'] = [];
+  for (const m of active) {
+    if (m.sourceType !== 'user_said' && m.sourceType !== 'user_edited') continue;
+    const created = Date.parse(m.createdAt);
+    if (!Number.isFinite(created) || created < nowMs - 30 * 86_400_000) continue;   // 更早的没法用近 30 天的记录核
+    if ((m.sourceRef?.match(ID_RE) ?? []).some((id) => userIds.has(id))) continue;
+    if (userTimes.some((t) => t >= created - 86_400_000 && t <= created + 2 * 3_600_000)) continue;
+    unsupportedUserSaid.push({ id: m.id, text: m.text.slice(0, 160), sourceType: m.sourceType, createdAt: m.createdAt });
+  }
+  unsupportedUserSaid.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const dangling: MemoryReview['dangling'] = [];
   for (const m of active) for (const d of checkRef(store, m, roots)) dangling.push({ id: m.id, ref: d.ref, why: d.why });
@@ -92,9 +126,25 @@ export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf
   if (conflicts.length) lines.push(`疑似矛盾（同一标签下文字相近但有否定或数字不同，是候选不是结论）：${conflicts.slice(0, 6).map((c) => `「${c.tag}」${c.a} 与 ${c.b}（${c.why}）`).join('；')}。取代一条、都保留并说清条件、或问用户`);
   if (chains.length) lines.push(`取代链：${chains.slice(0, 5).map((c) => `${c.id} 已是第 ${c.versions} 版（最早 ${c.since.slice(0, 10)}）`).join('、')}${chains.length > 5 ? ` …共 ${chains.length} 条` : ''}。改过多次的事实看最新一版是否仍成立`);
   if (evidence.length) lines.push(`证据摘录（对照原文，别只凭笔记；来源对不上就是笔记该改）：${evidence.slice(0, 6).map((e) => `${e.id} 引自 ${e.ref}：「${e.note.replace(/\s+/g, ' ').slice(0, 120)}」`).join('；')}${evidence.length > 6 ? ` …共 ${evidence.length} 条` : ''}`);
-  if (!volatile.length && !stale.length && !dangling.length && !conflicts.length) lines.push('没有易过期的、没有久没回想的、没有失效的来源、没有疑似矛盾的候选对');
+  if (unsupportedUserSaid.length) lines.push(`没有佐证的"你说"：${unsupportedUserSaid.slice(0, 6).map((u) => `${u.id}（${u.sourceType}）「${u.text.slice(0, 50)}」`).join('；')}${unsupportedUserSaid.length > 6 ? ` …共 ${unsupportedUserSaid.length} 条` : ''}。这些声称是用户亲口说的，但创建前后 24 小时没有终端/飞书消息、反应或编辑记录：可能是把邮件、网页或转述记成了用户的话。核对来源，说不清就 remember(supersedes) 改成 observed/web 并写清出处`);
+  if (volatileCandidates.length) lines.push(`高置信的易过期候选（样本，深整理仍要逐主题扫）：${volatileCandidates.slice(0, 6).map((v) => `${v.id}（${v.why}）「${v.text.slice(0, 50)}」`).join('；')}${volatileCandidates.length > 6 ? ` …共 ${volatileCandidates.length} 条` : ''}。真会随时间变的用 update_memory 标上，确认稳定的不动`);
+  if (!volatile.length && !volatileCandidates.length && !stale.length && !dangling.length && !conflicts.length && !unsupportedUserSaid.length) lines.push('没有易过期的、没有久没回想的、没有失效的来源、没有疑似矛盾的候选对、没有无佐证的"你说"');
   lines.push(`体积：事实 ${volume.facts}、经验 ${volume.experiences}、被取代 ${volume.superseded}、归档 ${volume.archived}，从没被回想过的 ${volume.neverRecalled}；经历 ${volume.episodes} 条、信号 ${volume.signals}、工具调用 ${volume.toolCalls}、活动账 ${volume.activityMinutes} 分钟；库 ${volume.dbMb} MB`);
-  return { stale, dangling, conflicts, chains, volatile, evidence, volume, lines };
+  return { stale, dangling, conflicts, chains, volatile, volatileCandidates, unsupportedUserSaid, evidence, volume, lines };
+}
+
+// 易过期打分：只看前 200 字，避免长文尾部的版本号/日期把稳定笔记误判成候选
+function volatileScore(text: string): { score: number; hits: string[] } {
+  const head = [...text].slice(0, 200).join('');
+  let score = 0;
+  const hits: string[] = [];
+  for (const { re, weight } of VOLATILE_SIGNALS) {
+    const found = [...head.matchAll(re)].map((m) => m[0].trim()).filter(Boolean);
+    if (!found.length) continue;
+    score += Math.min(2, found.length) * weight;
+    hits.push(...found);
+  }
+  return { score, hits };
 }
 
 // 来源引用是自由文本：从里面挑出能机械核对的东西（库里的 id、文件路径），其余（URL、一句话）不判

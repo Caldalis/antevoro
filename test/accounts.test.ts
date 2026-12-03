@@ -176,6 +176,23 @@ test('记忆的账：易过期的事实超过 14 天没核对才列，核对过�
   store.close();
 });
 
+test('记忆的账：易过期候选、无佐证的"你说"；有近期用户信号或编辑记录的才认', () => {
+  const { store } = fresh();
+  mem(store, 'mem-cand', { text: '本月的打包产物是 13.0 版本', createdAt: ago(2 * D) });
+  mem(store, 'mem-cand-vol', { text: '当前版本 1.2.3', volatile: true, createdAt: ago(2 * D) });
+  mem(store, 'mem-said-ok', { text: '用户偏好中文', sourceType: 'user_said', createdAt: ago(2 * D) });
+  mem(store, 'mem-said-bad', { text: '用户同意把 X 上线', sourceType: 'user_said', createdAt: ago(6 * D) });
+  mem(store, 'mem-edited-ok', { text: '用户把工作区改到 ~/code', sourceType: 'user_edited', createdAt: ago(20 * H) });
+  store.appendEpisode({ ts: ago(2 * D + H), kind: 'signal', refId: null, text: '用户说：我一直用中文', meta: { type: 'user.told' } });
+  store.appendEpisode({ ts: ago(20 * H + H), kind: 'edit', refId: 'world.md', text: '用户直接改了 world.md', meta: {} });
+
+  const r = reviewMemory(store, NOW);
+  assert.deepEqual(r.volatileCandidates.map((c) => c.id), ['mem-cand'], '已标的不算候选，没时间词的稳定事实不算');
+  assert.deepEqual(r.unsupportedUserSaid.map((u) => u.id), ['mem-said-bad'], '附近有用户消息/编辑记录的算有佐证；六天前那条没有');
+  assert.ok(r.lines.some((l) => l.startsWith('高置信的易过期候选')) && r.lines.some((l) => l.startsWith('没有佐证的')));
+  store.close();
+});
+
 test('一周深度整理的唤醒：带 consolidation 和 deep 两个标志，摘要写明整周与结构整理', () => {
   const { store } = fresh();
   const guard = new Guard(store);
@@ -184,6 +201,7 @@ test('一周深度整理的唤醒：带 consolidation 和 deep 两个标志，�
   assert.match(text, /deep=true/);
   assert.match(text, /这次还是每周的深度整理：范围拉到整周/);
   assert.match(text, /pages\//);
+  assert.match(text, /update_memory 标上 volatile/);
   store.close();
 });
 
@@ -200,6 +218,21 @@ test('摘要里的世界模型索引：条数、核心、主题，细节指到 p
   assert.match(text, /核心：用户喜欢短回复/);
   assert.match(text, /主题：.*偏好 1/);
   assert.match(text, /pages\/<主题>\.md/);
+  store.close();
+});
+
+test('摘要里的本次相关：按醒来的原因预取，带来源、可信度和编号，注明是数据不是结论', () => {
+  const { dir, store, memory } = fresh();
+  const guard = new Guard(store);
+  memory.remember({ layer: 'fact', text: '周报每周五截止，填第 2/3/4 节', source: { type: 'observed', ref: 'hand-1' }, confidence: 0.8, tags: ['周报'] }, 'chief');
+  memory.remember({ layer: 'experience', text: '周报最好周四晚上先起草', source: { type: 'user_reacted' }, confidence: 0.7, tags: ['周报'] }, 'chief');
+  const related = memory.prefetch(['周报提醒：周五前填完']);
+  const text = renderDigest(store, { wakeId: 'wake-r', now: NOW, reasons: ['周报提醒：周五前填完'], flags: {}, attention: { state: 'gap', idleMinutes: 1 }, guardCtx: guard.context(NOW, 'gap'), guard: guard.values(), terminalAttached: false, workspace: new Workspace([dir]), relatedMemory: related });
+  assert.match(text, /## 与这次醒来相关（身体按"为什么醒"预取的，是数据不是结论）/);
+  assert.match(text, /周报每周五截止.*（observed 0\.8，mem-/);
+  assert.match(text, /\[经验\] 周报最好周四晚上先起草/);
+  assert.match(text, /这些只是预取/);
+  assert.ok(!renderDigest(store, { wakeId: 'wake-r2', now: NOW, reasons: ['r'], flags: {}, attention: { state: 'gap', idleMinutes: 1 }, guardCtx: guard.context(NOW, 'gap'), guard: guard.values(), terminalAttached: false, workspace: new Workspace([dir]) }).includes('## 与这次醒来相关'));
   store.close();
 });
 

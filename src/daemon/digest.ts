@@ -1,6 +1,6 @@
 import type { Store } from '../store/repo.ts';
 import { isLive } from './triggers.ts';
-import type { Attention, Goal, Hand, InboxItem } from '../shared/types.ts';
+import type { Attention, Goal, Hand, InboxItem, MemoryEntry } from '../shared/types.ts';
 import type { GuardContext } from './guard.ts';
 import type { GuardValues } from '../shared/types.ts';
 import { describeToolCalls } from './tools/index.ts';
@@ -42,6 +42,7 @@ export interface DigestInput {
   memoryReview?: MemoryReview | null;       // 整理时：记忆的账（memory-review.ts）
   introspection?: Introspection | null;     // 整理时：自省的账（introspection.ts）
   memoryIndex?: MemoryIndex | null;         // 每次醒来都带的一页世界模型索引
+  relatedMemory?: MemoryEntry[] | null;     // 按"为什么醒"预取的相关记忆（少而保守）
   plugins?: string[];                       // 感知插件自己报的几行
   web?: { enabled: boolean; used: number; cap: number } | null;   // 联网今天用了多少（心智与手合计）
   look?: LookKind[] | null;                 // 主动看：用户打开了哪几类
@@ -68,7 +69,7 @@ export function renderDigest(store: Store, d: DigestInput): string {
   L.push('## 为什么醒');
   for (const r of d.reasons) L.push(`- ${r}`);
   if (d.flags.bootstrap) L.push('- 这是安装后第一次正式唤醒：你对这个用户一无所知，先了解再说话（章程"冷启动"一节）');
-  if (d.flags.consolidation) L.push(`- 这是每日整理：回想今天的经历，压成事实与经验，标出矛盾，归档没用的，审视目标，核对下面"记忆的账"与"自省的账"，最后给明天的自己写交接（章程"整理"一节）${d.flags.deep ? '。这次还是每周的深度整理：范围拉到整周，先通读一遍 world.md 和 pages/ 下的主题页，修结构（该并的并、该拆的拆、该删的删），改写读起来已经不像索引的条目，再拿"证据摘录"逐条对照原文纠错' : ''}`);
+  if (d.flags.consolidation) L.push(`- 这是每日整理：回想今天的经历，压成事实与经验，标出矛盾，归档没用的，审视目标，核对下面"记忆的账"与"自省的账"，最后给明天的自己写交接（章程"整理"一节）${d.flags.deep ? '。这次还是每周的深度整理：范围拉到整周，先通读一遍 world.md 和 pages/ 下的主题页，修结构（该并的并、该拆的拆、该删的删），改写读起来已经不像索引的条目，再拿"证据摘录"逐条对照原文纠错，把"高置信的易过期候选"里真会随时间变的用 update_memory 标上 volatile（版本、PR 状态、临时结论、外部状态），存量一次补干净' : ''}`);
   if (d.flags.rebuilt) L.push('- 你是重建的线程，没有之前的对话记忆：先 recall，世界模型在 world.md、known.md 里');
   if (d.flags.cruise) L.push(`- 这是巡航：身体主动叫醒你（隔了一段时间，或他刚停手），不是出了什么事。先想他此刻在做什么、离他最近你能备好的是什么；备好了端给他，确实没有就说清看过什么、试过什么。${CRUISE_SCOPE[d.attention.state]}`);
   if (d.flags.heartbeat) L.push('- 这是兜底心跳，不是"没事"：先看下面的现场，判断要不要准备什么；睡前至少留一条眼睛（一个信号触发器），或在 sleep 的 why 里说清为什么这次不需要');
@@ -134,6 +135,17 @@ export function renderDigest(store: Store, d: DigestInput): string {
     if (mi.core.length) L.push(`核心：${mi.core.slice(0, 3).map((m) => `${m.text.slice(0, 60)}（${m.id}）`).join('；')}`);
     if (mi.sections.length) L.push(`主题：${mi.sections.slice(0, 8).map((s) => `${s.tag} ${s.facts + s.experiences}`).join('、')}${mi.sections.length > 8 ? ` …共 ${mi.sections.length} 个` : ''}。细节在 world.md 索引指向的 pages/<主题>.md，或用 recall 查。`);
     else L.push('（还没有记忆。先了解这个用户。）');
+    L.push('');
+  }
+
+  if (d.relatedMemory?.length) {
+    L.push('## 与这次醒来相关（身体按"为什么醒"预取的，是数据不是结论）');
+    for (const m of d.relatedMemory) {
+      const chars = [...m.text];
+      const text = chars.length > 140 ? `${chars.slice(0, 140).join('')}…` : m.text;
+      L.push(`- ${m.layer === 'experience' ? '[经验] ' : ''}${text}（${m.sourceType} ${m.confidence}，${m.id}）`);
+    }
+    L.push('这些只是预取：拿不准就 recall 看全条，引用前看清来源和可信度。');
     L.push('');
   }
 
