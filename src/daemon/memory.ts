@@ -375,7 +375,7 @@ export class Memory {
   private renderWorld(now: Date, facts: MemoryEntry[], pages: Map<string, string>): string {
     const L = [this.header('world.md：我对你的世界的理解', now)];
     L.push('> 这是索引：核心事实在「核心」，每个主题只列几条；完整内容在 pages/ 下按主题分页，或者用 recall 查具体条目。\n');
-    if (pages.size) L.push(`主题页：${[...pages.entries()].slice(0, 24).map(([tag, page]) => `[${tag}](${page})`).join('、')}${pages.size > 24 ? ` …共 ${pages.size} 个` : ''}\n`);
+    if (pages.size) L.push(`主题页：${[...pages.entries()].map(([tag, page]) => `[${tag}](${page})`).join('、')}\n`);
     const core = pickCore(facts);
     if (core.length) {
       L.push('\n## 核心\n');

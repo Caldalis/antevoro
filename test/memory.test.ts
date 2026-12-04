@@ -262,6 +262,16 @@ test('预取：只按醒来的原因里少见的标签和英文标识符匹配�
   assert.equal(pr.length, 1); assert.match(pr[0]!.text, /llama\.cpp/);
 });
 
+test('world.md 列出所有主题页的入口，不再只列前 24 个', () => {
+  const { memory, dir } = setup();
+  for (let t = 0; t < 26; t++) {
+    for (let i = 0; i < 3; i++) memory.remember({ layer: 'fact', text: `主题 ${t} 的事实 ${i}`, source: { type: 'observed' }, confidence: 0.6, tags: [`主题${t}`, '公共'] }, 'chief');
+  }
+  memory.renderViews();
+  const world = readFileSync(join(dir, 'world.md'), 'utf8');
+  for (let t = 0; t < 26; t++) assert.ok(world.includes(`[主题${t}](pages/主题${t}.md)`), `主题${t} 有入口`);
+});
+
 test('主题页有机械上限：普通主题最多 40 条，交接这类日志只留最近 12 条', () => {
   const { memory, dir } = setup();
   const base = new Date('2026-10-27T10:00:00Z');

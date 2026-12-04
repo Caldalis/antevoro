@@ -111,6 +111,7 @@ export function evalMemory(store: Store, memory: Memory, opts: { home: string; n
   }
 
   const review = reviewMemory(store, now, opts.roots ?? [], null, join(opts.home, 'wakes'));
+  const activeVolatile = active.filter((m) => m.volatile).length;
   const userSaid = active.filter((m) => m.sourceType === 'user_said').length;
 
   const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—');
@@ -122,7 +123,7 @@ export function evalMemory(store: Store, memory: Memory, opts: { home: string; n
     ...misses.slice(0, 3).map((m) => `  未命中：「${m.query}」→ 期望 ${m.expect}；拿到 ${m.got.slice(0, 3).join(' | ') || '空'}`),
     `预取：最近 ${digests} 份唤醒摘要里 ${withRelated} 份带出了相关记忆（按醒来的原因里的标签与英文标识符匹配）。`,
     `体积：事实 ${review.volume.facts}、经验 ${review.volume.experiences}；world.md ${kb(bytes(join(memDir, 'world.md')))}、known.md ${kb(bytes(join(memDir, 'known.md')))}、主题页 ${pages} 个${maxPage ? `（最大 ${maxPage.file} ${kb(maxPage.bytes)}）` : ''}。`,
-    `易过期：已标 ${review.volatile.length}（其中 ${review.volatile.filter((v) => v.days >= 14).length} 条超过 14 天没核对），候选 ${review.volatileCandidates.length}；无佐证的"你说" ${review.unsupportedUserSaid.length}/${userSaid}。`,
+    `易过期：已标 ${activeVolatile}（其中 ${review.volatile.length} 条超过 14 天没核对），候选 ${review.volatileCandidates.length}；无佐证的"你说" ${review.unsupportedUserSaid.length}/${userSaid}。`,
   ];
 
   return {
@@ -130,7 +131,7 @@ export function evalMemory(store: Store, memory: Memory, opts: { home: string; n
     retrieval: { runnable: runnable.length, hits, misses, literal: { sampled: sample.length, hits: literalHits } },
     behavior: { wakes: wakes.length, decisionWakes, recallBeforeDecision, recallAny },
     prefetch: { digests, withRelated },
-    footprint: { facts: review.volume.facts, experiences: review.volume.experiences, volatile: review.volatile.length, volatileStale: review.volatile.filter((v) => v.days >= 14).length, pages, worldBytes: bytes(join(memDir, 'world.md')), knownBytes: bytes(join(memDir, 'known.md')), maxPage },
+    footprint: { facts: review.volume.facts, experiences: review.volume.experiences, volatile: activeVolatile, volatileStale: review.volatile.length, pages, worldBytes: bytes(join(memDir, 'world.md')), knownBytes: bytes(join(memDir, 'known.md')), maxPage },
     trust: { userSaid, unsupported: review.unsupportedUserSaid.length },
     lines,
   };

@@ -21,6 +21,7 @@ test('记忆评测：改述命中与未命中分开算、字面自检、行为�
   const { dir, store, memory } = setup();
   memory.remember({ layer: 'fact', text: '用户要求始终用中文交流', source: { type: 'user_said' }, confidence: 0.9, tags: ['偏好'] }, 'chief', NOW);
   memory.remember({ layer: 'fact', text: 'antevoro 用 pnpm 管理依赖', source: { type: 'observed' }, confidence: 0.8, tags: ['antevoro'] }, 'chief', NOW);
+  memory.remember({ layer: 'fact', text: '当前打包版本 13.0', source: { type: 'observed' }, confidence: 0.6, tags: ['打包'], volatile: true }, 'chief', NOW);
 
   const finish = (id: string) => store.finishWake(id, { selfNote: null, tokens: 10, durationMs: 1000, outcome: 'ok', toolCallCount: 2, endedWith: 'sleep', sleepUntil: null });
   const call = (id: string, wakeId: string, ts: string, tool: string) => store.insertToolCall({ id, wakeId, ts, tool, args: {}, outcome: 'accepted', result: { ok: true }, whyRejected: null, durationMs: 1 });
@@ -47,11 +48,13 @@ test('记忆评测：改述命中与未命中分开算、字面自检、行为�
   assert.equal(r.retrieval.runnable, 2, '库里没有的知识不计入检索失败');
   assert.equal(r.retrieval.hits, 1, 'pnpm 命中；改述的"什么语言"字面检索命中不了');
   assert.equal(r.retrieval.misses.length, 1);
-  assert.equal(r.retrieval.literal.sampled, 2);
-  assert.equal(r.retrieval.literal.hits, 2, '拿自己的前 40 字查自己，都应进前 5');
+  assert.equal(r.retrieval.literal.sampled, 3);
+  assert.equal(r.retrieval.literal.hits, 3, '拿自己的前 40 字查自己，都应进前 5');
   assert.deepEqual(r.behavior, { wakes: 2, decisionWakes: 2, recallBeforeDecision: 1, recallAny: 2 });
   assert.deepEqual(r.prefetch, { digests: 2, withRelated: 1 });
-  assert.equal(r.footprint.facts, 2);
+  assert.equal(r.footprint.facts, 3);
+  assert.equal(r.footprint.volatile, 1, '已标的按活跃记忆数报，不是只报超过 14 天的');
+  assert.equal(r.footprint.volatileStale, 0);
   assert.ok(r.lines.some((l) => l.includes('改述检索')) && r.lines.some((l) => l.includes('先查过记忆')));
   store.close();
 });
