@@ -21,42 +21,54 @@ function setup(start: 'focused' | 'gap' | 'away' = 'focused') {
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());
   const loud: Array<{ id: string; tier: number; others: number }> = [];
+  const digests: Array<{ ids: string[]; unseen: number; tier: number }> = [];
   const state = { attention: start as 'focused' | 'gap' | 'away', halted: false };
-  const nudger = { deliver: (i: InboxItem, tier: number, others = 0) => { loud.push({ id: i.id, tier, others }); } };
+  const nudger = {
+    deliver: (i: InboxItem, tier: number, others = 0) => { loud.push({ id: i.id, tier, others }); },
+    digest: (items: InboxItem[], unseen: number, tier: number) => { digests.push({ ids: items.map((i) => i.id), unseen, tier }); },
+  };
   const inbox = new Inbox({ store, guard, attention: () => state.attention, workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {}, nudger: nudger as never, halted: () => state.halted, cli: '/opt/antevoro/bin/antevoro' });
   const file = (name: string) => readFileSync(join(dir, 'state', name), 'utf8');
   const base = { detail: null, whyNow: '为什么现在', goalId: DEFAULT_GOAL_ID, handId: null, source: 'chief', memoryIds: [] };
   const pub = async (title: string, nudge: number, extra: Record<string, unknown> = {}) => { const r = await inbox.publish({ ...base, type: 'finding', title, nudge, ...extra }); assert.ok(r.ok, JSON.stringify(r)); return r.itemId; };
   const later = (min: number) => new Date(Date.now() + min * 60_000);
-  return { dir, store, inbox, loud, state, file, pub, later };
+  return { dir, store, inbox, loud, digests, state, file, pub, later };
 }
 
-test('投递：专注时先投到第 1 档，差的那截在下一个空档补投；一个空档只响一次；看过就不再投', async () => {
-  const { store, inbox, loud, state, pub, later } = setup('focused');
+test('投递：专注时先到第 1 档；下一个空档把所有没看过的合成一条汇总，全部到第 3 档', async () => {
+  const { store, inbox, loud, digests, state, pub, later } = setup('focused');
   const a = await pub('安全修复备好了', 3);
   const b = await pub('文档有六处对不上', 3);
   assert.deepEqual([store.getItem(a)!.delivered, store.getItem(b)!.delivered], [1, 1]);
   assert.equal(loud.length, 0, '专注时不响');
 
   inbox.delivery.settle(later(30));
-  assert.equal(loud.length, 0, '还在专注：不补');
+  assert.equal(digests.length, 0, '还在专注：不投汇总');
 
   state.attention = 'gap';   // 回来、解锁、开终端
   inbox.delivery.settle(later(31));
-  assert.deepEqual(loud, [{ id: a, tier: 3, others: 1 }], '先发的那条响一次，带上"还有 1 条没看过"');
-  assert.equal(store.getItem(a)!.delivered, 3);
+  assert.deepEqual(digests, [{ ids: [a, b], unseen: 2, tier: 3 }], '一条汇总，两条都在里面');
+  assert.deepEqual([store.getItem(a)!.delivered, store.getItem(b)!.delivered], [3, 3], '汇总即投到第 3 档');
+  assert.equal(loud.length, 0, '汇总不再逐条响');
   inbox.delivery.settle(later(32));
-  assert.equal(loud.length, 1, '同一个空档不响第二次');
-  assert.equal(store.getItem(b)!.delivered, 2, '另一条先到不响的第 2 档');
-
-  inbox.delivery.settle(later(40));
-  assert.deepEqual(loud[1], { id: b, tier: 3, others: 1 }, '下一个空档轮到它');
+  assert.equal(digests.length, 1, '都到过第 3 档，同一个空档不重复');
 
   const c = await pub('第三条', 3);
   assert.equal(store.getItem(c)!.delivered, 2, '刚响过：这条先到第 2 档');
   inbox.delivery.markSeen(later(41));
   inbox.delivery.settle(later(50));
-  assert.equal(loud.length, 2, '用户看过收件箱了，不再为它响');
+  assert.equal(digests.length, 1, '用户看过收件箱了，不再汇总');
+  store.close();
+});
+
+test('投递：离开时也发汇总，不拖到回来才说', async () => {
+  const { store, inbox, digests, state, pub, later } = setup('focused');
+  const a = await pub('第一条', 3);
+  const b = await pub('第二条', 3);
+  state.attention = 'away';
+  inbox.delivery.settle(later(5));
+  assert.deepEqual(digests.map((d) => d.ids), [[a, b]]);
+  assert.deepEqual([store.getItem(a)!.delivered, store.getItem(b)!.delivered], [3, 3]);
   store.close();
 });
 
@@ -86,33 +98,35 @@ test('投递：四档各有各的出口——0 不亮菜单栏，1 进菜单栏�
   assert.match(file('alive'), /^\d{4}-\d\d-\d\dT/);
 });
 
-test('投递：see_by 到点还没看到，下一个空档按第 3 档投一次；看到过就不投；不是时间的被拒', async () => {
-  const { store, inbox, loud, state, pub, later } = setup('focused');
+test('投递：see_by 到点还没看到，下一个空档进汇总按第 3 档投一次；看到过就不投；不是时间的被拒', async () => {
+  const { store, inbox, digests, state, pub, later } = setup('focused');
   const due = later(60).toISOString();
   const a = await pub('同事要的表今天截止', 1, { seeBy: due });
   const seen = await pub('另一条也有时限', 1, { seeBy: due });
   store.updateItem(seen, { seenAt: later(5).toISOString() });
   state.attention = 'gap';
   inbox.delivery.settle(later(30));
-  assert.equal(loud.length, 0, '还没到时限');
+  assert.equal(digests.length, 0, '还没到时限');
   inbox.delivery.settle(later(61));
-  assert.deepEqual(loud.map((l) => [l.id, l.tier]), [[a, 3]], '到时限、没看到的那条响；看到过的不响');
+  assert.deepEqual(digests.map((d) => [d.ids, d.tier]), [[[a], 3]], '到时限、没看到的那条进汇总；看到过的不进');
   assert.equal(store.getItem(a)!.nudge, 1, '心智给的档没被改写');
   const bad = await inbox.publish({ detail: null, whyNow: 'w', goalId: null, handId: null, source: 'chief', memoryIds: [], type: 'finding', title: 'x', nudge: 1, seeBy: '明天下午' });
   assert.ok(!bad.ok && /see_by/.test(bad.rejected));
   store.close();
 });
 
-test('投递：每天第 3 档用完的不丢，第二天空档接着投', async () => {
-  const { store, inbox, loud, pub, later } = setup('gap');
-  for (let i = 0; i < 3; i++) { await pub(`第 ${i} 条`, 3); inbox.delivery.settle(later(10 * (i + 1))); }
-  assert.equal(loud.length, 3, '今天三次用完');
+test('投递：每天第 3 档用完的不丢，第二天空档汇总接着投', async () => {
+  const { store, inbox, digests, pub, later } = setup('gap');
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i++) { ids.push(await pub(`第 ${i} 条`, 3)); inbox.delivery.settle(later(10 * (i + 1))); }
+  assert.deepEqual(ids.map((id) => store.getItem(id)!.delivered), [3, 3, 3], '今天三次都到了第 3 档');
   const d = await pub('第四条', 3);
   inbox.delivery.settle(later(60));
   assert.equal(store.getItem(d)!.delivered, 2);
   assert.equal(store.getItem(d)!.nudge, 3, '想要的档还记着');
   inbox.delivery.settle(later(24 * 60 + 60));
-  assert.equal(store.getItem(d)!.delivered, 3, '第二天补上');
+  assert.equal(store.getItem(d)!.delivered, 3, '第二天进汇总补上');
+  assert.ok(digests.some((x) => x.ids.includes(d)));
   store.close();
 });
 

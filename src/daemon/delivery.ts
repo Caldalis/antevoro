@@ -76,20 +76,29 @@ export class Delivery {
     return target;
   }
 
-  // 每拍一次：压后到期的放回；没看过又没投够的，不响的档随时补，响的档只在空档补、一个空档一条
+  // 每拍一次：压后到期的放回；空档/离开时把没看过、想要第 2/3 档的合成一条汇总投第 3 档。
+  // 不再一条一条等空档：真实运行里第 1 档 119 次只换 6 次反应，72 条从未被看到，补投追不上发布。
   settle(now: Date): void {
     for (const i of this.d.store.listItems({ status: ['held'] })) {
       if (i.heldUntil && new Date(i.heldUntil).getTime() <= now.getTime()) this.release(i, now, '压后到期');
     }
-    const waiting = this.waiting(now);
-    for (const i of waiting) this.deliver(i, now, { loud: false });
-    if (this.d.halted?.() || this.d.attention() !== 'gap') return;
-    const loud = this.waiting(now).filter((i) => wantedTier(i, now) >= 3).sort(byUrgency);
-    if (loud.length) this.deliver(loud[0]!, now, { others: this.unseen().length - 1 });
-  }
-
-  private waiting(now: Date): InboxItem[] {
-    return this.d.store.listItems({ status: ['published'] }).filter((i) => !seenSinceAsk(i) && wantedTier(i, now) > (i.delivered ?? 0));
+    if (this.d.halted?.()) return;
+    const attention = this.d.attention();
+    if (attention !== 'gap' && attention !== 'away') return;
+    const unseen = this.unseen();
+    const big = unseen.filter((i) => wantedTier(i, now) >= 2 && wantedTier(i, now) < 4 && (i.delivered ?? 0) < 3).sort(byUrgency);
+    if (!big.length) return;
+    const tier = this.allowedNow(3, now, true);
+    if (tier < 3) {
+      for (const i of big) this.deliver(i, now, { loud: false });
+      return;
+    }
+    this.d.nudger?.digest(big, unseen.length, tier as Nudge);
+    const ts = now.toISOString();
+    for (const i of big) {
+      this.d.store.updateItem(i.id, { delivered: 3 });
+      this.d.store.insertAttention({ ts, state: attention, source: 'nudge', inboxReadAt: null, nudgeTier: 3, nudgeItemId: i.id, reactedAfterMs: null });
+    }
   }
 
   private unseen(): InboxItem[] {

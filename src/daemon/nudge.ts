@@ -10,9 +10,30 @@ import type { NudgeConfig } from '../shared/config.ts';
 
 export interface NudgeDeps { store: Store; config: NudgeConfig; log: (l: string) => void }
 
+const LABEL: Record<string, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
+
 export class NudgeDeliverer {
   private d: NudgeDeps;
   constructor(deps: NudgeDeps) { this.d = deps; }
+
+  // 空档/离开时的一条汇总：不再一条一条等下一个空档，把所有没看过的合成一条投出去
+  digest(items: InboxItem[], unseen: number, tier: Nudge): void {
+    const top = items.slice(0, 3).map((i, k) => `${k + 1}. ${LABEL[i.type] ?? i.type}：${i.title}`).join('\n');
+    const text = `antevoro：收件箱里有 ${unseen} 条没看过\n${top}${items.length > 3 ? `\n…还有 ${items.length - 3} 条` : ''}\n看和点头：菜单栏的 antevoro 图标，或终端里 antevoro inbox`;
+    void this.streamDigest(text, unseen).catch((e) => this.d.log(`[nudge] digest failed: ${e instanceof Error ? e.message : e}`));
+  }
+
+  private async streamDigest(text: string, unseen: number): Promise<void> {
+    const c = this.d.config;
+    if (c.tier3 === 'lark' && (c.larkChatId || c.larkUserId)) {
+      const target = c.larkChatId ? ['--chat-id', c.larkChatId] : ['--user-id', c.larkUserId!];
+      await run('lark-cli', ['im', '+messages-send', '--as', 'bot', ...target, '--text', text, '--idempotency-key', `antevoro-digest-${Date.now()}`.slice(0, 64)]);
+      this.d.log(`[nudge] digest → lark: ${unseen} unseen`);
+      return;
+    }
+    await notify('收件箱汇总', `你不在时有 ${unseen} 条没看过；${String(text.split('\n')[1] ?? '').slice(0, 160)}`, false);
+    this.d.log(`[nudge] digest → notification center: ${unseen} unseen`);
+  }
 
   // others：收件箱里除它之外还有几条用户没看过的，带在同一条里说，不为每条各响一次
   deliver(item: InboxItem, tier: Nudge, others = 0): void {
