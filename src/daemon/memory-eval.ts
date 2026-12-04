@@ -110,7 +110,7 @@ export function evalMemory(store: Store, memory: Memory, opts: { home: string; n
     }
   }
 
-  const review = reviewMemory(store, now, opts.roots ?? []);
+  const review = reviewMemory(store, now, opts.roots ?? [], null, join(opts.home, 'wakes'));
   const userSaid = active.filter((m) => m.sourceType === 'user_said').length;
 
   const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—');

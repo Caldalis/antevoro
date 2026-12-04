@@ -126,7 +126,7 @@ function memoryReview(): void {
   const store = openStore();
   const cfg = loadConfig(ANTEVORO_HOME);
   const ws = new Workspace(workspaceRoots(cfg.workspaces.roots));
-  const r = reviewMemory(store, new Date(), [...ws.roots, ...ws.repos().map((x) => x.path)]);
+  const r = reviewMemory(store, new Date(), [...ws.roots, ...ws.repos().map((x) => x.path)], null, join(ANTEVORO_HOME, 'wakes'));
   store.close();
   for (const l of r.lines) console.log(`- ${l}`);
 }
@@ -170,6 +170,19 @@ function wakes(id?: string): void {
     if (existsSync(digest)) console.log('\n--- 态势摘要 ---\n' + readFileSync(digest, 'utf8'));
     console.log('\n--- 工具调用 ---');
     for (const c of store.listToolCalls(id)) console.log(`${c.ts.slice(11, 19)} ${c.tool} ${c.outcome}${c.whyRejected ? `：${c.whyRejected}` : ''} ${JSON.stringify(c.args).slice(0, 120)}`);
+    const transcript = join(ANTEVORO_HOME, 'wakes', id, 'transcript.jsonl');
+    if (existsSync(transcript)) {
+      console.log('\n--- 转录（第 0 层，单条截断）---');
+      for (const line of readFileSync(transcript, 'utf8').split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          const r = JSON.parse(line) as { ts?: string; kind?: string; tool?: string; outcome?: string; endedWith?: string; text?: string; output?: string; reasons?: string[]; command?: string };
+          const head = `${String(r.ts ?? '').slice(11, 19)} ${r.kind ?? '?'}${r.tool ? ` ${r.tool}` : ''}${r.outcome ? ` ${r.outcome}` : ''}${r.endedWith ? ` ${r.endedWith}` : ''}`;
+          const body = String(r.text ?? r.output ?? (r.reasons ?? []).join('；') ?? r.command ?? '').replace(/\s+/g, ' ').slice(0, 160);
+          console.log(`${head} ${body}`);
+        } catch { /* 坏行跳过 */ }
+      }
+    }
   } else {
     for (const w of store.listWakes(20)) console.log(`${w.id} ${localTime(w.ts)} ${w.endedWith ?? '进行中'} 工具 ${w.toolCallCount} token ${w.tokens ?? '-'} ${Object.entries(w.flags).filter(([, v]) => v).map(([k]) => k).join(',')} ${(w.outcome ?? '').slice(0, 60)}`);
   }

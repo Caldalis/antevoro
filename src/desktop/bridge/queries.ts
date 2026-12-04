@@ -225,7 +225,7 @@ export class Queries {
   memoryReview(): MemoryReviewView {
     const cfg = this.config();
     const empty: MemoryReviewView = { stale: [], dangling: [], conflicts: [], chains: [], volume: { facts: 0, experiences: 0, superseded: 0, archived: 0, neverRecalled: 0, episodes: 0, signals: 0, toolCalls: 0, activityMinutes: 0, dbMb: 0 }, lines: [] };
-    return this.read((store) => reviewMemory(store, new Date(), cfg.workspaces.roots), empty);
+    return this.read((store) => reviewMemory(store, new Date(), cfg.workspaces.roots, null, join(cfg.home, 'wakes')), empty);
   }
 
   metrics(days: number | null): MetricsView {

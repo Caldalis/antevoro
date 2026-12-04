@@ -193,6 +193,24 @@ test('记忆的账：易过期候选、无佐证的"你说"；有近期用户信
   store.close();
 });
 
+test('记忆的账：wake 来源先从这次唤醒的转录里找最像的一段，找不到再退回唤醒结局', () => {
+  const { dir, store } = fresh();
+  const wakesDir = join(dir, 'wakes');
+  mkdirSync(join(wakesDir, 'wake-tr'), { recursive: true });
+  writeFileSync(join(wakesDir, 'wake-tr', 'transcript.jsonl'), [
+    JSON.stringify({ ts: ago(1 * D), kind: 'assistant', text: '周报每周五截止，填第 2/3/4 节' }),
+    JSON.stringify({ ts: ago(1 * D), kind: 'end', endedWith: 'sleep', text: 'sleep：看完了' }),
+  ].join('\n') + '\n');
+  store.insertWake({ id: 'wake-tr', ts: ago(1 * D), reason: ['r'], urgent: false, digestHash: '', flags: {} });
+  store.finishWake('wake-tr', { selfNote: null, tokens: 0, durationMs: 1, outcome: 'sleep：看完了', toolCallCount: 0, endedWith: 'sleep', sleepUntil: null });
+  mem(store, 'mem-tr', { sourceRef: 'wake-tr', text: '周报每周五截止' });
+  mem(store, 'mem-tr-other', { sourceRef: 'wake-tr', text: '完全无关的火星天气' });
+  const r = reviewMemory(store, NOW, [], null, wakesDir);
+  assert.match(r.evidence.find((e) => e.id === 'mem-tr')!.note, /周报每周五截止/);
+  assert.match(r.evidence.find((e) => e.id === 'mem-tr-other')!.note, /sleep：看完了/, '转录里没有相似的，退回唤醒结局');
+  store.close();
+});
+
 test('一周深度整理的唤醒：带 consolidation 和 deep 两个标志，摘要写明整周与结构整理', () => {
   const { store } = fresh();
   const guard = new Guard(store);

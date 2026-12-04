@@ -5,6 +5,7 @@ import type { Store } from '../store/repo.ts';
 import type { MemoryEntry } from '../shared/types.ts';
 import { textSimilarity } from '../shared/similarity.ts';
 import { statusAsOf } from './memory.ts';
+import { transcriptExcerpt } from './transcript.ts';
 
 // 记忆的账（product-design §3.5 记忆清洁）：身体只算事实，不归档、不改可信度，归档与取代是心智整理时的判断。
 // 六件：久没回想且可信度低的；来源引用已不存在的；同一标签下疑似矛盾的候选对；取代链；易过期却久没核对的；体积。
@@ -39,7 +40,7 @@ const PATH_RE = /(?:^|[\s,，、;；(（「"'`])((?:~|\/|\.{1,2}\/)?[\w.@-]+(?:\
 const NEGATION = /(不再|没有|并非|不是|无法|未|没|非|不)/g;
 
 // asOf：回放时按原唤醒那一刻看（之后记的不出现，之后才被取代或归档的还活着）
-export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf: string | null = null): MemoryReview {
+export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf: string | null = null, wakesDir: string | null = null): MemoryReview {
   const nowMs = now.getTime();
   const all = store.listMemory({ status: ['active', 'superseded', 'archived'] }).map((m) => (asOf ? { m, st: statusAsOf(store, m, asOf) } : { m, st: m.status })).filter((x) => x.st !== null);
   const active = all.filter((x) => x.st === 'active').map((x) => x.m);
@@ -99,7 +100,7 @@ export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf
     if (evidence.length >= EVIDENCE_CAP) break;
     if (!m.sourceRef?.trim()) continue;
     if (m.verifiedAt && nowMs - new Date(m.verifiedAt).getTime() < 30 * 86_400_000) continue;   // 近一个月核对过的不再重复
-    const hit = noteEvidence(store, m.sourceRef);
+    const hit = noteEvidence(store, m.sourceRef, m.text, wakesDir);
     if (hit) evidence.push({ id: m.id, ref: hit.id, note: hit.text.slice(0, 300), source: m.sourceRef.slice(0, 120) });
   }
 
@@ -166,12 +167,17 @@ function checkRef(store: Store, m: MemoryEntry, roots: string[]): Array<{ ref: s
   return out;
 }
 
-// 来源引用里第一个能在库里找到的记录：用来给整理附上原文。URL 和自由文本不判
+// 来源引用里第一个能在库里找到的记录：用来给整理附上原文。URL 和自由文本不判。
+// wake 引用先到那次唤醒的转录里找和笔记最像的一段（原话/当时看到的东西），找不到再退回唤醒结局
 const EVIDENCE_KINDS = new Set(['ep', 'hand', 'item', 'wake', 'mem']);
-function noteEvidence(store: Store, ref: string): { id: string; text: string } | null {
+function noteEvidence(store: Store, ref: string, needle = '', wakesDir: string | null = null): { id: string; text: string } | null {
   for (const m of ref.match(ID_RE) ?? []) {
     if (!EVIDENCE_KINDS.has(m.split('-')[0]!)) continue;
     const kind = m.split('-')[0];
+    if (kind === 'wake' && wakesDir) {
+      const quote = transcriptExcerpt(wakesDir, m, needle);
+      if (quote?.trim()) return { id: m, text: quote };
+    }
     const text = kind === 'ep' ? store.getEpisode(m)?.text
       : kind === 'hand' ? store.getHand(m)?.report
         : kind === 'item' ? store.getItem(m)?.detail

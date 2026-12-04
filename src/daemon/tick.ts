@@ -6,6 +6,7 @@ import { AppServer } from '../codex/appserver.ts';
 import { SignalBus } from './bus.ts';
 import { Guard } from './guard.ts';
 import { Memory } from './memory.ts';
+import { pruneTranscripts, TRANSCRIPT_RETENTION_DAYS } from './transcript.ts';
 import { Inbox } from './inbox.ts';
 import { Chief } from './chief.ts';
 import { HandManager } from './hands.ts';
@@ -201,6 +202,8 @@ export class Daemon {
         return;
       }
       this.backup();
+      const pruned = pruneTranscripts(join(this.home, 'wakes'), new Date());
+      if (pruned) this.log(`[daemon] pruned ${pruned} wake transcripts older than ${TRANSCRIPT_RETENTION_DAYS} days`);
     });
     this.wireAppServer();
     await this.chief.ensureThread();
@@ -208,6 +211,8 @@ export class Daemon {
     this.takeover.recover(new Date());
     this.ingestMemoryEdits();   // daemon 停着的时候用户改了 world.md / known.md：先收下，再渲染，不然会被覆盖掉
     this.memory.renderViews();
+    const pruned = pruneTranscripts(join(this.home, 'wakes'), new Date());
+    if (pruned) this.log(`[daemon] pruned ${pruned} wake transcripts older than ${TRANSCRIPT_RETENTION_DAYS} days`);
     this.inbox.renderBadge();
     this.watchMemory();
     this.watchConfig();
@@ -497,7 +502,7 @@ export class Daemon {
       attention: this.attentionCache, repos: this.sources.snapshot(lastTs), docs: recentDocs(this.workspace, lastTs ? Date.parse(lastTs) : now.getTime() - 7 * 86_400_000), goalReview: reviewGoals(this.store, now, this.guard.values()),
       activity: this.perception.activitySince(lastTs, now), perception: this.perception.snapshot(), pluginLines: this.plugins.digestLines(),
       // 整理时才算记忆的账与自省的账：平时心智要看就调 introspect
-      memoryReview: flags.consolidation ? reviewMemory(this.store, now, [...this.workspace.roots, ...this.workspace.repos().map((r) => r.path)]) : null,
+      memoryReview: flags.consolidation ? reviewMemory(this.store, now, [...this.workspace.roots, ...this.workspace.repos().map((r) => r.path)], null, join(this.home, 'wakes')) : null,
       introspection: flags.consolidation ? introspect(this.store, now, this.guard.values(), 7, this.home) : null,
       memoryIndex: this.memory.index(),
     };

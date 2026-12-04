@@ -6,6 +6,7 @@ import type { AppServer } from '../codex/appserver.ts';
 import type { DynamicToolCallParams } from '../codex/types.ts';
 import type { Store } from '../store/repo.ts';
 import type { Memory, MemoryIndex } from './memory.ts';
+import { WakeTranscript } from './transcript.ts';
 import type { Guard, GuardContext } from './guard.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Attention } from '../shared/types.ts';
@@ -63,6 +64,7 @@ interface ActiveWake {
   lastError: string | null;
   reconnects: number;               // 引擎自上次有进展以来报了几次"连不上、在重试"
   commands: CommandRun[];           // 心智在只读沙箱里自己跑的命令（git log 之类）：回放时对照用
+  transcript: WakeTranscript | null;   // 第 0 层：这次唤醒的可核转录（wakes/<id>/transcript.jsonl）
 }
 
 export interface CommandRun { command: string; cwd: string; exitCode: number | null; output: string | null }
@@ -144,6 +146,7 @@ export class Chief extends EventEmitter {
     const now = new Date();
     if (this.active) {
       // 醒着时递进来的是用户的话：只有这一轮（这个 turn）算用户主动，同一次唤醒里别的 turn 各按各的来源
+      this.active.transcript?.input(input.reasons);
       const hint = input.flags.userInitiated && this.d.guard.values().userTaskAccess === 'open' ? '\n\n用户任务不设限已开：上面有用户主动说的话，这一轮算用户主动，你可以自己判断要不要派不设限的手（dispatch_hand 的 access=open）。只在默认档做不到、而他要的事确实需要时才用。' : '';
       const text = `## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}${input.framing?.length ? `\n\n## 醒来的现场\n${input.framing.join('\n')}` : ''}`;
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: text + hint, text_elements: [] }] });
@@ -171,7 +174,9 @@ export class Chief extends EventEmitter {
     const dir = join(this.d.wakesDir, wakeId);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'digest.md'), digest);
-    this.active = { wakeId, turnId: null, turnOrigins: new Map(), ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [] };
+    const transcript = new WakeTranscript(this.d.wakesDir, wakeId);
+    transcript.start({ reasons: input.reasons, flags: flags as unknown as Record<string, unknown> });
+    this.active = { wakeId, turnId: null, turnOrigins: new Map(), ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [], transcript };
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
@@ -197,7 +202,15 @@ export class Chief extends EventEmitter {
     // 这个工具调用跑在哪个 turn 上由引擎给：唤醒里的 turn 各算各的来源，工具自己声明不了
     this.active.ctx.turnId = params.turnId;
     this.active.ctx.turnOrigin = this.active.turnOrigins.get(params.turnId) ?? 'self';
-    return dispatchToolCall(params, this.active.ctx);
+    const response = await dispatchToolCall(params, this.active.ctx);
+    try {
+      const item = response.contentItems.find((x) => x.type === 'inputText');
+      const text = item && item.type === 'inputText' ? item.text : '';
+      let outcome = 'accepted';
+      try { const parsed = JSON.parse(text) as { ok?: boolean }; if (parsed.ok === false) outcome = 'rejected'; } catch { /* 非 JSON 就按 accepted */ }
+      this.active.transcript?.tool(params.tool, params.arguments ?? null, outcome, text);
+    } catch { /* 转录不能影响唤醒 */ }
+    return response;
   }
 
   onNotification(method: string, params: any): void {
@@ -217,9 +230,12 @@ export class Chief extends EventEmitter {
     }
     if (method === 'item/completed' && params.item?.type === 'agentMessage' && this.active) {
       this.active.lastMessage = params.item.text;
+      if (typeof params.item.text === 'string' && params.item.text.trim()) this.active.transcript?.assistant(params.item.text);
     }
     if (method === 'item/completed' && params.item?.type === 'commandExecution' && this.active) {
-      this.active.commands.push(commandRun(params.item));
+      const run = commandRun(params.item);
+      this.active.commands.push(run);
+      this.active.transcript?.command(run);
     }
     if (method === 'thread/tokenUsage/updated') {
       const n = this.meter.delta(params);
@@ -253,6 +269,7 @@ export class Chief extends EventEmitter {
     if (!a) return;
     this.active = null;
     const now = new Date();
+    a.transcript?.end(endedWith, outcome);
     this.d.store.finishWake(a.wakeId, {
       selfNote: a.lastMessage?.slice(0, 2000) ?? null, tokens: a.tokens, durationMs: now.getTime() - a.startedAt, outcome,
       toolCallCount: a.ctx.toolCallCount, endedWith, sleepUntil: a.sleepUntil,
