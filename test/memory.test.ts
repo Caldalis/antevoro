@@ -110,6 +110,15 @@ test('recall：顺着标签带出相关条目（带 via），近乎重复的只�
   assert.equal(dup.length, 1, '近乎重复的只留分数高的那条');
 });
 
+test('recall：整句中文没有字面命中时退到二字片段兜底，不引入 embedding', () => {
+  const { memory } = setup();
+  memory.remember({ layer: 'fact', text: '用户要求始终用中文交流', source: { type: 'user_said' }, confidence: 0.9, tags: ['偏好'] }, 'chief');
+  memory.remember({ layer: 'fact', text: '毕业设计 docx 定稿在 ~/Desktop', source: { type: 'observed' }, confidence: 0.8, tags: ['毕业设计'] }, 'chief');
+  assert.ok(memory.recall({ query: '他要求我用哪种语言回话' }).some((h) => /中文交流/.test(h.text)), '「要求」片段带出偏好');
+  assert.ok(memory.recall({ query: '论文定稿放在哪' }).some((h) => /定稿/.test(h.text)), '「定稿」片段带出毕设');
+  assert.equal(memory.recall({ query: '火星天气怎么样' }).length, 0, '完全无关的还是空');
+});
+
 test('verify_memory：核对过仍成立的记下时刻；归档的不能核对；工具进清单', async () => {
   const { ctx, store, memory } = setup();
   const a = memory.remember({ layer: 'fact', text: '依赖是 pnpm 9', source: { type: 'observed' }, confidence: 0.7, volatile: true }, 'chief');

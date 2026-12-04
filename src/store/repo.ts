@@ -14,6 +14,10 @@ const SCHEMA_VERSION = 19; // v19：memory.volatile / verified_at（易过期的
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SCHEMA_SQL = readFileSync(join(__dirname, 'schema.sql'), 'utf8');
 
+// 整句中文在 trigram 里是单个短语：换个说法就完全命中不了。兜底用二字片段，只在前面都没结果时才用（不是 embedding）
+const CJK = /[㐀-鿿]/;
+const BIGRAM_STOP = new Set(['什么', '时候', '哪个', '怎么', '为什', '么要', '可以', '需要', '现在', '今天', '昨天', '明天', '用户', '他的', '我的', '这个', '那个', '一个', '是不', '不是', '没有', '就是', '还是', '因为', '所以', '但是', '而且', '如果', '的话', '我们', '你们', '他们', '自己', '一下', '已经', '正在', '哪些', '哪种']);
+
 export class Store {
   private db: Database.Database;
 
@@ -527,7 +531,34 @@ export class Store {
       return [...(ids ?? new Map<string, number>()).entries()].map(([id, rank]) => ({ id, rank })).sort((a, b) => a.rank - b.rank).slice(0, limit);
     };
     const strict = fetch('AND');
-    return strict.length || words.length === 1 ? strict : fetch('OR');
+    if (strict.length) return strict;
+    if (words.length > 1) {
+      const broad = fetch('OR');
+      if (broad.length) return broad;
+    }
+    // 整句中文没有字面命中：退到二字片段 OR，按命中的片段数排。只在前面都没结果时兜底，宁可多给几条候选
+    return this.bigramSearch(table, tsCol, words, limit);
+  }
+
+  private bigramSearch(table: 'memory' | 'episodes', tsCol: string, words: string[], limit: number): Array<{ id: string; rank: number }> {
+    const grams: string[] = [];
+    for (const w of words) {
+      const chars = [...w];
+      if (chars.length < 4) continue;
+      for (let i = 0; i + 1 < chars.length; i++) {
+        const a = chars[i]!, b = chars[i + 1]!;
+        if (!CJK.test(a) || !CJK.test(b)) continue;
+        const g = a + b;
+        if (!BIGRAM_STOP.has(g)) grams.push(g);
+      }
+    }
+    const uniq = [...new Set(grams)].slice(0, 16);
+    if (!uniq.length) return [];
+    const rows = this.db.prepare(`SELECT id, text FROM ${table} WHERE ${uniq.map(() => 'text LIKE ?').join(' OR ')} ORDER BY ${tsCol} DESC LIMIT ?`)
+      .all(...uniq.map((g) => `%${g}%`), limit * 6) as Array<{ id: string; text: string }>;
+    const scored = rows.map((r) => ({ id: r.id, score: uniq.reduce((n, g) => n + (r.text.includes(g) ? 1 : 0), 0) })).filter((x) => x.score > 0);
+    scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+    return scored.slice(0, limit).map((x) => ({ id: x.id, rank: -x.score }));
   }
 
   // ---- Episodes：经历，只追加（§3.1）----

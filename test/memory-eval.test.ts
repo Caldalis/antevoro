@@ -46,8 +46,8 @@ test('记忆评测：改述命中与未命中分开算、字面自检、行为�
     ],
   });
   assert.equal(r.retrieval.runnable, 2, '库里没有的知识不计入检索失败');
-  assert.equal(r.retrieval.hits, 1, 'pnpm 命中；改述的"什么语言"字面检索命中不了');
-  assert.equal(r.retrieval.misses.length, 1);
+  assert.equal(r.retrieval.hits, 2, 'pnpm 命中；"什么语言"现在能靠二字片段兜底命中');
+  assert.equal(r.retrieval.misses.length, 0, '两条可测用例都能命中');
   assert.equal(r.retrieval.literal.sampled, 3);
   assert.equal(r.retrieval.literal.hits, 3, '拿自己的前 40 字查自己，都应进前 5');
   assert.deepEqual(r.behavior, { wakes: 2, decisionWakes: 2, recallBeforeDecision: 1, recallAny: 2 });
@@ -62,10 +62,10 @@ test('记忆评测：改述命中与未命中分开算、字面自检、行为�
 test('记忆评测：未命中时给出拿到的条目，方便判断是检索问题还是知识缺失', () => {
   const { dir, store, memory } = setup();
   memory.remember({ layer: 'fact', text: '周报每周五截止', source: { type: 'observed' }, confidence: 0.8, tags: ['周报'] }, 'chief', NOW);
-  const r = evalMemory(store, memory, { home: dir, now: NOW, cases: [{ query: '周五要交什么', expect: '周报' }] });
+  const r = evalMemory(store, memory, { home: dir, now: NOW, cases: [{ query: '火星天气怎么样', expect: '周报' }] });
   assert.equal(r.retrieval.runnable, 1);
   assert.equal(r.retrieval.hits, 0);
-  assert.equal(r.retrieval.misses[0]!.query, '周五要交什么');
+  assert.equal(r.retrieval.misses[0]!.query, '火星天气怎么样');
   assert.ok(r.lines.some((l) => l.includes('未命中')));
   store.close();
 });
