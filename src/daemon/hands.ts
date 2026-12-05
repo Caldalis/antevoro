@@ -212,7 +212,7 @@ export class HandManager implements HandsPort {
         for (const p of prior) L.push(`- ${p.startedAt ? localTime(p.startedAt) : ''} ${p.state}：${p.what.slice(0, 80)}\n  报告摘要：${p.report!.replace(/\s+/g, ' ').slice(0, 400)}`);
       }
     }
-    L.push('', '自主规划步骤，完成任务。完成后用自然语言报告：做了什么、发现了什么、卡在哪、建议什么。');
+    L.push('', '怎么完成由你定；报告里让人能快速看懂：做了什么、发现了什么、卡在哪、你建议什么。');
     return L.join('\n') + '\n';
   }
 

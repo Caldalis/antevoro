@@ -39,7 +39,7 @@ export interface WakerDeps {
 
 const PENDING_RECHECK_MS = 30 * 60_000;   // 排着队的原因被守卫挡下（安静时段、预算用完）：隔这么久再看
 const OFFLINE = /连不上，引擎一直在重连/;
-const TELL_WAITING = '用户在终端里等这次唤醒的结果（antevoro tell）：你做的每件事会逐条列给他，sleep 的 why 会原样显示给他。把你听懂了什么、接下来会怎样写在 why 里，写给他看；别让他久等，要花时间的事派手去做';
+const TELL_WAITING = '用户在终端里等这次唤醒的结果（antevoro tell）：你做的每件事会逐条列给他，sleep 的 why 会原样显示给他。这一句是写给他看的：让他知道听懂了什么、接下来会怎样；要花时间的事，派手去做通常比让他等着更合适';
 const wholeRound = (trigger: string): boolean => trigger === CONSOLIDATION_TRIGGER_ID || trigger === DEEP_CONSOLIDATION_TRIGGER_ID || trigger === BOOTSTRAP_TRIGGER_ID;
 // 巡航和你停手到期时身体自己会重新算：出错了原样补跑只是再烧一遍
 const selfRenewing = (trigger: string): boolean => trigger === CRUISE.triggerId || trigger === SETTLED.triggerId;
