@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Look, lookKind, enabledKinds, type LookKind } from '../src/daemon/look.ts';
+import { Look, lookKind, enabledKinds, pageDueForAutoLook, type LookKind } from '../src/daemon/look.ts';
 import type { PerceptionConfig } from '../src/shared/config.ts';
 import type { PerceptionSnapshot } from '../src/daemon/perception.ts';
 import { CHIEF_TOOL_SPECS } from '../src/daemon/tools/index.ts';
@@ -79,6 +79,21 @@ test('心智有 look 工具；摘要告诉它打开了哪几类', async () => {
   assert.match(renderDigest(store, { ...base, look: ['terminal', 'browser'] }), /用 look，用户打开了：终端、浏览器/);
   assert.match(renderDigest(store, { ...base, look: [] }), /一类都没打开/);
   store.close();
+});
+
+test('页面正文自动读：浏览器停留两分钟、用户没关这一类、同一页三十分钟内只读一次', () => {
+  const now = new Date('2026-12-05T10:00:00Z');
+  const front = { app: 'Google Chrome', bundle: 'com.google.Chrome', excluded: false, fullscreen: false, title: 'PR #1', host: 'github.com', doc: null };
+  const base = { front, config: cfg(['browser']), frontSince: new Date(now.getTime() - 120_000).toISOString(), locked: false, asleep: false, lastKey: null, lastAt: null, now };
+  assert.equal(pageDueForAutoLook(base), true);
+  assert.equal(pageDueForAutoLook({ ...base, frontSince: new Date(now.getTime() - 119_000).toISOString() }), false, '不到两分钟');
+  assert.equal(pageDueForAutoLook({ ...base, config: cfg([]) }), false, '用户没开浏览器这一类');
+  assert.equal(pageDueForAutoLook({ ...base, locked: true }), false, '锁屏不读');
+  assert.equal(pageDueForAutoLook({ ...base, asleep: true }), false, '睡着不读');
+  assert.equal(pageDueForAutoLook({ ...base, front: { ...front, host: null } }), false, '不是浏览器页面');
+  assert.equal(pageDueForAutoLook({ ...base, front: { ...front, excluded: true } }), false, '排除名单');
+  assert.equal(pageDueForAutoLook({ ...base, lastKey: 'github.com|PR #1', lastAt: now.getTime() - 60_000 }), false, '同一页不重复读');
+  assert.equal(pageDueForAutoLook({ ...base, lastKey: 'github.com|别的页', lastAt: now.getTime() - 60_000 }), true, '换了页面就再读');
 });
 
 test('屏幕上的密钥在给心智之前洗掉', async () => {

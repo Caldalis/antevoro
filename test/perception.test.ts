@@ -57,7 +57,7 @@ test('感知：助手的事件变成状态与活动账；排除名单里的应�
   p.ingestLine(line({ kind: 'unlock', ts: '2026-10-31T02:12:00Z' }));
   assert.deepEqual(wakes, [3_600_000]);
   const types = bus.drain().map((s) => s.type);
-  assert.deepEqual(types, ['system.sleep', 'system.wake']);
+  assert.deepEqual(types, ['app.front', 'system.sleep', 'system.wake']);
   assert.deepEqual(store.listAttention(5).map((x) => x.source).sort(), ['unlock', 'wake']);
   assert.equal(p.snapshot().lastUnlockAt, '2026-10-31T02:12:00Z');
   assert.equal(hostOf('not a url'), null);

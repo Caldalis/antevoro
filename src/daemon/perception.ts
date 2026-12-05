@@ -29,6 +29,7 @@ export interface PerceptionSnapshot {
   alive: boolean;
   reason: string | null;            // 助手没起来的原因
   front: Front | null;
+  frontSince?: string | null;       // 当前这一前台段从什么时候开始（摘要里的停留时长）
   idleSeconds: number | null;
   locked: boolean;
   asleep: boolean;
@@ -39,18 +40,22 @@ export interface PerceptionSnapshot {
   accessibility: boolean | null;    // 辅助功能权限（窗口标题、agent 配方要它）；null 不知道
   sampleAt: string | null;
 }
+export interface ActivitySegment { start: string; end: string; app: string; host: string | null; title: string | null; seconds: number }
 export interface ActivitySummary {
   sinceMinute: string;
   activeSeconds: number;
   apps: Array<{ app: string; seconds: number }>;
   hosts: Array<{ host: string; seconds: number }>;
   titles: Array<{ app: string; title: string; seconds: number }>;
+  segments: ActivitySegment[];
 }
 
 export interface PerceptionDeps { home: string; config: PerceptionConfig; store: Store; bus: SignalBus; log: (l: string) => void; onWake?: (asleepMs: number) => void; events?: Events }
 export const stateFile = (home: string): string => join(home, 'state', 'perception.json');
 
 const ACTIVE_IDLE_MAX_S = 120;       // 空闲超过这么久的采样不算在用
+const FRONT_DWELL_MS = 30_000;      // 停够这么久才成一信号：快速 alt-tab 不报
+const FRONT_SIGNAL_PER_HOUR = 60;   // 信号表兜底，别让反复切换把库刷满
 const RESTART_BACKOFF_MS = [5_000, 30_000, 120_000, 300_000];
 
 export class Perception {
@@ -59,7 +64,10 @@ export class Perception {
   private proc: ChildProcess | null = null;
   private crashes = 0;
   private stopped = false;
-  private state: PerceptionSnapshot = { alive: false, reason: null, front: null, idleSeconds: null, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, accessibility: null, sampleAt: null };
+  private state: PerceptionSnapshot = { alive: false, reason: null, front: null, frontSince: null, idleSeconds: null, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, accessibility: null, sampleAt: null };
+  private segment: { key: string; app: string; host: string | null; title: string | null; since: number; emitted: boolean } | null = null;
+  private frontSignals: number[] = [];
+  private seq = 0;
   private buckets = new Map<string, { minute: string; app: string; host: string | null; title: string | null; seconds: number }>();
   private lastFlushMinute = '';
   private lastPrune = 0;
@@ -150,6 +158,18 @@ export class Perception {
       }
       case 'front': {
         this.state.front = e.excluded ? { app: '', bundle: '', excluded: true, fullscreen: false, title: null, host: null } : { app: String(e.app ?? ''), bundle: String(e.bundle ?? ''), excluded: false, fullscreen: false, title: null, host: null };
+        if (e.excluded) { this.segment = null; this.state.frontSince = null; }
+        return;
+      }
+      case 'launch': case 'quit': {
+        const app = typeof e.app === 'string' ? e.app.trim() : '';
+        if (!app || e.excluded) return;
+        const bundle = typeof e.bundle === 'string' ? e.bundle : '';
+        this.d.bus.emit({
+          id: `${String(e.kind)}-${new Date(ts).getTime().toString(36)}-${this.seq++}`, ts, source: 'perception',
+          type: e.kind === 'launch' ? 'app.launched' : 'app.quit', ...(bundle ? { key: bundle } : {}),
+          summary: `用户${e.kind === 'launch' ? '打开了' : '关掉了'} ${app}`, salience: 0,
+        });
         return;
       }
       case 'sample': {
@@ -158,15 +178,17 @@ export class Perception {
         this.state.locked = !!e.locked;
         this.state.asleep = !!e.asleep;
         if (typeof e.ax === 'boolean') this.state.accessibility = e.ax;
-        if (e.excluded) { this.state.front = { app: '', bundle: '', excluded: true, fullscreen: false, title: null, host: null }; return; }
-        if (typeof e.app !== 'string') { this.state.front = null; return; }
+        if (e.excluded) { this.state.front = { app: '', bundle: '', excluded: true, fullscreen: false, title: null, host: null }; this.trackFront(ts, null); return; }
+        if (typeof e.app !== 'string') { this.state.front = null; this.trackFront(ts, null); return; }
         const tab = e.tab && typeof e.tab === 'object' ? (e.tab as { title?: string; url?: string }) : null;
         const host = tab?.url ? hostOf(tab.url) : null;
         const hostExcluded = !!host && this.d.config.excludedHosts.some((h) => host === h || host.endsWith(`.${h}`));
         const winTitle = typeof e.title === 'string' && e.title ? e.title.slice(0, 120) : null;   // 窗口标题（辅助功能权限）；浏览器用标签标题
         this.state.front = { app: e.app, bundle: String(e.bundle ?? ''), excluded: false, fullscreen: !!e.fullscreen, title: hostExcluded ? null : (tab?.title?.slice(0, 120) ?? winTitle), host: hostExcluded ? null : host, doc: hostExcluded ? null : fileUrlPath(e.doc) };
         const idle = this.state.idleSeconds ?? 0;
-        if (!this.state.locked && !this.state.asleep && idle < ACTIVE_IDLE_MAX_S && !hostExcluded) this.account(ts, this.state.front);
+        const active = !this.state.locked && !this.state.asleep && idle < ACTIVE_IDLE_MAX_S && !hostExcluded;
+        if (active) this.account(ts, this.state.front);
+        this.trackFront(ts, active ? this.state.front : null);
         this.flush(false, ts);
         const key = `${this.state.front.app}|${this.state.front.host ?? ''}|${this.state.front.title ?? ''}`;
         if (key !== this.lastPushed) { this.lastPushed = key; this.push('front'); }
@@ -174,6 +196,7 @@ export class Perception {
       }
       case 'sleep': {
         this.state.asleep = true; this.state.lastSleepAt = ts;
+        this.segment = null; this.state.frontSince = null;
         this.d.bus.emit({ id: `sleep-${Date.now()}`, ts, source: 'perception', type: 'system.sleep', summary: '电脑睡了', salience: 1 });
         this.flush(true);
         return;
@@ -181,19 +204,53 @@ export class Perception {
       case 'wake': {
         const asleepMs = this.state.lastSleepAt ? Math.max(0, new Date(ts).getTime() - new Date(this.state.lastSleepAt).getTime()) : 0;
         this.state.asleep = false; this.state.lastWakeAt = ts;
+        this.state.frontSince = null;
         this.d.bus.emit({ id: `wake-${Date.now()}`, ts, source: 'perception', type: 'system.wake', summary: `电脑醒了${asleepMs ? `，睡了 ${Math.round(asleepMs / 60_000)} 分钟` : ''}`, salience: 1 });
         this.d.store.insertAttention({ ts, state: 'gap', source: 'wake', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
         this.d.onWake?.(asleepMs);
         return;
       }
-      case 'lock': case 'session_inactive': { this.state.locked = true; this.flush(true); return; }
+      case 'lock': case 'session_inactive': { this.state.locked = true; this.segment = null; this.state.frontSince = null; this.flush(true); return; }
       case 'unlock': case 'session_active': {
         this.state.locked = false; this.state.lastUnlockAt = ts;
+        this.state.frontSince = null;
         this.d.store.insertAttention({ ts, state: 'gap', source: 'unlock', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
         return;
       }
       default: return;
     }
+  }
+
+  // 前台这一段够久就发一条信号：salience 0/1，不叫醒心智，只让触发器和主动观察看得见。
+  // 收尾时补发上一段；重复采样不重复发；排除名单和空闲/锁屏/睡着都收尾不发
+  private trackFront(ts: string, front: Front | null): void {
+    const nowMs = new Date(ts).getTime();
+    if (!Number.isFinite(nowMs)) return;
+    if (!front) { this.segment = null; this.state.frontSince = null; return; }
+    const key = `${front.app}|${front.bundle}|${front.host ?? ''}|${front.title ?? ''}`;
+    if (!this.segment || this.segment.key !== key) {
+      if (this.segment) this.emitFrontDue(this.segment, nowMs);
+      this.segment = { key, app: front.app, host: front.host, title: front.title, since: nowMs, emitted: false };
+      this.state.frontSince = ts;
+    }
+    this.emitFrontDue(this.segment, nowMs);
+  }
+
+  private emitFrontDue(seg: { app: string; host: string | null; title: string | null; since: number; emitted: boolean }, nowMs: number): void {
+    if (seg.emitted || nowMs - seg.since < FRONT_DWELL_MS) return;
+    seg.emitted = true;
+    const cutoff = nowMs - 3_600_000;
+    this.frontSignals = this.frontSignals.filter((t) => t > cutoff);
+    if (this.frontSignals.length >= FRONT_SIGNAL_PER_HOUR) return;
+    this.frontSignals.push(nowMs);
+    const seconds = Math.round((nowMs - seg.since) / 1000);
+    const browser = !!seg.host;
+    this.d.bus.emit({
+      id: `front-${nowMs.toString(36)}-${this.seq++}`, ts: new Date(nowMs).toISOString(), source: 'perception',
+      type: browser ? 'browser.tab' : 'app.front', key: `front:${seg.app}|${seg.host ?? ''}`,
+      summary: browser ? `用户在 ${seg.host} 停留 ${seconds} 秒：${seg.title ?? seg.host}` : `用户在 ${seg.app} 停留 ${seconds} 秒${seg.title ? `：${seg.title}` : ''}`,
+      salience: browser ? 1 : 0,
+    });
   }
 
   private account(ts: string, f: Front): void {
@@ -273,11 +330,23 @@ export function summarize(rows: Array<{ minute: string; app: string; host: strin
     if (r.title) { const k = `${r.app}|${r.title}`; const t = titles.get(k) ?? { app: r.app, title: r.title, seconds: 0 }; t.seconds += r.seconds; titles.set(k, t); }
   }
   const top = <T>(m: Map<string, T>, pick: (k: string, v: T) => { seconds: number } & Record<string, unknown>, n: number) => [...m.entries()].map(([k, v]) => pick(k, v)).sort((a, b) => b.seconds - a.seconds).slice(0, n);
+  // 分钟账按顺序并成段：同一应用/站点/标题连续几分钟就是一段，换走或断档就另起
+  const segments: ActivitySegment[] = [];
+  const minuteMs = (m: string) => Date.parse(`${m}:00Z`);
+  let lastKey = '';
+  for (const r of [...rows].sort((a, b) => a.minute.localeCompare(b.minute))) {
+    const key = `${r.app}\u0000${r.host ?? ''}\u0000${r.title ?? ''}`;
+    const last = segments[segments.length - 1];
+    const adjacent = !!last && (r.minute === last.end || minuteMs(r.minute) - minuteMs(last.end) === 60_000);
+    if (last && key === lastKey && adjacent) { last.end = r.minute; last.seconds += r.seconds; }
+    else { segments.push({ start: r.minute, end: r.minute, app: r.app, host: r.host, title: r.title, seconds: r.seconds }); lastKey = key; }
+  }
   return {
     sinceMinute, activeSeconds: total,
     apps: top(apps, (app, seconds) => ({ app, seconds }), 6) as ActivitySummary['apps'],
     hosts: top(hosts, (host, seconds) => ({ host, seconds }), 6) as ActivitySummary['hosts'],
     titles: top(titles, (_k, v) => v, 5) as ActivitySummary['titles'],
+    segments: segments.slice(-240),
   };
 }
 

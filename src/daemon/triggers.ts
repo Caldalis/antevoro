@@ -278,7 +278,7 @@ export function validateTrigger(input: ScheduleInput, guard: GuardValues, store:
 }
 
 // signal 触发器的类型核对（D79）：写错的类型永远不响也不报错。外部系统（ci 等）投的类型库里可能还没有，所以只提醒不拒绝
-const BUILTIN_SIGNAL_TYPES = ['user.told', 'user.reacted', 'user.configured', 'user.returned', 'shell.opened', 'inbox.read', 'system.started', 'system.sleep', 'system.wake', 'memory.edited', 'guard.ceiling_lifted', 'git.committed', 'fs.userEdited', 'fs.docChanged', 'decide.stale', 'hand.finished', 'hand.blocked', 'hand.failed', 'calendar.upcoming', 'calendar.changed', 'calendar.starting', 'meeting.started', 'meeting.ended', 'lark.mentioned', 'lark.mentioned_all'];
+const BUILTIN_SIGNAL_TYPES = ['user.told', 'user.reacted', 'user.configured', 'user.returned', 'shell.opened', 'inbox.read', 'system.started', 'system.sleep', 'system.wake', 'memory.edited', 'guard.ceiling_lifted', 'git.committed', 'fs.userEdited', 'fs.docChanged', 'decide.stale', 'hand.finished', 'hand.blocked', 'hand.failed', 'app.front', 'app.launched', 'app.quit', 'browser.tab', 'calendar.upcoming', 'calendar.changed', 'calendar.starting', 'meeting.started', 'meeting.ended', 'lark.mentioned', 'lark.mentioned_all'];
 
 function editDistance(a: string, b: string): number {
   const prev = Array.from({ length: b.length + 1 }, (_, j) => j);

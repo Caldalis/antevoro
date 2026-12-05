@@ -29,6 +29,30 @@ export function lookKind(bundle: string): LookKind {
 export const enabledKinds = (c: PerceptionConfig): LookKind[] => (c.enabled ? LOOK_KINDS.filter((k) => c.look[k]) : []);
 export const screenAllowed = (c: PerceptionConfig): boolean => c.enabled && c.look.screen;
 
+// 页面正文自动读（P0）：只在浏览器页面上、停留够久、用户开了这一类、同一页半小时内只读一次。
+// 主动醒来（巡航/心跳）前替心智读一段；用户主动说话时不读，别把回话拖慢
+export const autoPageKey = (front: NonNullable<PerceptionSnapshot['front']>): string => `${front.host ?? ''}|${front.title ?? ''}`;
+export interface AutoPageInput {
+  front: PerceptionSnapshot['front'];
+  config: PerceptionConfig;
+  frontSince?: string | null;
+  locked: boolean;
+  asleep: boolean;
+  lastKey: string | null;
+  lastAt: number | null;
+  now: Date;
+}
+export function pageDueForAutoLook(i: AutoPageInput): boolean {
+  const f = i.front;
+  if (!i.config.enabled || !i.config.look.browser) return false;
+  if (!f || f.excluded || !f.host) return false;
+  if (i.locked || i.asleep) return false;
+  if (!i.frontSince) return false;
+  const since = new Date(i.frontSince).getTime();
+  if (!Number.isFinite(since) || i.now.getTime() - since < 2 * 60_000) return false;
+  return !(i.lastKey !== null && i.lastKey === autoPageKey(f) && i.lastAt !== null && i.now.getTime() - i.lastAt < 30 * 60_000);
+}
+
 export interface LookArgs { app?: string | null; max_chars?: number | null; offset?: number | null }
 export type ShotGate = { ok: true; app: string | null; bundle: string | null; window: number | null } | { ok: false; rejected: string };
 export interface LookPort { look(args: LookArgs): Promise<ToolResult>; enabledKinds(): LookKind[]; screenshotGate(app: string | null): Promise<ShotGate> }
