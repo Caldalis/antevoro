@@ -7,7 +7,7 @@ import { SOURCE_TYPES } from '../../shared/types.ts';
 export const recall: ToolDef = {
   spec: {
     type: 'function', name: 'recall',
-    description: '从记忆里找东西。按关键词全文检索事实、经验、经历、目标，带时间衰减和可信度加权；也可以只按时间段列经历（query 留空）。返回每条的来源类型、可信度、状态和编号。',
+    description: '从记忆里找东西。按关键词全文检索事实、经验、经历、目标，带时间衰减和可信度加权；也可以只按时间段列经历（query 留空）。返回每条的来源类型、可信度、状态和编号。摘要里已经有索引和预取；先看它们够不够，不够再查，不是每次醒来都必须查。',
     inputSchema: obj({
       query: str('关键词或短语；留空则按时间段列'),
       layers: arr(enumOf(['fact', 'experience', 'episode', 'goal'], ''), '要查哪几层，默认 fact 和 experience'),
@@ -30,7 +30,7 @@ export const recall: ToolDef = {
 export const remember: ToolDef = {
   spec: {
     type: 'function', name: 'remember',
-    description: '写一条事实或经验。来源类型和可信度（0 到 1）建议都带；缺了按推断处理、可信度封顶 0.7，不会拒。要修正旧的一条就填 supersedes，旧版本会被标记取代但保留。用户亲口说的建议 0.9 而不是 1，因为用户会改主意；网页和推断建议不超过 0.6。会随时间变的事实（版本号、依赖、配置、别人正在做的事）把 volatile 设为 true：整理时身体会优先把它们列出来让你拿证据重核。',
+    description: '记什么、记多细由你判断；下面是账本字段的用法，不是写作模板。写什么比写多少重要，只留会改变下次判断的。写一条事实或经验。来源类型和可信度（0 到 1）建议都带；缺了按推断处理、可信度封顶 0.7，不会拒。要修正旧的一条就填 supersedes，旧版本会被标记取代但保留。用户亲口说的建议 0.9 而不是 1，因为用户会改主意；网页和推断建议不超过 0.6。会随时间变的事实（版本号、依赖、配置、别人正在做的事）把 volatile 设为 true：整理时身体会优先把它们列出来让你拿证据重核。',
     inputSchema: obj({
       layer: enumOf(['fact', 'experience'], 'fact 是关于用户和世界的判断；experience 是对这个用户什么有效'),
       text: str('一句到几句话，不超过 2000 字'),

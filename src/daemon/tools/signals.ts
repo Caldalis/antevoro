@@ -12,7 +12,7 @@ const clamp = (v: unknown, min: number, max: number, fallback: number): number =
 export const signals: ToolDef = {
   spec: {
     type: 'function', name: 'signals',
-    description: '看库里出现过哪些信号：类型、来源、条数、最近一次的时间和样子。写 schedule_wake 的 signal 触发器之前先看，type 要和这里的一字不差，结尾写 * 表示前缀（如 lark.*）。给 type 就列这一类最近几条。只读。',
+    description: '看库里出现过哪些信号：类型、来源、条数、最近一次的时间和样子。写 schedule_wake 的 signal 触发器之前先看，type 要和这里的一字不差，结尾写 * 表示前缀（如 lark.*）。给 type 就列这一类最近几条。应用和页面的信号（app.front、browser.tab、app.launched、app.quit）也在库里：它们默认不叫醒你，适合约"他打开某个页面或应用时再看一眼"；触发器的 filter 可以按 summary 收窄（如包含 github.com）。只读。',
     inputSchema: obj({
       type: str('只看这一类，如 fs.userEdited；结尾 * 是前缀'),
       since_hours: num('统计窗口，默认 168（一周），1 到 2160'),

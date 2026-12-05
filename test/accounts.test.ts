@@ -275,6 +275,7 @@ test('introspect 工具：只读，两本账可分开看，窗口有上限；整
   const full = renderDigest(store, { ...base, memoryReview: reviewMemory(store, NOW, [dir]), introspection: introspect(store, NOW, guard.values()) });
   assert.match(full, /## 记忆的账（身体算的事实，归档与取代是你的判断）\n- 久没回想：1 条/);
   assert.match(full, /## 自省的账（近 7 天，和 antevoro metrics 同一份数）\n- 近 7 天唤醒 0/);
-  assert.match(full, /核对下面"记忆的账"与"自省的账"/);
+  assert.match(full, /让明天的自己更容易用/);
+  assert.match(full, /不是必须逐条处理的清单/);
   store.close();
 });

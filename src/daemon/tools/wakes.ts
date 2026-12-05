@@ -7,7 +7,7 @@ import { FRAMING_KINDS } from '../../shared/types.ts';
 export const scheduleWake: ToolDef = {
   spec: {
     type: 'function', name: 'schedule_wake',
-    description: '约下次醒。when 五选一：{"at": ISO 时间} 一次；{"every": "7d"|"6h"|"30m", "anchor"?: ISO} 周期；{"signal": {"type": "ci.failed", "source"?: "ci", "min_salience"?: 2}} 某种信号出现时（加 "quiet_for_min": 10 表示动静停下来 10 分钟才醒，加 "count": 3, "within_min": 15 表示 15 分钟里凑够 3 条才算；两种都能省掉每次保存都醒）；{"state": {"query": "lark:calendar.ok", "expect": true}} state/<名>.json 里一条路径等于某值时（边沿触发，一直成立只醒一次）；{"script": {"code": "…", "every": "6h"}} 你自己写的谓词，在只读无网沙箱里跑，stdout 输出一行 JSON {"fire": boolean, "salience": 1, "note": "…"}，条件从不成立变成立才醒。脚本只能读不能动，不许起进程，失败三次自动禁用并在收件箱留一条状态。on_wake 让身体在你醒来前先取好现场（window：最前面的窗口里看得见的文字；activity：最近半小时的活动），省掉醒来先找自己。必须有 why。',
+    description: '约下次醒。when 五选一：{"at": ISO 时间} 一次；{"every": "7d"|"6h"|"30m", "anchor"?: ISO} 周期；{"signal": {"type": "ci.failed", "source"?: "ci", "min_salience"?: 2}} 某种信号出现时（加 "quiet_for_min": 10 表示动静停下来 10 分钟才醒，加 "count": 3, "within_min": 15 表示 15 分钟里凑够 3 条才算；两种都能省掉每次保存都醒）；应用和页面的信号（app.front、browser.tab、app.launched、app.quit）也能订，默认不叫醒你，filter 可按 summary 收窄；{"state": {"query": "lark:calendar.ok", "expect": true}} state/<名>.json 里一条路径等于某值时（边沿触发，一直成立只醒一次）；{"script": {"code": "…", "every": "6h"}} 你自己写的谓词，在只读无网沙箱里跑，stdout 输出一行 JSON {"fire": boolean, "salience": 1, "note": "…"}，条件从不成立变成立才醒。脚本只能读不能动，不许起进程，失败三次自动禁用并在收件箱留一条状态。on_wake 让身体在你醒来前先取好现场（window：最前面的窗口里看得见的文字；activity：最近半小时的活动），省掉醒来先找自己。必须有 why。',
     inputSchema: obj({
       when: { type: 'object', description: 'at / every / signal / state / script 之一', additionalProperties: true },
       why: str('为什么要在那时候醒'),
