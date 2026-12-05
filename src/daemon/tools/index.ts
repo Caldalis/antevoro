@@ -12,6 +12,7 @@ import { introspect } from './introspect.ts';
 import { screenshot } from './screenshot.ts';
 import { webSearch, webFetch } from './web.ts';
 import { look } from './look.ts';
+import { observe } from './observe.ts';
 import { signals, triggers } from './signals.ts';
 import { readDoc } from './docs.ts';
 import { proposeWorkspaceDir } from './workspace.ts';
@@ -27,7 +28,7 @@ export const CHIEF_TOOLS: ToolDef[] = [
   publish, askUser, holdItem, dropItem, nudgeItem,
   requestGuardChange,
   introspect,
-  screenshot, look,
+  screenshot, look, observe,
   webSearch, webFetch,
   signals, triggers,
   readDoc, proposeWorkspaceDir,

@@ -27,6 +27,7 @@ import { Perception, pdfText } from './perception.ts';
 import { readDoc } from './readers/index.ts';
 import { Web } from './web/index.ts';
 import { Look, pageDueForAutoLook, autoPageKey } from './look.ts';
+import { Observer } from './observe.ts';
 import { SidecarManager } from './sidecar.ts';
 import { ScratchManager, scratchRoot } from './scratch.ts';
 import { Reachability, gatewayFrom } from './reachability.ts';
@@ -94,6 +95,7 @@ export class Daemon {
   private perception: Perception;
   private web: Web;
   private look: Look;
+  private observer: Observer;
   private gateway: Reachability | null;
   private lastWakeFromSleep = 0;
   private lastTickAt = Date.now();                  // 上一拍真正跑过的时刻；暗醒的拍不算
@@ -149,6 +151,7 @@ export class Daemon {
     this.perception = new Perception({ home: this.home, config: this.cfg.perception, store: this.store, bus: this.bus, log: this.log, onWake: (ms) => this.onSystemWake(ms, '感知'), events: this.events });
     this.web = new Web({ home: this.home, config: this.cfg.web, store: this.store, searchModel: this.cfg.models.hand, pdfText: (file) => pdfText(this.perception.helperPath(), file), log: this.log });
     this.look = new Look({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot() });
+    this.observer = new Observer({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot(), activitySince: (since) => this.perception.activitySince(since) });
     const gw = gatewayFrom(join(this.home, 'codex', 'config.toml'));
     this.gateway = gw ? new Reachability(gw.host, gw.port) : null;
     this.waker = new Waker({
@@ -185,6 +188,7 @@ export class Daemon {
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, web: this.web, log: this.log,
       look: this.look,
+      observe: this.observer,
       docs: { read: (a) => readDoc({ workspace: this.workspace, pdfText: (f) => pdfText(this.perception.helperPath(), f) }, a) },
       plugins: { catalog: () => this.plugins.catalog(), query: (n, o, p) => this.plugins.query(n, o, p), actions: () => this.plugins.catalog().map((p) => ({ name: p.name, label: p.label, actions: p.actions })) },
     });

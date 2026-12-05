@@ -5,6 +5,7 @@ import type { GuardValues, HandGrant, HandIsolation } from '../../shared/types.t
 import type { Workspace } from '../workspace.ts';
 import type { WebPort } from '../web/index.ts';
 import type { LookPort } from '../look.ts';
+import type { ObservePort } from '../observe.ts';
 
 // 工具的上下文：每次唤醒一份。home 给自省看通道状态用（banner/spool 在数据目录里）
 export interface ToolContext {
@@ -25,6 +26,7 @@ export interface ToolContext {
   wakes?: WakesPort;
   web?: WebPort;
   look?: LookPort;
+  observe?: ObservePort;
   docs?: DocsPort;
   plugins?: PluginsPort;
   endWake?: (until: string | null, why: string) => void;

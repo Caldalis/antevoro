@@ -22,6 +22,8 @@ struct Options {
   var windowId = false
   var lookApp: String? = nil
   var runningApps = false
+  var windows = false
+  var tabs = false
 }
 var opts = Options()
 var args = Array(CommandLine.arguments.dropFirst())
@@ -40,6 +42,8 @@ while !args.isEmpty {
   case "--window-id": opts.windowId = true
   case "--app": if let v = args.first { opts.lookApp = v; args.removeFirst() }
   case "--running-apps": opts.runningApps = true
+  case "--windows": opts.windows = true
+  case "--tabs": opts.tabs = true
   default: break
   }
 }
@@ -182,6 +186,57 @@ if opts.runningApps {
     }
     .sorted { $0["name"]! < $1["name"]! }
   if let data = try? JSONSerialization.data(withJSONObject: apps), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+  exit(0)
+}
+// 主动观察：列屏幕上的窗口标题（需要辅助功能权限）
+if opts.windows {
+  guard axTrusted() else {
+    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": false, "error": "no-accessibility"]), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+    exit(0)
+  }
+  guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": false, "error": "failed"]), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+    exit(1)
+  }
+  var windows: [[String: Any]] = []
+  for w in list {
+    guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, (w[kCGWindowLayer as String] as? Int) == 0, let bounds = w[kCGWindowBounds as String] as? [String: CGFloat] else { continue }
+    let app = NSRunningApplication(processIdentifier: pid)
+    let name = app?.localizedName, bundle = app?.bundleIdentifier
+    if isExcluded(name: name, bundle: bundle) { continue }
+    guard let title = w[kCGWindowName as String] as? String, !title.isEmpty else { continue }
+    windows.append(["app": name ?? "", "bundle": bundle ?? "", "title": String(title.prefix(120)), "x": Int(bounds["X"] ?? 0), "y": Int(bounds["Y"] ?? 0), "w": Int(bounds["Width"] ?? 0), "h": Int(bounds["Height"] ?? 0)])
+    if windows.count >= 40 { break }
+  }
+  if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": true, "windows": windows]), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+  exit(0)
+}
+// 主动观察：列浏览器所有标签（每个浏览器一行 JSON）
+if opts.tabs {
+  for (bundle, _) in browsers {
+    guard NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) != nil else { continue }
+    let name = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundle }?.localizedName ?? bundle
+    let perm = automationPermission(bundle: bundle, ask: false)
+    if perm != "granted" {
+      if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": false, "error": perm]), let s = String(data: data, encoding: .utf8) { out.write((s + "\n").data(using: .utf8)!) }
+      continue
+    }
+    let script = bundle.hasPrefix("com.apple.Safari")
+      ? "tell application id \"\(bundle)\"\nset r to {}\nset wi to 0\nrepeat with w in windows\nset wi to wi + 1\nset ti to 0\nrepeat with t in tabs of w\nset ti to ti + 1\nset end of r to {wi, ti, ((name of t) as string), ((URL of t) as string)}\nend repeat\nend repeat\nreturn r\nend tell"
+      : "tell application id \"\(bundle)\"\nset r to {}\nset wi to 0\nrepeat with w in windows\nset wi to wi + 1\nset ti to 0\nrepeat with t in tabs of w\nset ti to ti + 1\nset end of r to {wi, ti, ((title of t) as string), ((URL of t) as string)}\nend repeat\nend repeat\nreturn r\nend tell"
+    var err: NSDictionary?
+    guard let result = NSAppleScript(source: script)?.executeAndReturnError(&err) else {
+      if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": false, "error": "applescript-failed"]), let s = String(data: data, encoding: .utf8) { out.write((s + "\n").data(using: .utf8)!) }
+      continue
+    }
+    var tabs: [[String: Any]] = []
+    for i in 1...result.numberOfItems {
+      guard let item = result.atIndex(i), item.numberOfItems == 4, let win = item.atIndex(1)?.int32Value, let idx = item.atIndex(2)?.int32Value, let title = item.atIndex(3)?.stringValue, let url = item.atIndex(4)?.stringValue else { continue }
+      tabs.append(["window": Int(win), "index": Int(idx), "title": String(title.prefix(120)), "url": url])
+      if tabs.count >= 80 { break }
+    }
+    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": true, "tabs": tabs]), let s = String(data: data, encoding: .utf8) { out.write((s + "\n").data(using: .utf8)!) }
+  }
   exit(0)
 }
 if opts.grantBrowser { grantBrowsers(); exit(0) }

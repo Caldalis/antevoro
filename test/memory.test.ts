@@ -137,7 +137,7 @@ test('verify_memory：核对过仍成立的记下时刻；归档的不能核对�
 
 test('工具分发：schema 校验、未知工具、sleep 后拒绝、上限、审计', async () => {
   const { ctx, store } = setup();
-  assert.equal(CHIEF_TOOL_SPECS.length, 32);
+  assert.equal(CHIEF_TOOL_SPECS.length, 33);
   let r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', source: { type: 'web' } }));
   assert.equal(r.ok, true, '缺 confidence 不拒：按 0.6 记');
   assert.equal(store.getMemory((r as { id: string }).id)!.confidence, 0.6);

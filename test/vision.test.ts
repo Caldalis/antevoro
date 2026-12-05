@@ -19,6 +19,16 @@ test('工具结果：模型没开看图时只回文字，开了才把图片作�
   assert.deepEqual(outputContentItems(failed, true).map((i) => i.type), ['inputText'], '失败的结果不带图');
 });
 
+test('没开看图：screenshot 直接拒绝，不截一张只回路径的图', async () => {
+  const { screenshot } = await import('../src/daemon/tools/screenshot.ts');
+  let gated = false;
+  const ctx = { vision: false, home: '/tmp', look: { screenshotGate: async () => { gated = true; return { ok: true, app: null, bundle: null, window: null }; } } } as never;
+  const r = await screenshot.handle({}, ctx);
+  assert.equal(r.ok, false);
+  assert.match((r as { rejected: string }).rejected, /没开看图/);
+  assert.equal(gated, false, '拒绝发生在截图之前');
+});
+
 test('配置：vision 默认关闭；[models.chief] vision = true 才打开', () => {
   const dir = tmp('vision');
   writeFileSync(join(dir, 'config.toml'), '[models.chief]\nmodel = "m"\nprovider = "p"\n');

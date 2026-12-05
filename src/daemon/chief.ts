@@ -24,6 +24,7 @@ import { TokenMeter } from './tokens.ts';
 import { readOnlyThread } from './worktree.ts';
 import type { WebPort } from './web/index.ts';
 import type { LookPort } from './look.ts';
+import type { ObservePort } from './observe.ts';
 import type { DocsPort, PluginsPort } from './tools/types.ts';
 
 // 心智（architecture-v3 §5）：一条持久的 app-server 线程，带一套工具（tools/index.ts）。一次唤醒就是一个 turn。
@@ -44,6 +45,7 @@ export interface ChiefDeps {
   wakes: WakesPort;
   web?: WebPort;
   look?: LookPort;
+  observe?: ObservePort;
   docs?: DocsPort;
   plugins?: PluginsPort;
   log: (line: string) => void;
@@ -164,7 +166,7 @@ export class Chief extends EventEmitter {
     this.d.store.insertWake({ id: wakeId, ts: now.toISOString(), reason: input.reasons, urgent: !!flags.urgent, digestHash: '', flags });
     const ctx: ToolContext = {
       store: this.d.store, memory: this.d.memory, guard, wakeId, now: () => new Date(), workspace: this.d.workspace, home: this.d.config.home,
-      terminalAttached: input.terminalAttached, vision: this.d.config.models.chief.vision === true, hands: this.d.hands, inbox: this.d.inbox, wakes: this.d.wakes, web: this.d.web, look: this.d.look, docs: this.d.docs, plugins: this.d.plugins,
+      terminalAttached: input.terminalAttached, vision: this.d.config.models.chief.vision === true, hands: this.d.hands, inbox: this.d.inbox, wakes: this.d.wakes, web: this.d.web, look: this.d.look, observe: this.d.observe, docs: this.d.docs, plugins: this.d.plugins,
       endWake: (until, why) => { if (this.active?.wakeId === wakeId) { this.active.sleepUntil = until; this.active.sleepWhy = why; } },
       toolCallCount: 0, asleep: false,
     };
