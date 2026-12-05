@@ -8,7 +8,7 @@ import { ScriptTriggers, errorFirst, type ScriptOutcome } from '../src/daemon/tr
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
-import { ensureStoreDefaults, ensureCodexFeatures, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID } from '../src/daemon/init.ts';
+import { ensureStoreDefaults, ensureCodexFeatures, DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID, syncConsolidationTrigger } from '../src/daemon/init.ts';
 import { parseToml } from '../src/shared/toml.ts';
 import { validateBranchDelete, executeRecipe, parseRecipe } from '../src/daemon/landing/index.ts';
 import { applyReactions } from '../src/daemon/reactions.ts';
@@ -304,7 +304,13 @@ test('init：默认目标与两条系统触发器幂等；旧的 user-told 触�
   assert.deepEqual(ids, [CONSOLIDATION_TRIGGER_ID, BOOTSTRAP_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID].sort());
   const deep = store.listTriggers().find((t) => t.id === DEEP_CONSOLIDATION_TRIGGER_ID)!;
   assert.ok('every' in deep.when && deep.when.every === '7d');
+  assert.equal(deep.why, '每周深度整理：让记忆的结构和证据更可靠');
   assert.equal(new Date('every' in deep.when ? deep.when.anchor! : '').getDay(), 0, '每周深整理的锚点是周日');
+  store.updateTrigger(CONSOLIDATION_TRIGGER_ID, { why: '旧文案' });
+  store.updateTrigger(DEEP_CONSOLIDATION_TRIGGER_ID, { why: '旧文案' });
+  syncConsolidationTrigger(store, guard, new Date());
+  assert.equal(store.listTriggers().find((t) => t.id === CONSOLIDATION_TRIGGER_ID)!.why, '每日整理：让记忆更好用，给明天写交接', '系统触发器的旧文案启动时升级');
+  assert.equal(store.listTriggers().find((t) => t.id === DEEP_CONSOLIDATION_TRIGGER_ID)!.why, '每周深度整理：让记忆的结构和证据更可靠');
   guard.set('consolidationAt', '04:45');
   ensureStoreDefaults(store, guard, new Date());
   const c = store.listTriggers().find((t) => t.id === CONSOLIDATION_TRIGGER_ID)!;

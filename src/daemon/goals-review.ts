@@ -27,10 +27,10 @@ export function reviewGoals(store: Store, now: Date, guard: GuardValues): GoalRe
       const acceptedAgo = g.lastAcceptedAt ? nowMs - new Date(g.lastAcceptedAt).getTime() : null;
       if (g.state === 'trial' && g.trialUntil && new Date(g.trialUntil).getTime() <= nowMs) {
         trialExpired.push(g.id);
-        lines.push(`${g.id} 试用期已过（${g.trialUntil.slice(0, 10)}）：战绩 Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo} 无视${g.record.ignored}。${g.record.Y > 0 && g.record.N + g.record.E + g.record.undo === 0 ? '被支持：做完了就标 done，还要推进就转 active' : g.record.Y === 0 ? '没有被接受的产出：归档，或改向' : '有支持也有否定：决定留、改向还是归档'}`);
+        lines.push(`${g.id} 试用期已过（${g.trialUntil.slice(0, 10)}）：战绩 Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo} 无视${g.record.ignored}。${g.record.Y > 0 && g.record.N + g.record.E + g.record.undo === 0 ? '被支持：如果确实做完了，标 done；还要推进就转 active' : g.record.Y === 0 ? '没有被接受的产出：可以考虑归档或改向' : '有支持也有否定：留、改向还是归档，由你判断'}`);
       } else if (g.record.Y > 0 && !hasOpen && !working.has(g.id) && acceptedAgo !== null && acceptedAgo >= IDLE_SMALL_MS) {
         stale.push(g.id);
-        lines.push(`${g.id} 最近一次落地在 ${Math.round(acceptedAgo / 3_600_000)} 小时前，之后没有派手、没有开着的条目：像是做完了，做完了就 update_goal(state: done)，没做完说清还差什么`);
+        lines.push(`${g.id} 最近一次落地在 ${Math.round(acceptedAgo / 3_600_000)} 小时前，之后没有派手、没有开着的条目：像是做完了：如果确实做完了，标 done；没做完就说清还差什么`);
       }
     } else if (g.by !== 'system') {
       const since = g.lastAcceptedAt ?? g.createdAt;

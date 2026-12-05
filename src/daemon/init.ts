@@ -20,6 +20,8 @@ export const DEFAULT_GOAL_ID = 'goal-help';
 export const BOOTSTRAP_TRIGGER_ID = 'sys-bootstrap';
 export const CONSOLIDATION_TRIGGER_ID = 'sys-consolidation';
 export const DEEP_CONSOLIDATION_TRIGGER_ID = 'sys-consolidation-deep';
+export const DAILY_CONSOLIDATION_WHY = '每日整理：让记忆更好用，给明天写交接';
+export const DEEP_CONSOLIDATION_WHY = '每周深度整理：让记忆的结构和证据更可靠';
 
 export function ensureInitialized(home: string): void {
   for (const d of ['codex', 'memory', 'state', 'worktrees', 'sidecars', 'bin', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
@@ -256,7 +258,7 @@ export function ensureStoreDefaults(store: Store, guard: Guard, now: Date): { fi
   if (!triggers.some((t) => t.id === CONSOLIDATION_TRIGGER_ID)) {
     const at = nextLocalTime(guard.values().consolidationAt, now);
     store.insertTrigger({
-      id: CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: '每日整理：把今天的经历压成事实与经验，审视目标，给明天写交接', when: { every: '1d', anchor: at.toISOString() },
+      id: CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: DAILY_CONSOLIDATION_WHY, when: { every: '1d', anchor: at.toISOString() },
       deliver: 'chief', coalesceMs: 0, cooldownMs: 12 * 3_600_000, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     });
   }
@@ -264,7 +266,7 @@ export function ensureStoreDefaults(store: Store, guard: Guard, now: Date): { fi
     // 每周一次的深度整理（周日、晚于当日整理 3 小时）：范围拉到整周，通读视图修结构、对照证据纠错
     const at = deepAnchor(nextLocalTime(guard.values().consolidationAt, now));
     store.insertTrigger({
-      id: DEEP_CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: '每周深度整理：通读整个记忆，修结构、核证据、清矛盾', when: { every: '7d', anchor: at.toISOString() },
+      id: DEEP_CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: DEEP_CONSOLIDATION_WHY, when: { every: '7d', anchor: at.toISOString() },
       deliver: 'chief', coalesceMs: 0, cooldownMs: 3 * 24 * 3_600_000, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     });
   }
@@ -284,15 +286,18 @@ function deepAnchor(daily: Date): Date {
   return weeklyAnchor(new Date(daily.getTime() + 3 * 3_600_000));
 }
 
-// 守卫的 consolidationAt 改了（用户或经条目），整理触发器的锚点跟着动
+// 守卫的 consolidationAt 改了（用户或经条目），整理触发器的锚点跟着动；系统触发器的文案也跟仓库里的章程走
 export function syncConsolidationTrigger(store: Store, guard: Guard, now: Date): void {
   const t = store.listTriggers().find((x) => x.id === CONSOLIDATION_TRIGGER_ID);
-  if (!t || !('every' in t.when)) return;
+  if (!t) return;
+  if (t.why !== DAILY_CONSOLIDATION_WHY) store.updateTrigger(t.id, { why: DAILY_CONSOLIDATION_WHY });
+  const deep = store.listTriggers().find((x) => x.id === DEEP_CONSOLIDATION_TRIGGER_ID);
+  if (deep && deep.why !== DEEP_CONSOLIDATION_WHY) store.updateTrigger(deep.id, { why: DEEP_CONSOLIDATION_WHY });
+  if (!('every' in t.when)) return;
   const want = nextLocalTime(guard.values().consolidationAt, now);
   const have = t.when.anchor ? new Date(t.when.anchor) : null;
   const sameClock = have && have.getHours() === want.getHours() && have.getMinutes() === want.getMinutes();
   if (sameClock) return;
   store.updateTrigger(t.id, { when: { every: t.when.every, anchor: want.toISOString() } });
-  const deep = store.listTriggers().find((x) => x.id === DEEP_CONSOLIDATION_TRIGGER_ID);
   if (deep && 'every' in deep.when) store.updateTrigger(deep.id, { when: { every: deep.when.every, anchor: deepAnchor(want).toISOString() } });
 }

@@ -94,7 +94,7 @@ const PROMOTE_AFTER = 5;
 export const updateGoal: ToolDef = {
   spec: {
     type: 'function', name: 'update_goal',
-    description: '改一个目标。small 目标直接改（试用期内也行：试用期只是记在目标上的一个日期，是一个用来判断的事实，不限制你改向）；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。patch.authority 只用来提议 L4：某一类可一键撤销的动作在一个范围内不问就做，永远变成要用户决定的条目。要连续 5 次被 Y 且无 E/N/撤销，这类能力至少已是 L2，还要给 scope：机器能核对的范围（files_code 要 paths 的 glob，git 要 branches 的 glob），自动落地只在范围内，范围外照常端给用户。L2、L3 不用申请：等级不拦用户的点头，用户对一条具体动作点了头，等级就跟着升到那个动作要的那一级。所以权限不够时别申请、别用 ask_user 问、也别让用户去敲命令，直接把那个动作 publish 成 decide。',
+    description: '改一个目标。small 目标直接改（试用期内也行：试用期只是记在目标上的一个日期，是一个用来判断的事实，不限制你改向）；top 目标改 statement、或把 state 改成 archived/done，会变成一条要用户决定的条目，用户 Y 才生效。patch.authority 只用来提议 L4：某一类可一键撤销的动作在一个范围内不问就做，永远变成要用户决定的条目。要连续 5 次被 Y 且无 E/N/撤销，这类能力至少已是 L2，还要给 scope：机器能核对的范围（files_code 要 paths 的 glob，git 要 branches 的 glob），自动落地只在范围内，范围外照常端给用户。L2、L3 不用申请：等级不拦用户的点头，用户对一条具体动作点了头，等级就跟着升到那个动作要的那一级。权限不够不代表做不了：用户对具体动作点头就是授权。把要做的动作端出来让他决定；不要用问题替代动作，也不要让他自己去敲命令。',
     inputSchema: obj({
       id: str('目标 id'),
       patch: obj({

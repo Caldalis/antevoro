@@ -164,7 +164,7 @@ function renderLines(x: Introspection, guard: GuardValues): string[] {
     const quiet = guard.quietHours.length ? `；守卫安静时段 ${guard.quietHours.map((q) => `${q.from}-${q.to}`).join('、')}` : '；没有设安静时段';
     L.push(`用户看收件箱：两周内 ${reads} 次，集中在 ${top.map((h) => `${h.hour} 点（${h.reads} 次）`).join('、')}${quiet}。你约的醒和第 3 档投递落在用户会看的时段之前才有用；用户从不看的时段可以用 request_guard_change 提议 quietHours`);
   }
-  L.push(`据此调你自己：拉长没有产出的触发器的冷却或取消、合并时段相近的约醒、用户看到了不理的方向换更低的档或不端、没送到的往上调而不是往下；token 本周心智 ${fmt(m.tokens.chief)}、手 ${fmt(m.tokens.hands)}`);
+  L.push(`这些数可以拿来调你自己，比如：没有产出的触发器、时段相近的约醒、用户看到了不理的方向、没送到的条目。没送到通常该往上调而不是往下；具体怎么调由你判断。token 本周心智 ${fmt(m.tokens.chief)}、手 ${fmt(m.tokens.hands)}`);
   return L;
 }
 
