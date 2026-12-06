@@ -83,7 +83,7 @@ test('permissionFlags 与 permissionConfig：同一份权限档，两种渲染�
 });
 
 test('scrubEnv：按通配剔除敏感变量', () => {
-  const env = scrubEnv({ PATH: '/bin', ANTEVORO_MODELBEST_API_KEY: 'x', GH_TOKEN: 'y', HOME: '/h' }, ['ANTEVORO_*', '*_TOKEN']);
+  const env = scrubEnv({ PATH: '/bin', TEST_PROVIDER_API_KEY: 'x', GH_TOKEN: 'y', HOME: '/h' }, ['TEST_*', '*_TOKEN']);
   assert.deepEqual(Object.keys(env).sort(), ['HOME', 'PATH']);
 });
 

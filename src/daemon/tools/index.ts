@@ -110,7 +110,7 @@ export async function dispatchToolCall(params: DynamicToolCallParams, ctx: ToolC
 }
 
 // 工具结果怎么回到模型：文字总带上；图片只在模型收图时作为 vision 内容发。
-// 文本模型（deepseek 这类）收到 inputImage 会被上游 400，整条线程坏掉——默认不发，[models.chief] vision = true 才发
+// 纯文本模型收到 inputImage 会被上游 400，整条线程坏掉——默认不发，[models.chief] vision = true 才发
 export function outputContentItems(result: ToolResult, vision: boolean): Array<{ type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string }> {
   const contentItems: Array<{ type: 'inputText'; text: string } | { type: 'inputImage'; imageUrl: string }> = [];
   if (vision && result.ok && typeof result.path === 'string' && /\.(png|jpe?g|gif|webp)$/i.test(result.path)) {

@@ -1,22 +1,20 @@
-# antevoro 配置
+# antevoro 配置示例
+# 这是本仓库开发时用的配置，实际使用时会在 ~/.antevoro/config.toml
 
-[models]
-# Chief 模型配置
-[models.chief]
-model = "deepseek-v4.1-flash-mb"
-provider = "modelbest"
-effort = "medium"
-ephemeral = true  # 默认新建 thread，不持久
-
-# Hand 模型配置
-[models.hand]
-model = "deepseek-v4.1-flash-mb"
-provider = "modelbest"
-
-# Adversary 模型配置
-[models.adversary]
-model = "glm-5.3-mb"
-provider = "modelbest"
+# 模型按角色：chief 负责思考，hand 负责干活，adversary 负责复核
+# 填你用的模型服务商的模型名与服务商标识，比如：
+# [models.chief]
+# model = "[REDACTED]"
+# provider = "anthropic"
+# effort = "medium"
+#
+# [models.hand]
+# model = "[REDACTED]"
+# provider = "anthropic"
+#
+# [models.adversary]
+# model = "[REDACTED]"
+# provider = "anthropic"
 
 [workspaces]
 # 工作区根目录列表，daemon 只看这些目录

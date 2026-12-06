@@ -159,10 +159,10 @@ test('睡醒：断线计数清零；网关主机从 codex 配置里读出来', (
   o.reset();
   assert.equal(o.holds(2, false), null); assert.equal(o.errors, 0);
   const dir = tmp('gw');
-  writeFileSync(join(dir, 'config.toml'), '[model_providers.modelbest]\nbase_url = "https://llm-center.modelbest.co/v1"\n');
-  assert.equal(gatewayHostFrom(join(dir, 'config.toml')), 'llm-center.modelbest.co');
+  writeFileSync(join(dir, 'config.toml'), '[model_providers.test]\nbase_url = "https://api.example.com/v1"\n');
+  assert.equal(gatewayHostFrom(join(dir, 'config.toml')), 'api.example.com');
   assert.equal(gatewayHostFrom(join(dir, 'nope.toml')), null);
-  assert.deepEqual(gatewayFrom(join(dir, 'config.toml')), { host: 'llm-center.modelbest.co', port: 443 });
+  assert.deepEqual(gatewayFrom(join(dir, 'config.toml')), { host: 'api.example.com', port: 443 });
   writeFileSync(join(dir, 'local.toml'), 'base_url = "http://127.0.0.1:11434/v1"\n');
   assert.deepEqual(gatewayFrom(join(dir, 'local.toml')), { host: '127.0.0.1', port: 11434 }, '网关不在 443 上时握它自己的端口');
   writeFileSync(join(dir, 'plain.toml'), 'base_url = "http://gw.internal/v1"\n');

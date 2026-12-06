@@ -34,7 +34,7 @@ export async function collectChecks(store: Store, cfg: AntevoroConfig): Promise<
   // 密钥
   const secrets = listSecrets(cfg.home);
   const loose = secrets.filter((s) => s.mode !== '600');
-  if (!secrets.length) add(false, '模型密钥', `${secretsDir(cfg.home)} 里没有密钥`, 'echo "$KEY" | antevoro secrets set ANTEVORO_MODELBEST_API_KEY');
+  if (!secrets.length) add(false, '模型密钥', `${secretsDir(cfg.home)} 里没有密钥`, 'echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY');
   else if (loose.length) add(false, '模型密钥', `${loose.map((s) => `${s.name} 权限 ${s.mode}`).join('、')}`, 'chmod 600 ~/.antevoro/secrets/*');
   else add(true, '模型密钥', `${secrets.map((s) => s.name).join('、')}（0600）`);
 

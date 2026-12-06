@@ -4,7 +4,7 @@ import { parseToml, type TomlValue } from '../../shared/toml.ts';
 import { loadSecrets } from '../secrets.ts';
 import { localTime } from '../../shared/time.ts';
 
-// 搜索走模型提供方托管的 web_search（D76，2026-11-23 在 modelbest 网关上实测：Responses 接口带 {type:"web_search"}，
+// 搜索走模型提供方托管的 web_search（D76）：Responses 接口带 {type:"web_search"}，
 // 网关替模型搜、抓页面，回包里有 web_search_call、web_fetch_call 与带 url_citation 的文字）。网关没有不经模型的搜索接口，
 // 所以让一个便宜的模型当"取数层"：只列看到的结果与原文摘录，不下结论；结论留给心智自己下，要原文它再 web_fetch。
 

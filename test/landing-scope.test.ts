@@ -11,6 +11,8 @@ import { safeSend } from '../src/daemon/web/send.ts';
 
 // 执行范围（D78）：允许名单可以写 *，另有一份"不许"名单优先于它；本机和内网任何名单都放不开
 
+const MODEL_CFG = '[models.chief]\nmodel = "test"\nprovider = "test"\n[models.hand]\nmodel = "test"\nprovider = "test"\n[models.adversary]\nmodel = "test"\nprovider = "test"\n';
+
 test('主机名单：* 放行任何公网主机；精确名和 *.后缀 照旧', () => {
   assert.equal(hostAllowed(['*'], 'anything.example'), true);
   assert.equal(hostAllowed(['*'], 'a.b.c.d.e'), true);
@@ -96,13 +98,15 @@ test('http 落地：后置条件按原状态码判；重定向算失败并写明
 
 test('配置：denied_hosts、denied_apps 读得出来；没写就是空', () => {
   const dir = tmp('scope-cfg');
-  writeFileSync(join(dir, 'config.toml'), '[landing]\nallowed_hosts = ["*"]\ndenied_hosts = ["corp.internal"]\nallowed_apps = ["*"]\ndenied_apps = ["com.apple.finder"]\n');
+  writeFileSync(join(dir, 'config.toml'), MODEL_CFG + '[landing]\nallowed_hosts = ["*"]\ndenied_hosts = ["corp.internal"]\nallowed_apps = ["*"]\ndenied_apps = ["com.apple.finder"]\n');
   const cfg = loadConfig(dir);
   assert.deepEqual(cfg.landing.allowedHosts, ['*']);
   assert.deepEqual(cfg.landing.deniedHosts, ['corp.internal']);
   assert.deepEqual(cfg.landing.allowedApps, ['*']);
   assert.deepEqual(cfg.landing.deniedApps, ['com.apple.finder']);
-  const empty = loadConfig(tmp('scope-empty'));
+  const emptyDir = tmp('scope-empty');
+  writeFileSync(join(emptyDir, 'config.toml'), MODEL_CFG);
+  const empty = loadConfig(emptyDir);
   assert.deepEqual(empty.landing.deniedHosts, []);
   assert.deepEqual(empty.landing.deniedApps, []);
 });

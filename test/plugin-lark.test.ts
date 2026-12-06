@@ -208,7 +208,7 @@ test('查询：会议和妙记的搜索与读取：参数先校验、条数封�
   const s = a.calls.at(-1)!;
   assert.deepEqual(s.slice(0, 2), ['minutes', '+search']);
   assert.ok(s.includes('--owner-ids=me') && s.includes('--participant-ids=ou_abc123'));
-  const link = 'https://modelbest.feishu.cn/minutes/obcn7r6u6p5xb5r4ggwk984s?from=x';
+  const link = 'https://example.feishu.cn/minutes/obcn7r6u6p5xb5r4ggwk984s?from=x';
   assert.ok((await runQuery(a.q, [], 'minute', { minute_tokens: [link, 'obcother12345'] })).ok);
   const d = a.calls.at(-1)!;
   assert.deepEqual(d.slice(0, 2), ['minutes', '+detail']);

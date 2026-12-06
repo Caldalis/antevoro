@@ -377,7 +377,7 @@ async function secretsCmd(sub: string | undefined, args: string[]): Promise<void
   ensureInitialized(ANTEVORO_HOME);
   if (sub === 'set') {
     const name = args[0];
-    if (!name) { console.log('用法：echo "$KEY" | antevoro secrets set ANTEVORO_MODELBEST_API_KEY'); process.exit(1); }
+    if (!name) { console.log('用法：echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY'); process.exit(1); }
     const value = (await readStdin()).trim();
     if (!value) { console.log('stdin 里没有值'); process.exit(1); }
     const path = writeSecret(ANTEVORO_HOME, name, value);
@@ -385,7 +385,7 @@ async function secretsCmd(sub: string | undefined, args: string[]): Promise<void
     return;
   }
   const rows = listSecrets(ANTEVORO_HOME);
-  if (!rows.length) { console.log(`${secretsDir(ANTEVORO_HOME)} 里还没有密钥。写入：echo "$KEY" | antevoro secrets set ANTEVORO_MODELBEST_API_KEY`); return; }
+  if (!rows.length) { console.log(`${secretsDir(ANTEVORO_HOME)} 里还没有密钥。写入：echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY`); return; }
   for (const r of rows) console.log(`${r.name}  mode ${r.mode}  ${r.bytes} 字节${r.mode !== '600' ? '  ← 别人也能读，chmod 600' : ''}`);
 }
 
@@ -429,7 +429,7 @@ function serviceCmd(sub: string | undefined, args: string[] = []): void {
   if (sub === 'install') {
     ensureInitialized(ANTEVORO_HOME);
     const cfg = loadConfig(ANTEVORO_HOME);
-    if (!listSecrets(ANTEVORO_HOME).length) console.log(`提醒：${secretsDir(ANTEVORO_HOME)} 里没有密钥，launchd 下没有你的 shell 环境，模型会连不上。先 echo "$KEY" | antevoro secrets set ANTEVORO_MODELBEST_API_KEY`);
+    if (!listSecrets(ANTEVORO_HOME).length) console.log(`提醒：${secretsDir(ANTEVORO_HOME)} 里没有密钥，launchd 下没有你的 shell 环境，模型会连不上。先 echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY`);
     const cwd = workspaceRoots(cfg.workspaces.roots)[0]!;
     const path = launchd.install({ home: ANTEVORO_HOME, node: process.execPath, path: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', cwd });
     console.log(`已装 ${path} 并拉起；日志 ${join(ANTEVORO_HOME, 'daemon.log')}。看状态：antevoro service status`);

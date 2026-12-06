@@ -42,17 +42,18 @@ export interface AntevoroConfig {
 // 数据目录。实验和多实例用 ANTEVORO_HOME 指到别处，互不污染
 export const ANTEVORO_HOME = process.env.ANTEVORO_HOME?.replace(/^~(?=$|\/)/, homedir()) || join(homedir(), '.antevoro');
 
-const DEFAULT_MODEL: ModelRole = { model: 'deepseek-v4.1-flash-mb', provider: 'modelbest' };
-
 export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   const path = join(home, 'config.toml');
   const raw = existsSync(path) ? parseToml(readFileSync(path, 'utf8')) : {};
   const models = obj(raw.models);
-  const role = (name: string, fallback: ModelRole): ModelRole => {
+  const role = (name: string): ModelRole => {
     const r = obj(models[name]);
+    const model = str(r.model);
+    const provider = str(r.provider);
+    if (!model || !provider) throw new Error(`[models.${name}] 缺 model 或 provider：请在 ${path} 里填写`);
     return {
-      model: str(r.model) ?? fallback.model,
-      provider: str(r.provider) ?? fallback.provider,
+      model,
+      provider,
       ...(str(r.effort) ? { effort: str(r.effort) as ModelRole['effort'] } : {}),
       vision: r.vision === true,   // 默认不回图：未知模型发图片会被上游 400，整条线程坏掉
     };
@@ -72,7 +73,7 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   }
   return {
     home,
-    models: { chief: role('chief', DEFAULT_MODEL), hand: role('hand', DEFAULT_MODEL), adversary: role('adversary', { model: 'glm-5.3-mb', provider: 'modelbest' }) },
+    models: { chief: role('chief'), hand: role('hand'), adversary: role('adversary') },
     workspaces: {
       roots: strs(ws.roots).map((p) => p.replace(/^~(?=$|\/)/, homedir())),
       excludedApps: strs(ws.excluded_apps),

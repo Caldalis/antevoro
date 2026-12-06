@@ -7,7 +7,8 @@ import { loadConfig } from '../src/shared/config.ts';
 
 // 旧的 [lark] 段映射到 plugins.lark：桌面设置页写的还是 [lark]，迁成插件后它们照样生效
 
-const load = (toml: string) => { const dir = tmp('plugin-cfg'); writeFileSync(join(dir, 'config.toml'), toml); return loadConfig(dir); };
+const MODEL_CFG = '[models.chief]\nmodel = "test"\nprovider = "test"\n[models.hand]\nmodel = "test"\nprovider = "test"\n[models.adversary]\nmodel = "test"\nprovider = "test"\n';
+const load = (toml: string) => { const dir = tmp('plugin-cfg'); writeFileSync(join(dir, 'config.toml'), MODEL_CFG + toml); return loadConfig(dir); };
 
 test('[lark] 映射到 plugins.lark；[plugins.lark] 里写了的优先；别的插件的选项原样交给它', () => {
   assert.deepEqual(load('').plugins, {});

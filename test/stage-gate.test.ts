@@ -124,15 +124,15 @@ test('回放：上限按守卫经历重放到那一刻，同一毫秒按写入�
 
 test('密钥目录：一文件一值、0600；别人可读的警告；名字不合规的不读', () => {
   const home = tmp('sec');
-  const path = writeSecret(home, 'ANTEVORO_MODELBEST_API_KEY', 'sk-test-1\n');
+  const path = writeSecret(home, 'TEST_API_KEY', 'sk-test-1\n');
   assert.equal((statSync(path).mode & 0o777).toString(8), '600');
   assert.equal((statSync(join(home, 'secrets')).mode & 0o777).toString(8), '700');
   writeFileSync(join(home, 'secrets', 'OTHER_TOKEN'), 'tok', { mode: 0o644 }); chmodSync(join(home, 'secrets', 'OTHER_TOKEN'), 0o644);
   writeFileSync(join(home, 'secrets', 'lowercase'), 'x');
   const { env, warnings } = loadSecrets(home);
-  assert.deepEqual(env, { ANTEVORO_MODELBEST_API_KEY: 'sk-test-1', OTHER_TOKEN: 'tok' });
+  assert.deepEqual(env, { TEST_API_KEY: 'sk-test-1', OTHER_TOKEN: 'tok' });
   assert.equal(warnings.length, 1); assert.match(warnings[0]!, /OTHER_TOKEN.*chmod 600/);
-  assert.deepEqual(listSecrets(home).map((r) => r.name), ['ANTEVORO_MODELBEST_API_KEY', 'OTHER_TOKEN']);
+  assert.deepEqual(listSecrets(home).map((r) => r.name), ['OTHER_TOKEN', 'TEST_API_KEY']);
   assert.throws(() => writeSecret(home, 'bad-name', 'x'));
   assert.deepEqual(loadSecrets(join(home, 'nope')).env, {});
 });
@@ -153,7 +153,7 @@ test('launchd plist：标签、node 与 CLI 路径、ANTEVORO_HOME、日志路�
   assert.match(xml, /<key>ANTEVORO_HOME<\/key><string>\/Users\/x\/\.antevoro<\/string>/);
   assert.match(xml, /<key>WorkingDirectory<\/key><string>\/Users\/x\/work\/a&amp;b<\/string>/);
   assert.match(xml, /<key>KeepAlive<\/key><true\/>/);
-  assert.ok(!xml.includes('ANTEVORO_MODELBEST_API_KEY'), 'key 不进 plist');
+  assert.ok(!xml.includes('TEST_API_KEY'), 'key 不进 plist');
 });
 
 test('codex 配置：缺 [shell_environment_policy] exclude 就补上，有了不动；心智线程的 shell 里不能有 key', () => {

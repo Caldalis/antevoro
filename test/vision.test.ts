@@ -6,7 +6,7 @@ import { tmp } from './support/tmp.ts';
 import { loadConfig } from '../src/shared/config.ts';
 import { outputContentItems } from '../src/daemon/tools/index.ts';
 
-// 2026-12-03：deepseek-v4.1-flash-mb 在 screenshot 之后被上游 400，三次补跑把用户消息也丢了。
+// 2026-12-03：纯文本模型在 screenshot 之后被上游 400，三次补跑把用户消息也丢了。
 // 文本模型绝不能收到 inputImage；vision 默认关闭，[models.chief] vision = true 才发图。
 
 test('工具结果：模型没开看图时只回文字，开了才把图片作为 inputImage 带上', () => {
@@ -31,8 +31,8 @@ test('没开看图：screenshot 直接拒绝，不截一张只回路径的图', 
 
 test('配置：vision 默认关闭；[models.chief] vision = true 才打开', () => {
   const dir = tmp('vision');
-  writeFileSync(join(dir, 'config.toml'), '[models.chief]\nmodel = "m"\nprovider = "p"\n');
+  writeFileSync(join(dir, 'config.toml'), '[models.chief]\nmodel = "m"\nprovider = "p"\n[models.hand]\nmodel = "m"\nprovider = "p"\n[models.adversary]\nmodel = "m"\nprovider = "p"\n');
   assert.equal(loadConfig(dir).models.chief.vision, false);
-  writeFileSync(join(dir, 'config.toml'), '[models.chief]\nmodel = "m"\nprovider = "p"\nvision = true\n');
+  writeFileSync(join(dir, 'config.toml'), '[models.chief]\nmodel = "m"\nprovider = "p"\nvision = true\n[models.hand]\nmodel = "m"\nprovider = "p"\n[models.adversary]\nmodel = "m"\nprovider = "p"\n');
   assert.equal(loadConfig(dir).models.chief.vision, true);
 });

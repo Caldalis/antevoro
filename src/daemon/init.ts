@@ -28,20 +28,22 @@ export function ensureInitialized(home: string): void {
   mkdirSync(join(home, 'secrets'), { recursive: true, mode: 0o700 });
   const configPath = join(home, 'config.toml');
   if (!existsSync(configPath)) {
-    writeFileSync(configPath, `# antevoro 配置。模型按角色；守卫初值可改；[chief] rotate = "daily" 是每日整理后换新线程（D51）。
+    writeFileSync(configPath, `# antevoro 配置
 
-[models.chief]
-model = "deepseek-v4.1-flash-mb"
-provider = "modelbest"
-effort = "high"
-
-[models.hand]
-model = "deepseek-v4.1-flash-mb"
-provider = "modelbest"
-
-[models.adversary]
-model = "glm-5.3-mb"
-provider = "modelbest"
+# 模型按角色：chief 负责思考，hand 负责干活，adversary 负责复核
+# 填你用的模型服务商的模型名与服务商标识，比如：
+# [models.chief]
+# model = "[REDACTED]"
+# provider = "anthropic"
+# effort = "medium"
+#
+# [models.hand]
+# model = "[REDACTED]"
+# provider = "anthropic"
+#
+# [models.adversary]
+# model = "[REDACTED]"
+# provider = "anthropic"
 
 [workspaces]
 roots = ["~/work"]
@@ -120,9 +122,11 @@ consolidation_at = "03:30"
   if (!existsSync(codexConfig)) {
     writeFileSync(codexConfig, `# antevoro 自己的 CODEX_HOME（architecture-v3 §3.3）。不碰 ~/.codex。
 # 密钥不写在这里：由 env_key 指向的环境变量提供。
+#
+# 模型和提供方：用你在 config.toml 里填的那个
+# model = "[REDACTED]"
+# model_provider = "anthropic"
 
-model = "deepseek-v4.1-flash-mb"
-model_provider = "modelbest"
 sandbox_mode = "read-only"
 approval_policy = "never"
 # codex 默认给每条线程带一个提供方托管的 web_search（2026-11-23 实测：网关真会去搜），它绕过联网的开关、黑名单与记账。
@@ -139,15 +143,15 @@ memories = false
 [shell_environment_policy]
 exclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]
 
-[model_providers.modelbest]
-name = "ModelBest LLM Center"
-base_url = "https://llm-center.modelbest.co/v1"
-env_key = "ANTEVORO_MODELBEST_API_KEY"
-wire_api = "responses"
-# 网关偶尔不响应：空闲 3 分钟就断开让 codex 重试，不要让一次唤醒挂半小时
-stream_idle_timeout_ms = 180000
-request_max_retries = 4
-stream_max_retries = 4
+# 提供方配置示例（OpenAI 兼容接口）：
+# [model_providers.anthropic]
+# name = "Anthropic"
+# base_url = "https://api.anthropic.com/v1"
+# env_key = "ANTHROPIC_API_KEY"
+# wire_api = "responses"
+# stream_idle_timeout_ms = 180000
+# request_max_retries = 4
+# stream_max_retries = 4
 `);
   }
   ensureCodexFeatures(codexConfig);

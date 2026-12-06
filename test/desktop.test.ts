@@ -175,7 +175,7 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   const changed = (a: string, b: string) => { const A = a.split('\n'), B = new Set(b.split('\n')); return A.filter((l) => !B.has(l)); };
   assert.deepEqual(changed(before, after).sort(), ['effort = "high"', 'roots = ["~/work"]', 'takeover_after_min = 3', 'titles = true'].sort(), '别的行一行没动');
   assert.deepEqual(changed(after, before).sort(), ['lark_user_id = "ou_abc"', 'model = "another-model"', 'roots = ["~/work", "~/code"]', 'takeover_after_min = 10', 'titles = false'].sort());
-  assert.match(after, /\[models\.chief\]\nmodel = "another-model"\nprovider = "modelbest"\n\n\[models\.hand\]\nmodel = "deepseek-v4\.1-flash-mb"/, '同名的键只换了 chief 那一节的，effort 那一行删掉了');
+  assert.match(after, /\[models\.chief\]\nmodel = "another-model"\nprovider = "test-provider"\n\n\[models\.hand\]\nmodel = "test-hand-model"/, '同名的键只换了 chief 那一节的，effort 那一行删掉了');
   assert.match(after, /tier3 = "notification"\nlark_user_id = "ou_abc"\n# lark_user_id = "ou_xxx"/, '新键跟在这一节最后一个键后面');
   assert.equal(loadConfig(home).models.chief.model, 'another-model', 'daemon 读配置的那份代码读到的也是新值');
   assert.equal((parseToml(after).guard as Record<string, unknown>).daily_tokens, 20_000_000, '界面不碰的节原样');
@@ -204,18 +204,18 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   assert.equal(editConfig('[hands]\nallow_unix_sockets = ["~/.docker/run"]\n', [{ section: 'hands', key: 'allow_unix_sockets', value: [] }]), '[hands]\nallow_unix_sockets = []\n');
 
   assert.deepEqual(await h['secrets.list'](null), []);
-  const rows = await h['secrets.set']({ name: 'ANTEVORO_MODELBEST_API_KEY', value: ' sk-test-123 \n' });
-  assert.deepEqual(rows.map((r) => [r.name, r.mode]), [['ANTEVORO_MODELBEST_API_KEY', '600']]);
+  const rows = await h['secrets.set']({ name: 'TEST_API_KEY', value: ' sk-test-123 \n' });
+  assert.deepEqual(rows.map((r) => [r.name, r.mode]), [['TEST_API_KEY', '600']]);
   assert.ok(!JSON.stringify(rows).includes('sk-test'), '列表里没有密钥的值');
-  assert.equal(readFileSync(join(home, 'secrets', 'ANTEVORO_MODELBEST_API_KEY'), 'utf8').trim(), 'sk-test-123');
-  assert.equal((statSync(join(home, 'secrets', 'ANTEVORO_MODELBEST_API_KEY')).mode & 0o777).toString(8), '600');
+  assert.equal(readFileSync(join(home, 'secrets', 'TEST_API_KEY'), 'utf8').trim(), 'sk-test-123');
+  assert.equal((statSync(join(home, 'secrets', 'TEST_API_KEY')).mode & 0o777).toString(8), '600');
   await assert.rejects(async () => h['secrets.set']({ name: 'bad-name', value: 'x' }));
   await assert.rejects(async () => h['secrets.set']({ name: 'OK_NAME', value: '  ' }), /空的/);
 
   // 全新的数据目录：还没有配置文件时改设置，先按默认建出来再改
   const fresh = tmp('desk-fresh');
   const made = await createHandlers(fresh)['config.set']({ changes: [{ section: 'workspaces', key: 'roots', value: ['~/code'] }] });
-  assert.deepEqual(made.workspaces.roots, ['~/code']); assert.equal(made.models.chief.model, 'deepseek-v4.1-flash-mb');
+  assert.deepEqual(made.workspaces.roots, ['~/code']); assert.equal(made.models.chief.model, 'another-model');
   assert.match(readFileSync(join(fresh, 'config.toml'), 'utf8'), /^# antevoro 配置/, '默认配置连同注释都在');
 });
 

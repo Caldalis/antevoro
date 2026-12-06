@@ -9,7 +9,7 @@ import { reloadWorkspaceRoots } from '../src/daemon/workspace-reload.ts';
 test('配置里的工作区改了就热加载：换范围、没变化不动、roots 清空退回启动时的那组', () => {
   const home = tmp('wsreload-home'), a = tmp('wsreload-a'), b = tmp('wsreload-b');
   const ws = new Workspace([a]);
-  const set = (roots: string[]) => writeFileSync(join(home, 'config.toml'), `[workspaces]\nroots = [${roots.map((r) => JSON.stringify(r)).join(', ')}]\n`);
+  const set = (roots: string[]) => writeFileSync(join(home, 'config.toml'), `[models.chief]\nmodel = "test-model"\nprovider = "test"\n[models.hand]\nmodel = "test-model"\nprovider = "test"\n[models.adversary]\nmodel = "test-model"\nprovider = "test"\n[workspaces]\nroots = [${roots.map((r) => JSON.stringify(r)).join(', ')}]\n`);
   set([a, b]);
   assert.equal(reloadWorkspaceRoots(ws, home, [a]).changed, true);
   assert.deepEqual(ws.roots, [a, b]);
