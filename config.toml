@@ -1,20 +1,20 @@
 # antevoro 配置示例
 # 这是本仓库开发时用的配置，实际使用时会在 ~/.antevoro/config.toml
 
-# 模型按角色：chief 负责思考，hand 负责干活，adversary 负责复核
-# 填你用的模型服务商的模型名与服务商标识，比如：
+# 模型按角色：chief 负责思考，hand 负责干活，adversary 负责复核。三个都要填
+# 模型名和提供方名字由你的模型服务决定，提供方在 codex/config.toml 里定义
 # [models.chief]
-# model = "[REDACTED]"
-# provider = "anthropic"
+# model = "your-model"
+# provider = "example"
 # effort = "medium"
 #
 # [models.hand]
-# model = "[REDACTED]"
-# provider = "anthropic"
+# model = "your-model"
+# provider = "example"
 #
 # [models.adversary]
-# model = "[REDACTED]"
-# provider = "anthropic"
+# model = "your-model"
+# provider = "example"
 
 [workspaces]
 # 工作区根目录列表，daemon 只看这些目录

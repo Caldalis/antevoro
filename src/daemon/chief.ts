@@ -8,7 +8,7 @@ import type { Store } from '../store/repo.ts';
 import type { Memory, MemoryIndex } from './memory.ts';
 import { WakeTranscript } from './transcript.ts';
 import type { Guard, GuardContext } from './guard.ts';
-import type { AntevoroConfig } from '../shared/config.ts';
+import { modelReady, type AntevoroConfig } from '../shared/config.ts';
 import type { Attention } from '../shared/types.ts';
 import { CHIEF_TOOL_SPECS, chiefToolsHash, dispatchToolCall } from './tools/index.ts';
 import type { ToolContext, HandsPort, InboxPort, WakesPort } from './tools/types.ts';
@@ -100,8 +100,15 @@ export class Chief extends EventEmitter {
   private charter(): string { return readFileSync(this.d.charterPath, 'utf8'); }
   private toolsHash(): string { return chiefToolsHash(); }
 
+  // 没有默认模型：用户没填就醒不来，这里给的是能照着做的指引，不是一次性报错
+  private requireModel(): void {
+    if (modelReady(this.d.config.models.chief)) return;
+    throw new Error(`模型还没配置：在 设置 → 模型 里填 chief 的模型名和提供方（或写 ${this.d.config.home}/config.toml 的 [models.chief]；提供方在 codex/config.toml 里定义）`);
+  }
+
   // 启动或恢复线程。工具清单变了就换新线程：工具随线程持久化，旧线程不知道新工具。
   async ensureThread(): Promise<void> {
+    this.requireModel();
     const saved = this.d.store.getChief('thread_id');
     const savedTools = this.d.store.getChief('tools_hash');
     const lost = this.d.store.getChief('thread_lost');
@@ -144,6 +151,7 @@ export class Chief extends EventEmitter {
 
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
   async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; memoryIndex?: MemoryIndex | null; docs?: DocScan | null; pluginLines?: string[]; framing?: string[] }): Promise<string> {
+    this.requireModel();
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     if (this.active) {

@@ -135,7 +135,7 @@ export function SecretSettings({ go }: { go: (to: string) => void }) {
         ))}
       </Section>
       <Section title={rows.some((r) => r.name === name) ? '更换密钥' : '添加密钥'}>
-        <Row label="环境变量名" hint={NAME.test(name) ? '模型服务认的环境变量名，比如 ANTHROPIC_API_KEY' : '只能用大写字母、数字、下划线'}><TextInput mono className="w-full sm:w-72" value={name} onChange={(v) => setName(v.trim())} placeholder="YOUR_PROVIDER_API_KEY" /></Row>
+        <Row label="环境变量名" hint={NAME.test(name) ? '模型服务认的环境变量名，比如 YOUR_PROVIDER_API_KEY' : '只能用大写字母、数字、下划线'}><TextInput mono className="w-full sm:w-72" value={name} onChange={(v) => setName(v.trim())} placeholder="YOUR_PROVIDER_API_KEY" /></Row>
         <Row label="密钥"><TextInput mono type="password" className="w-full sm:w-72" value={value} onChange={setValue} onEnter={() => { if (NAME.test(name) && value.trim()) void save(); }} placeholder="粘贴密钥" /></Row>
         <div className="mt-3 flex justify-end"><Button variant="primary" busy={busy} disabled={!NAME.test(name) || !value.trim()} onClick={() => void save()}>保存密钥</Button></div>
       </Section>

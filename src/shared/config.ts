@@ -42,18 +42,18 @@ export interface AntevoroConfig {
 // 数据目录。实验和多实例用 ANTEVORO_HOME 指到别处，互不污染
 export const ANTEVORO_HOME = process.env.ANTEVORO_HOME?.replace(/^~(?=$|\/)/, homedir()) || join(homedir(), '.antevoro');
 
+export const modelReady = (m: ModelRole): boolean => !!m.model && !!m.provider;
+
 export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   const path = join(home, 'config.toml');
   const raw = existsSync(path) ? parseToml(readFileSync(path, 'utf8')) : {};
   const models = obj(raw.models);
-  const role = (name: string): ModelRole => {
+  // 没有默认模型：用户没填就是空，真正用模型的地方（心智线程）给明确指引；手和对手没填就跟 chief 用同一个
+  const role = (name: string, fallback?: ModelRole): ModelRole => {
     const r = obj(models[name]);
-    const model = str(r.model);
-    const provider = str(r.provider);
-    if (!model || !provider) throw new Error(`[models.${name}] 缺 model 或 provider：请在 ${path} 里填写`);
     return {
-      model,
-      provider,
+      model: str(r.model) ?? fallback?.model ?? '',
+      provider: str(r.provider) ?? fallback?.provider ?? '',
       ...(str(r.effort) ? { effort: str(r.effort) as ModelRole['effort'] } : {}),
       vision: r.vision === true,   // 默认不回图：未知模型发图片会被上游 400，整条线程坏掉
     };
@@ -71,9 +71,10 @@ export function loadConfig(home = ANTEVORO_HOME): AntevoroConfig {
   for (const [k, v] of Object.entries(obj(raw.guard))) {
     if (typeof v === 'number' || typeof v === 'string') guard[k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
   }
+  const chiefModel = role('chief');
   return {
     home,
-    models: { chief: role('chief'), hand: role('hand'), adversary: role('adversary') },
+    models: { chief: chiefModel, hand: role('hand', chiefModel), adversary: role('adversary', chiefModel) },
     workspaces: {
       roots: strs(ws.roots).map((p) => p.replace(/^~(?=$|\/)/, homedir())),
       excludedApps: strs(ws.excluded_apps),

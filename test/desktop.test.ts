@@ -158,7 +158,7 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   const h = createHandlers(home);
   const before = readFileSync(join(home, 'config.toml'), 'utf8');
   let cfg = await h['config.get'](null);
-  assert.equal(cfg.error, null); assert.equal(cfg.models.chief.effort, 'high'); assert.deepEqual(cfg.workspaces.roots, ['~/work'], '给的是文件里写的样子，不展开 ~');
+  assert.equal(cfg.error, null); assert.equal(cfg.models.chief.model, ''); assert.equal(cfg.models.chief.provider, ''); assert.equal(cfg.models.chief.effort, null); assert.deepEqual(cfg.workspaces.roots, ['~/work'], '给的是文件里写的样子，不展开 ~；模板里没有默认模型');
 
   cfg = await h['config.set']({ changes: [
     { section: 'models.chief', key: 'model', value: 'another-model' },
@@ -173,9 +173,9 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   const after = readFileSync(join(home, 'config.toml'), 'utf8');
   assert.equal(readFileSync(join(home, 'config.toml.bak'), 'utf8'), before, '改之前留一份');
   const changed = (a: string, b: string) => { const A = a.split('\n'), B = new Set(b.split('\n')); return A.filter((l) => !B.has(l)); };
-  assert.deepEqual(changed(before, after).sort(), ['effort = "high"', 'roots = ["~/work"]', 'takeover_after_min = 3', 'titles = true'].sort(), '别的行一行没动');
-  assert.deepEqual(changed(after, before).sort(), ['lark_user_id = "ou_abc"', 'model = "another-model"', 'roots = ["~/work", "~/code"]', 'takeover_after_min = 10', 'titles = false'].sort());
-  assert.match(after, /\[models\.chief\]\nmodel = "another-model"\nprovider = "test-provider"\n\n\[models\.hand\]\nmodel = "test-hand-model"/, '同名的键只换了 chief 那一节的，effort 那一行删掉了');
+  assert.deepEqual(changed(before, after).sort(), ['roots = ["~/work"]', 'takeover_after_min = 3', 'titles = true'].sort(), '别的行一行没动');
+  assert.deepEqual(changed(after, before).sort(), ['[models.chief]', 'lark_user_id = "ou_abc"', 'model = "another-model"', 'roots = ["~/work", "~/code"]', 'takeover_after_min = 10', 'titles = false'].sort());
+  assert.match(after, /\[models\.chief\]\nmodel = "another-model"\n$/, '模板里没有 models 节时新起一节；effort 是删除操作，不新增行');
   assert.match(after, /tier3 = "notification"\nlark_user_id = "ou_abc"\n# lark_user_id = "ou_xxx"/, '新键跟在这一节最后一个键后面');
   assert.equal(loadConfig(home).models.chief.model, 'another-model', 'daemon 读配置的那份代码读到的也是新值');
   assert.equal((parseToml(after).guard as Record<string, unknown>).daily_tokens, 20_000_000, '界面不碰的节原样');
@@ -215,7 +215,7 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   // 全新的数据目录：还没有配置文件时改设置，先按默认建出来再改
   const fresh = tmp('desk-fresh');
   const made = await createHandlers(fresh)['config.set']({ changes: [{ section: 'workspaces', key: 'roots', value: ['~/code'] }] });
-  assert.deepEqual(made.workspaces.roots, ['~/code']); assert.equal(made.models.chief.model, 'another-model');
+  assert.deepEqual(made.workspaces.roots, ['~/code']); assert.equal(made.models.chief.model, '', '没有默认模型：模板里不含模型配置');
   assert.match(readFileSync(join(fresh, 'config.toml'), 'utf8'), /^# antevoro 配置/, '默认配置连同注释都在');
 });
 

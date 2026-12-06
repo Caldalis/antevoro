@@ -1,5 +1,5 @@
 import type { Store } from '../store/repo.ts';
-import type { AntevoroConfig } from '../shared/config.ts';
+import { modelReady, type AntevoroConfig } from '../shared/config.ts';
 import { Workspace } from '../daemon/workspace.ts';
 import { channelStatus } from '../daemon/introspection.ts';
 import { gatewayFrom } from '../daemon/reachability.ts';
@@ -38,9 +38,13 @@ export async function collectChecks(store: Store, cfg: AntevoroConfig): Promise<
   else if (loose.length) add(false, '模型密钥', `${loose.map((s) => `${s.name} 权限 ${s.mode}`).join('、')}`, 'chmod 600 ~/.antevoro/secrets/*');
   else add(true, '模型密钥', `${secrets.map((s) => s.name).join('、')}（0600）`);
 
+  // 模型：没填就醒不来
+  if (!modelReady(cfg.models.chief)) add(false, '模型配置', '还没填心智用的模型和提供方', '在 设置 → 模型 里填；或写 ~/.antevoro/config.toml 的 [models.chief] model / provider（提供方在 ~/.antevoro/codex/config.toml 里定义，见文件里的注释示例）');
+  else add(true, '模型配置', `${cfg.models.chief.model}（${cfg.models.chief.provider}）`);
+
   // 网关：一次 TCP 握手，不调模型
   const gw = gatewayFrom(join(cfg.home, 'codex', 'config.toml'));
-  if (!gw) add(false, '模型网关', 'codex/config.toml 里没有 base_url', '删掉 ~/.antevoro/codex/config.toml 让 daemon 重建（密钥在 secrets/，不会丢）');
+  if (!gw) add(false, '模型网关', 'codex/config.toml 里没有提供方的 base_url', '在 ~/.antevoro/codex/config.toml 里给用的提供方写 [model_providers.<名字>] 的 base_url（文件里有注释示例）');
   else {
     const up = await tcp(gw.host, gw.port);
     add(up, '模型网关', `${gw.host}:${gw.port} ${up ? '握手通' : '连不上'}`, up ? undefined : '先看 VPN；daemon 自己会按 10/20/40/80 分钟退避重试，网关一连上排着队的事就补');

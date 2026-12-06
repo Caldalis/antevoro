@@ -14,7 +14,7 @@ import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYP
 import { tell } from './tell.ts';
 import { launchDesktop } from './desktop.ts';
 import { EVENT_KINDS } from '../daemon/events.ts';
-import { loadConfig, ANTEVORO_HOME } from '../shared/config.ts';
+import { loadConfig, modelReady, ANTEVORO_HOME } from '../shared/config.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
 import { renderStatus } from './status.ts';
 import { renderOverview } from './overview.ts';
@@ -461,6 +461,7 @@ switch (command) {
     ensureInitialized(ANTEVORO_HOME);
     if (refreshHook(ANTEVORO_HOME)) console.log('[init] 更新 hook.zsh 到新模板（新开的 shell 生效）');
     const config = loadConfig(ANTEVORO_HOME);
+    if (!modelReady(config.models.chief)) console.warn('[init] 模型还没配置：在 设置 → 模型 里填模型名和提供方（或写 ~/.antevoro/config.toml 的 [models.chief]），起来后不会醒。');
     const logAt = rest.indexOf('--log');
     const log = logAt >= 0 && rest[logAt + 1] ? fileLogger(rest[logAt + 1]!) : undefined;
     await startDaemon(config, workspaceRoots(config.workspaces.roots), log);

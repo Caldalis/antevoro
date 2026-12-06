@@ -30,20 +30,20 @@ export function ensureInitialized(home: string): void {
   if (!existsSync(configPath)) {
     writeFileSync(configPath, `# antevoro 配置
 
-# 模型按角色：chief 负责思考，hand 负责干活，adversary 负责复核
-# 填你用的模型服务商的模型名与服务商标识，比如：
+# 模型按角色：chief 负责思考，hand 负责干活，adversary 负责复核。三个都要填
+# 模型名和提供方名字由你的模型服务决定，提供方在 codex/config.toml 里定义（见那边的注释示例）
 # [models.chief]
-# model = "[REDACTED]"
-# provider = "anthropic"
+# model = "your-model"
+# provider = "example"
 # effort = "medium"
 #
 # [models.hand]
-# model = "[REDACTED]"
-# provider = "anthropic"
+# model = "your-model"
+# provider = "example"
 #
 # [models.adversary]
-# model = "[REDACTED]"
-# provider = "anthropic"
+# model = "your-model"
+# provider = "example"
 
 [workspaces]
 roots = ["~/work"]
@@ -123,9 +123,9 @@ consolidation_at = "03:30"
     writeFileSync(codexConfig, `# antevoro 自己的 CODEX_HOME（architecture-v3 §3.3）。不碰 ~/.codex。
 # 密钥不写在这里：由 env_key 指向的环境变量提供。
 #
-# 模型和提供方：用你在 config.toml 里填的那个
-# model = "[REDACTED]"
-# model_provider = "anthropic"
+# 模型和提供方：和 config.toml 里 [models.*] 填的一致
+# model = "your-model"
+# model_provider = "example"
 
 sandbox_mode = "read-only"
 approval_policy = "never"
@@ -144,10 +144,10 @@ memories = false
 exclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]
 
 # 提供方配置示例（OpenAI 兼容接口）：
-# [model_providers.anthropic]
-# name = "Anthropic"
-# base_url = "https://api.anthropic.com/v1"
-# env_key = "ANTHROPIC_API_KEY"
+# [model_providers.example]
+# name = "Example"
+# base_url = "https://api.example.com/v1"
+# env_key = "EXAMPLE_API_KEY"
 # wire_api = "responses"
 # stream_idle_timeout_ms = 180000
 # request_max_retries = 4
