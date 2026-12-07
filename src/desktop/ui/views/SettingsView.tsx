@@ -1,4 +1,5 @@
 import { PageHeader } from '../components.tsx';
+import { useT } from '../i18n/index.ts';
 import { cx } from '../format.ts';
 import { AppearanceSettings } from './settings/AppearanceSettings.tsx';
 import { CeilingSettings, NudgeSettings, RhythmSettings } from './settings/GuardSettings.tsx';
@@ -7,49 +8,30 @@ import { ModelSettings, PerceptionSettings, ReachSettings, WebSettings, Workspac
 import { PluginSettings } from './settings/PluginSettings.tsx';
 import { SecretSettings, ServiceSettings } from './settings/SystemSettings.tsx';
 
-// 设置：二级分组保持纯净文字排版，避免与外侧主导航并排堆叠双列图标。
+type SectionId = 'appearance' | 'service' | 'secrets' | 'models' | 'workspace' | 'trust' | 'ceiling' | 'rhythm' | 'nudge' | 'reach' | 'perception' | 'web' | 'plugins';
 
-const GROUPS: Array<{ title: string; items: Array<{ id: string; label: string }> }> = [
-  {
-    title: '基本',
-    items: [
-      { id: 'appearance', label: '外观' },
-      { id: 'service', label: '运行' },
-      { id: 'secrets', label: '密钥' },
-      { id: 'models', label: '模型' },
-      { id: 'workspace', label: '工作区' },
-    ],
-  },
-  {
-    title: '边界',
-    items: [
-      { id: 'trust', label: '权限模式' },
-      { id: 'ceiling', label: '权限上限' },
-      { id: 'rhythm', label: '节奏与预算' },
-      { id: 'nudge', label: '提醒' },
-      { id: 'reach', label: '执行范围' },
-    ],
-  },
-  {
-    title: '信号',
-    items: [
-      { id: 'perception', label: '感知' },
-      { id: 'web', label: '联网' },
-      { id: 'plugins', label: '插件' },
-    ],
-  },
+const GROUP_IDS: Array<{ key: 'basic' | 'boundaries' | 'signals'; items: SectionId[] }> = [
+  { key: 'basic', items: ['appearance', 'service', 'secrets', 'models', 'workspace'] },
+  { key: 'boundaries', items: ['trust', 'ceiling', 'rhythm', 'nudge', 'reach'] },
+  { key: 'signals', items: ['perception', 'web', 'plugins'] },
 ];
 
 export function SettingsView({ section, sub, go }: { section: string; sub: string | null; go: (to: string) => void }) {
-  const all = GROUPS.flatMap((g) => g.items);
+  const t = useT().settings;
+  const groups = GROUP_IDS.map((g) => ({
+    key: g.key,
+    title: t.groups[g.key],
+    items: g.items.map((id) => ({ id, label: t.sections[id] })),
+  }));
+  const all = groups.flatMap((g) => g.items);
   const current = all.find((i) => i.id === section) ?? all[0]!;
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="设置"><div className="text-xs text-mute">{current.label}</div></PageHeader>
+      <PageHeader title={t.title}><div className="text-xs text-mute">{current.label}</div></PageHeader>
       <div className="flex min-h-0 flex-1">
-        <nav className="w-[164px] shrink-0 overflow-auto border-r border-line bg-paper/55 px-2.5 py-3.5">
-          {GROUPS.map((g) => (
-            <div key={g.title} className="mb-4 space-y-0.5 last:mb-0">
+        <nav className="w-[172px] shrink-0 overflow-auto border-r border-line bg-paper/55 px-2.5 py-3.5">
+          {groups.map((g) => (
+            <div key={g.key} className="mb-4 space-y-0.5 last:mb-0">
               <div className="px-3 pb-1 text-2xs font-medium text-faint">{g.title}</div>
               {g.items.map((i) => {
                 const active = current.id === i.id;

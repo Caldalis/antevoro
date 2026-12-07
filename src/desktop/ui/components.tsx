@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from './format.ts';
+import { useT } from './i18n/index.ts';
 import { IconAlert, IconCheck, IconCheckCircle, IconChevronDown, IconClose, IconInfo } from './icons.tsx';
 
 // 基础控件。尺寸按 rem 写以跟随字号偏好，布局骨架栏则用 px 避免大字号挤压内容区。
@@ -239,7 +240,8 @@ export function Tabs<T extends string>({ value, onChange, options }: { value: T;
   );
 }
 
-export function ListInput({ value, onChange, placeholder, mono, onPick, pickLabel = '选择文件夹' }: { value: string[]; onChange: (v: string[]) => void; placeholder?: string; mono?: boolean; onPick?: () => Promise<string | null>; pickLabel?: string }) {
+export function ListInput({ value, onChange, placeholder, mono, onPick, pickLabel }: { value: string[]; onChange: (v: string[]) => void; placeholder?: string; mono?: boolean; onPick?: () => Promise<string | null>; pickLabel?: string }) {
+  const c = useT().common;
   const [draft, setDraft] = useState('');
   const [picking, setPicking] = useState(false);
   const add = (raw = draft) => { const t = raw.trim(); if (t && !value.includes(t)) onChange([...value, t]); if (raw === draft) setDraft(''); };
@@ -253,15 +255,15 @@ export function ListInput({ value, onChange, placeholder, mono, onPick, pickLabe
       {value.map((v) => (
         <div key={v} className="group flex items-center gap-2 rounded-lg bg-fill/80 py-1.5 pl-3 pr-1.5 transition-colors hover:bg-fill">
           <span className={cx('selectable min-w-0 flex-1 truncate text-sm text-ink', mono && 'font-mono text-xs')}>{v}</span>
-          <button type="button" aria-label={`移除 ${v}`} title="移除" onClick={() => onChange(value.filter((x) => x !== v))} className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-[background-color,color,transform] hover:bg-bad-soft hover:text-bad active:scale-[0.95]">
+          <button type="button" aria-label={c.removeItem(v)} title={c.remove} onClick={() => onChange(value.filter((x) => x !== v))} className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-faint transition-[background-color,color,transform] hover:bg-bad-soft hover:text-bad active:scale-[0.95]">
             <IconClose size={12} />
           </button>
         </div>
       ))}
       <div className="flex flex-wrap gap-2 pt-0.5">
         <TextInput value={draft} onChange={setDraft} onEnter={() => add()} placeholder={placeholder} mono={mono} className="min-w-44 flex-1" />
-        <Button onClick={() => add()} disabled={!draft.trim()}>添加</Button>
-        {onPick && <Button busy={picking} onClick={() => void pick()}>{pickLabel}</Button>}
+        <Button onClick={() => add()} disabled={!draft.trim()}>{c.add}</Button>
+        {onPick && <Button busy={picking} onClick={() => void pick()}>{pickLabel ?? c.chooseFolder}</Button>}
       </div>
     </div>
   );
@@ -291,8 +293,9 @@ export function Empty({ title, children, action, icon }: { title: string; childr
 }
 
 export function Loading() {
+  const c = useT().common;
   return (
-    <div aria-label="读取中" className="mx-auto w-full max-w-2xl animate-[fade_0.2s_ease-out_0.15s_both] space-y-3 px-8 py-8">
+    <div aria-label={c.loading} className="mx-auto w-full max-w-2xl animate-[fade_0.2s_ease-out_0.15s_both] space-y-3 px-8 py-8">
       <div className="skeleton h-4 w-1/3" /><div className="skeleton h-3 w-full" /><div className="skeleton h-3 w-5/6" /><div className="skeleton h-3 w-2/3" />
     </div>
   );

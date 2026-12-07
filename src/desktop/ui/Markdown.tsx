@@ -1,5 +1,6 @@
 import { Fragment, useState, type ReactNode } from 'react';
 import { cx } from './format.ts';
+import { useT } from './i18n/index.ts';
 import { IconCheck, IconCopy } from './icons.tsx';
 
 // 轻量只读 Markdown 渲染器：纯 React 节点构造，无外部依赖、无 dangerouslySetInnerHTML。
@@ -36,6 +37,7 @@ function renderInline(text: string): ReactNode[] {
 }
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const c = useT().common;
   const [copied, setCopied] = useState(false);
   const copy = () => {
     void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600); });
@@ -43,9 +45,9 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-line bg-paper/75">
       <div className="flex items-center justify-between border-b border-line/70 px-3 py-1.5 text-2xs text-mute">
-        <span className="font-mono">{lang || '代码'}</span>
+        <span className="font-mono">{lang || c.code}</span>
         <button type="button" onClick={copy} className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-mute transition-colors hover:bg-hover hover:text-ink">
-          {copied ? <><IconCheck size={12} className="text-ok" />已复制</> : <><IconCopy size={12} />复制</>}
+          {copied ? <><IconCheck size={12} className="text-ok" />{c.copied}</> : <><IconCopy size={12} />{c.copy}</>}
         </button>
       </div>
       <pre className="selectable overflow-x-auto px-3.5 py-2.5 font-mono text-xs leading-relaxed text-ink">{code}</pre>

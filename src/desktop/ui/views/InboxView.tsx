@@ -4,14 +4,12 @@ import { dialogOpen, typing, useKeys, useQuery } from '../hooks.ts';
 import { Badge, Button, Dot, Empty, Kbd, Label, Loading, Notice, PageHeader, Spinner, Tabs, TextInput } from '../components.tsx';
 import { Dialog, useToast } from '../overlays.tsx';
 import { Markdown } from '../Markdown.tsx';
-import { CAPABILITY_LABEL, R_LABEL, TYPE_LABEL, ago, badgeLabels, clock, cx, plainDetail, plainHints, reactionLabel, seconds } from '../format.ts';
+import { ago, badgeInfos, capabilityLabel, clock, cx, plainDetail, plainHints, rLabel, reactionLabel, seconds, typeLabel } from '../format.ts';
+import { useLang, useT } from '../i18n/index.ts';
 import { IconAlert, IconCheckCircle } from '../icons.tsx';
 import { DiffDialog, InlineDiffSection } from './DiffPanel.tsx';
 import type { ItemView } from '../../api.ts';
-import { splitOption, optionLetter, isFixedOption, RECOMMEND_MARK } from '../../../shared/options.ts';
-
-// 收件箱：左边高密度可扫描列表，右边流畅详情与内联改动预览。
-// 异步反应状态提升到列表层，切换阅读下一条时不会丢失前一条进度，也不会意外抢走当前焦点。
+import { splitOption, optionLetter, isFixedOption, isSkipOption, hasRecommendMark, stripRecommendMark } from '../../../shared/options.ts';
 
 type Tab = 'open' | 'recent';
 const reported = new Set<string>();
@@ -20,6 +18,9 @@ const NEEDS_YOU = new Set(['decide', 'question']);
 export function InboxView({ selected, action, onSelect, daemonUp, halted }: { selected: string | null; action?: string | null; onSelect: (id: string | null) => void; daemonUp: boolean; halted: boolean }) {
   const q = useQuery('inbox.list', null, ['inbox']);
   const toast = useToast();
+  const lang = useLang();
+  const t = useT();
+  const ti = t.inbox;
   const open = q.data?.open ?? [];
   const recent = q.data?.recent ?? [];
   const [manual, setManual] = useState<Tab | null>(null);
@@ -36,7 +37,7 @@ export function InboxView({ selected, action, onSelect, daemonUp, halted }: { se
   const currentIdRef = useRef<string | null>(current?.id ?? null);
   currentIdRef.current = current?.id ?? null;
 
-  const pickTab = (t: Tab) => { setManual(t); const first = (t === 'open' ? open : recent)[0]; if (first) onSelect(first.id); };
+  const pickTab = (tb: Tab) => { setManual(tb); const first = (tb === 'open' ? open : recent)[0]; if (first) onSelect(first.id); };
 
   useEffect(() => {
     if (tab !== 'open' || !document.hasFocus()) return;
@@ -77,41 +78,41 @@ export function InboxView({ selected, action, onSelect, daemonUp, halted }: { se
       ok = r.ok;
       toast({
         tone: r.ok ? 'ok' : 'bad',
-        title: r.ok ? `${reactionLabel(reaction)}：${item.title}` : '没有成功',
-        detail: plainDetail(r.detail),
-        ...(r.ok ? { action: { label: '查看', run: () => onSelect(item.id) } } : {}),
+        title: r.ok ? `${reactionLabel(reaction, lang)}${lang === 'zh' ? '：' : ': '}${item.title}` : t.common.failed,
+        detail: plainDetail(r.detail, lang),
+        ...(r.ok ? { action: { label: t.common.view, run: () => onSelect(item.id) } } : {}),
       });
       if (r.ok && currentIdRef.current === item.id) moveOn(item.id);
     } catch (e) {
-      toast({ tone: 'bad', title: '没有成功', detail: (e as Error).message });
+      toast({ tone: 'bad', title: t.common.failed, detail: (e as Error).message });
     }
     pendingRef.current.delete(item.id);
     setPending((p) => { const n = { ...p }; delete n[item.id]; return n; });
     q.reload();
     return ok;
-  }, [toast, onSelect, moveOn, q]);
+  }, [toast, onSelect, moveOn, q, lang, t]);
 
   return (
     <div className="flex h-full flex-col">
-      <PageHeader title="收件箱">
-        <Tabs value={tab} onChange={pickTab} options={[{ value: 'open', label: '等你处理', count: waiting }, { value: 'recent', label: '处理过的' }]} />
+      <PageHeader title={ti.title}>
+        <Tabs value={tab} onChange={pickTab} options={[{ value: 'open', label: ti.tabOpen, count: waiting }, { value: 'recent', label: ti.tabRecent }]} />
         {list.length > 0 && (
           <div className="ml-auto hidden items-center gap-1.5 text-2xs text-faint lg:flex">
-            <Kbd>↑</Kbd><Kbd>↓</Kbd><span>切换</span>
-            <Kbd>⌘↵</Kbd><span>主要动作</span>
+            <Kbd>↑</Kbd><Kbd>↓</Kbd><span>{ti.keySwitch}</span>
+            <Kbd>⌘↵</Kbd><span>{ti.keyPrimary}</span>
           </div>
         )}
       </PageHeader>
-      {q.loading && !q.data ? <Loading /> : q.error && !q.data ? <Empty title="读不到收件箱" action={<Button onClick={q.reload}>再试一次</Button>}>{q.error}</Empty> : !list.length ? (
+      {q.loading && !q.data ? <Loading /> : q.error && !q.data ? <Empty title={ti.loadError} action={<Button onClick={q.reload}>{t.common.retry}</Button>}>{q.error}</Empty> : !list.length ? (
         tab === 'open'
-          ? <Empty title="没有等你的事">它准备好了什么、发现了什么、有什么要问你，都会出现在这里。</Empty>
-          : <Empty title="还没有处理过的条目" />
+          ? <Empty title={ti.emptyOpenTitle}>{ti.emptyOpenBody}</Empty>
+          : <Empty title={ti.emptyRecentTitle} />
       ) : (
         <div className="flex min-h-0 flex-1">
           <div className="w-[276px] shrink-0 space-y-1 overflow-auto border-r border-line bg-paper/60 p-2.5 xl:w-[316px]">
             {list.map((i, k) => (
               <div key={i.id}>
-                {tab === 'open' && k === firstHeld && <div className="px-3 pb-1.5 pt-4 text-2xs text-faint">压后的 {open.length - firstHeld} 条，到时间会放回来</div>}
+                {tab === 'open' && k === firstHeld && <div className="px-3 pb-1.5 pt-4 text-2xs text-faint">{ti.heldDivider(open.length - firstHeld)}</div>}
                 <ListRow item={i} active={i.id === current?.id} busy={!!pending[i.id]} onClick={() => onSelect(i.id)} />
               </div>
             ))}
@@ -139,13 +140,15 @@ export function InboxView({ selected, action, onSelect, daemonUp, halted }: { se
 }
 
 function ListRow({ item, active, busy, onClick }: { item: ItemView; active: boolean; busy: boolean; onClick: () => void }) {
+  const lang = useLang();
+  const ti = useT().inbox;
   const row = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (active) row.current?.scrollIntoView({ block: 'nearest' }); }, [active]);
   const done = item.status === 'reacted';
   const fresh = item.status === 'published';
-  const marks = badgeLabels(item.badges);
-  const badMark = marks.find((b) => /没过|失败|冲突|打断/.test(b));
-  const okMark = !badMark ? marks.find((b) => /通过/.test(b)) : undefined;
+  const marks = badgeInfos(item.badges, lang);
+  const badMark = marks.find((b) => b.tone === 'bad');
+  const okMark = !badMark ? marks.find((b) => b.tone === 'ok') : undefined;
 
   return (
     <button
@@ -165,16 +168,16 @@ function ListRow({ item, active, busy, onClick }: { item: ItemView; active: bool
         <span className={cx('line-clamp-2 text-sm leading-snug', fresh ? 'font-medium text-ink' : 'text-ink-soft')}>{item.title}</span>
         <span className="mt-1.5 flex items-center gap-1.5 text-2xs text-mute">
           <span className="min-w-0 flex-1 truncate">
-            {TYPE_LABEL[item.type]}
-            {item.rLevel === 'R3' && <span className="font-medium text-bad"> · {R_LABEL.R3}</span>}
-            {item.rLevel && item.rLevel !== 'R3' && <span> · {R_LABEL[item.rLevel]}</span>}
-            {badMark && <span className="text-bad"> · {badMark}</span>}
-            {okMark && <span className="text-ok"> · {okMark}</span>}
-            {done && <span className={item.undoneAt ? 'text-warn' : undefined}> · {item.undoneAt ? '已撤销' : reactionLabel(item.reaction)}</span>}
+            {typeLabel(item.type, lang)}
+            {item.rLevel === 'R3' && <span className="font-medium text-bad"> · {rLabel('R3', lang)}</span>}
+            {item.rLevel && item.rLevel !== 'R3' && <span> · {rLabel(item.rLevel, lang)}</span>}
+            {badMark && <span className="text-bad"> · {badMark.label}</span>}
+            {okMark && <span className="text-ok"> · {okMark.label}</span>}
+            {done && <span className={item.undoneAt ? 'text-warn' : undefined}> · {item.undoneAt ? ti.undone : reactionLabel(item.reaction, lang)}</span>}
           </span>
-          <span className="shrink-0 tabular-nums text-faint">{busy ? '处理中' : ago(done ? item.reactedAt : item.publishedAt)}</span>
+          <span className="shrink-0 tabular-nums text-faint">{busy ? ti.processing : ago(done ? item.reactedAt : item.publishedAt, lang)}</span>
         </span>
-        {item.goal && <span className="mt-0.5 block truncate text-2xs text-faint">为了「{item.goal}」</span>}
+        {item.goal && <span className="mt-0.5 block truncate text-2xs text-faint">{ti.forGoal(item.goal)}</span>}
       </span>
     </button>
   );
@@ -191,6 +194,9 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
   onDone: () => void;
   onShow: () => void;
 }) {
+  const lang = useLang();
+  const t = useT();
+  const ti = t.inbox;
   const [dialog, setDialog] = useState<'confirm' | 'diff' | 'undo' | null>(null);
   const [answer, setAnswer] = useState('');
   const [noteOpen, setNoteOpen] = useState(false);
@@ -207,17 +213,17 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
     if (action === 'diff' && item.recipe?.canDiff) setDialog('diff');
     else if (action === 'confirm' && isOpen && daemonUp && !blocked && item.type === 'decide' && !item.gatedBy && item.rLevel === 'R3') setDialog('confirm');
     else if (action === 'answer' && isOpen && item.type === 'question') {
-      const t = setTimeout(() => answerRef.current?.focus(), 0);
+      const timer = setTimeout(() => answerRef.current?.focus(), 0);
       onShow();
-      return () => clearTimeout(t);
+      return () => clearTimeout(timer);
     }
   }, [action, item.id, item.type, item.rLevel, item.gatedBy, item.recipe?.canDiff, isOpen, daemonUp, blocked, onShow]);
 
   const closeDialog = () => { setDialog(null); if (action) onShow(); };
 
   const fire = async (reaction: string, text?: string) => {
-    const t = text ?? (item.type === 'question' && reaction !== '=0' && remark.trim() ? remark.trim() : undefined);
-    const ok = await onReact(item, reaction, { ...(t !== undefined ? { text: t } : {}), ...(note.trim() ? { note: note.trim() } : {}) });
+    const txt = text ?? (item.type === 'question' && reaction !== '=0' && remark.trim() ? remark.trim() : undefined);
+    const ok = await onReact(item, reaction, { ...(txt !== undefined ? { text: txt } : {}), ...(note.trim() ? { note: note.trim() } : {}) });
     if (ok) { setNote(''); setNoteOpen(false); setRemark(''); }
   };
 
@@ -238,16 +244,16 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
   const options = item.options ?? [];
   const picks = options.at(-1) === '我自己说' ? options.slice(0, -1) : options;
 
-  const marks = badgeLabels(item.badges);
+  const marks = badgeInfos(item.badges, lang);
   const actionable = (isOpen && item.type !== 'status') || item.recipe?.canDiff || item.canUndo;
   const allowNote = isOpen && item.type !== 'status' && item.type !== 'question';
 
   const canAct = isOpen && daemonUp && busy === null;
   const primary: { label: string; run: () => void } | null = !canAct ? null
-    : item.type === 'decide' && !item.gatedBy && !blocked ? (item.rLevel === 'R3' ? { label: '查看并确认', run: () => setDialog('confirm') } : { label: '同意', run: () => void fire('Y') })
-    : item.type === 'finding' ? { label: '有用', run: () => void fire('C') }
-    : item.type === 'candidate' ? { label: '要这个方向', run: () => void fire('Y') }
-    : item.type === 'question' && answer.trim() ? { label: '回答', run: () => void fire('=0', answer.trim()) }
+    : item.type === 'decide' && !item.gatedBy && !blocked ? (item.rLevel === 'R3' ? { label: ti.reviewAndConfirm, run: () => setDialog('confirm') } : { label: ti.approve, run: () => void fire('Y') })
+    : item.type === 'finding' ? { label: ti.useful, run: () => void fire('C') }
+    : item.type === 'candidate' ? { label: ti.adoptGoal, run: () => void fire('Y') }
+    : item.type === 'question' && answer.trim() ? { label: ti.answerBtn, run: () => void fire('=0', answer.trim()) }
     : null;
 
   useKeys((e) => {
@@ -273,30 +279,32 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
     if (k === 'l' && item.type === 'decide' && item.status === 'published') { e.preventDefault(); void fire('L'); return; }
   });
 
+  const displayFixed = (label: string) => (isSkipOption(label) ? ti.skipOption : label);
+
   return (
     <div className="flex h-full flex-col">
       <div className="min-h-0 flex-1 overflow-auto">
         <article className="mx-auto max-w-[46rem] px-6 pb-8 pt-7 xl:px-10 xl:pt-8">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-mute">
-            <Badge tone={item.type === 'decide' ? 'info' : 'neutral'}>{TYPE_LABEL[item.type]}</Badge>
-            {item.capability && <span>{CAPABILITY_LABEL[item.capability]}</span>}
-            <span>· {isOpen ? `${clock(item.publishedAt)} 放进来` : `${clock(item.reactedAt)} ${item.undoneAt ? '已撤销' : reactionLabel(item.reaction)}`}</span>
-            {item.status === 'held' && item.heldUntil && <span>· 压后到 {clock(item.heldUntil)}</span>}
+            <Badge tone={item.type === 'decide' ? 'info' : 'neutral'}>{typeLabel(item.type, lang)}</Badge>
+            {item.capability && <span>{capabilityLabel(item.capability, lang)}</span>}
+            <span>· {isOpen ? ti.addedAt(clock(item.publishedAt, lang)) : `${clock(item.reactedAt, lang)} · ${item.undoneAt ? ti.undone : reactionLabel(item.reaction, lang)}`}</span>
+            {item.status === 'held' && item.heldUntil && <span>· {ti.heldUntil(clock(item.heldUntil, lang))}</span>}
           </div>
           <h2 className="selectable mt-2.5 text-2xl font-semibold leading-snug tracking-tight text-ink">{item.title}</h2>
-          {item.goal && <div className="selectable mt-1.5 text-sm text-mute">为了「{item.goal}」</div>}
+          {item.goal && <div className="selectable mt-1.5 text-sm text-mute">{ti.forGoal(item.goal)}</div>}
           {(item.rLevel || marks.length > 0) && (
             <div className="mt-4 flex flex-wrap gap-1.5">
-              {item.rLevel && <Badge tone={item.rLevel === 'R3' ? 'bad' : item.rLevel === 'R2' ? 'warn' : 'neutral'}>{R_LABEL[item.rLevel]}</Badge>}
-              {marks.map((b) => <Badge key={b} tone={/没过|失败|冲突|打断/.test(b) ? 'bad' : /通过/.test(b) ? 'ok' : 'neutral'}>{b}</Badge>)}
+              {item.rLevel && <Badge tone={item.rLevel === 'R3' ? 'bad' : item.rLevel === 'R2' ? 'warn' : 'neutral'}>{rLabel(item.rLevel, lang)}</Badge>}
+              {marks.map((b) => <Badge key={b.raw} tone={b.tone}>{b.label}</Badge>)}
             </div>
           )}
 
-          {item.gatedBy && <div className="mt-5"><Notice tone="warn" title={`你设的权限上限（${item.gatedBy}）压着这类动作`}>现在点同意也不会落地。要放行，到 设置 → 权限上限 里调高或解除。</Notice></div>}
+          {item.gatedBy && <div className="mt-5"><Notice tone="warn" title={ti.gatedTitle(item.gatedBy)}>{ti.gatedBody}</Notice></div>}
 
           {item.recipe && (
             <div className="mt-5 rounded-2xl border border-line bg-raise px-4 py-3.5 shadow-card">
-              <Label>你同意之后它会执行</Label>
+              <Label>{ti.recipeHeading}</Label>
               <div className="selectable mt-1.5 whitespace-pre-wrap break-words text-base leading-relaxed text-ink">{item.recipe.describe}</div>
             </div>
           )}
@@ -312,8 +320,8 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
                   <div key={k} className="rounded-2xl border border-line bg-raise px-4 py-3.5 shadow-card">
                     <div className="flex items-center gap-2">
                       <span className="text-sm font-semibold text-ink">{optionLetter(k + 1)}</span>
-                      <span className="selectable text-base font-medium text-ink">{label.replace(RECOMMEND_MARK, '')}</span>
-                      {label.includes(RECOMMEND_MARK) && <Badge tone="info">推荐</Badge>}
+                      <span className="selectable text-base font-medium text-ink">{stripRecommendMark(label)}</span>
+                      {hasRecommendMark(label) && <Badge tone="info">{ti.recommended}</Badge>}
                     </div>
                     {detail && <div className="selectable mt-1.5 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-soft">{detail}</div>}
                   </div>
@@ -324,21 +332,21 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
 
           {item.whyNow && (
             <div className="mt-5 rounded-xl bg-fill/75 px-4 py-3">
-              <Label>为什么是现在</Label>
+              <Label>{ti.whyNow}</Label>
               <div className="selectable mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-ink-soft">{item.whyNow}</div>
             </div>
           )}
 
           {item.detail && (
             <div className="mt-6">
-              <Label className="mb-1.5">细节</Label>
-              <Markdown text={plainHints(item.detail)} />
+              <Label className="mb-1.5">{ti.detail}</Label>
+              <Markdown text={plainHints(item.detail, lang)} />
             </div>
           )}
 
           {item.adversary && (
             <div className="mt-6 rounded-2xl border border-line bg-raise px-4 py-3.5 shadow-card">
-              <Label className="mb-2">对手复核</Label>
+              <Label className="mb-2">{ti.adversaryReview}</Label>
               <Review item={item} />
             </div>
           )}
@@ -348,12 +356,12 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
       {actionable && (
         <div className="relative shrink-0 px-6 pb-5 pt-1 xl:px-10 before:pointer-events-none before:absolute before:inset-x-0 before:-top-8 before:h-8 before:bg-linear-to-t before:from-paper before:to-transparent">
           <div className="mx-auto max-w-[46rem] space-y-2.5 rounded-2xl border border-line bg-raise/95 p-3 shadow-float backdrop-blur-md">
-            {isOpen && !daemonUp && <div className="px-1 text-xs text-warn">antevoro 没在运行，现在点了也不会执行。</div>}
-            {isOpen && daemonUp && blocked && <div className="px-1 text-xs text-bad">紧急停止中：同意不会执行，请先解除停止。</div>}
+            {isOpen && !daemonUp && <div className="px-1 text-xs text-warn">{ti.daemonDownWarn}</div>}
+            {isOpen && daemonUp && blocked && <div className="px-1 text-xs text-bad">{ti.haltedWarn}</div>}
             {busy && (
               <div className="flex items-center gap-2 rounded-xl bg-fill px-3 py-2 text-xs text-ink-soft">
                 <Spinner />
-                <span>{busy === 'Y' ? '正在落地改动并执行校验，你可以先切到下一条继续看…' : '正在处理你的反应…'}</span>
+                <span>{busy === 'Y' ? ti.busyLanding : ti.busyReacting}</span>
               </div>
             )}
 
@@ -363,11 +371,11 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
                   inputRef={noteRef}
                   value={note}
                   onChange={setNote}
-                  placeholder="附一句时机或理由（可选，会随本次反应一并告诉它）"
+                  placeholder={ti.notePlaceholder}
                   className="min-w-0 flex-1"
                   disabled={!daemonUp || busy !== null}
                 />
-                {note && <Button small variant="ghost" onClick={() => setNote('')}>清空</Button>}
+                {note && <Button small variant="ghost" onClick={() => setNote('')}>{t.common.clear}</Button>}
               </div>
             )}
 
@@ -379,50 +387,51 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
                       {picks.map((o, k) => {
                         const { label } = splitOption(o);
                         const plan = !isFixedOption(label);
-                        return btn(`=${k + 1}`, plan ? `${optionLetter(k + 1)}　${label.replace(RECOMMEND_MARK, '')}` : label, label.includes(RECOMMEND_MARK) ? 'primary' : 'secondary');
+                        const sep = lang === 'zh' ? '　' : ' · ';
+                        return btn(`=${k + 1}`, plan ? `${optionLetter(k + 1)}${sep}${stripRecommendMark(label)}` : displayFixed(label), hasRecommendMark(label) ? 'primary' : 'secondary');
                       })}
                     </div>
-                    <TextInput value={remark} onChange={setRemark} placeholder="选之前可以附一句备注（可选，会和你选的方案一起告诉它）" className="min-w-0" disabled={!daemonUp || busy !== null} />
+                    <TextInput value={remark} onChange={setRemark} placeholder={ti.remarkPlaceholder} className="min-w-0 w-full" disabled={!daemonUp || busy !== null} />
                   </>
                 )}
                 <div className="flex gap-1.5">
-                  <TextInput inputRef={answerRef} value={answer} onChange={setAnswer} placeholder={picks.length ? '都不是？写你自己的答案' : '写你的答案'} className="min-w-0 flex-1" disabled={!daemonUp || busy !== null} onEnter={() => { if (answer.trim()) void fire('=0', answer.trim()); }} />
-                  <Button variant="primary" busy={busy === '=0'} disabled={!daemonUp || !answer.trim() || busy !== null} onClick={() => void fire('=0', answer.trim())}>回答</Button>
+                  <TextInput inputRef={answerRef} value={answer} onChange={setAnswer} placeholder={picks.length ? ti.answerOwnPlaceholder : ti.answerPlaceholder} className="min-w-0 flex-1" disabled={!daemonUp || busy !== null} onEnter={() => { if (answer.trim()) void fire('=0', answer.trim()); }} />
+                  <Button variant="primary" busy={busy === '=0'} disabled={!daemonUp || !answer.trim() || busy !== null} onClick={() => void fire('=0', answer.trim())}>{ti.answerBtn}</Button>
                 </div>
               </>
             )}
 
             {(item.type !== 'question' || !isOpen) && (
               <div className="flex flex-wrap items-center gap-1.5">
-                {isOpen && item.type === 'decide' && !item.gatedBy && item.rLevel !== 'R3' && btn('Y', '同意', 'primary', 'Y')}
+                {isOpen && item.type === 'decide' && !item.gatedBy && item.rLevel !== 'R3' && btn('Y', ti.approve, 'primary', 'Y')}
                 {isOpen && item.type === 'decide' && !item.gatedBy && item.rLevel === 'R3' && (
                   <Button variant="primary" disabled={!daemonUp || blocked || busy !== null} onClick={() => setDialog('confirm')}>
-                    查看并确认…<span className="ml-0.5 text-2xs font-normal opacity-60">Y</span>
+                    {ti.reviewAndConfirmBtn}<span className="ml-0.5 text-2xs font-normal opacity-60">Y</span>
                   </Button>
                 )}
                 {isOpen && item.type === 'decide' && [
-                  btn('N', '不要', 'secondary', 'N'),
-                  btn('E', '我来接手', 'secondary', 'E'),
-                  item.status === 'published' && btn('L', '以后再说', 'secondary', 'L'),
+                  btn('N', ti.reject, 'secondary', 'N'),
+                  btn('E', ti.takeOver, 'secondary', 'E'),
+                  item.status === 'published' && btn('L', ti.later, 'secondary', 'L'),
                 ]}
-                {isOpen && item.type === 'finding' && [btn('C', '有用', 'primary'), btn('D', '有用，多来点'), btn('A', '已经知道'), btn('B', '没用')]}
-                {isOpen && item.type === 'candidate' && [btn('Y', '要这个方向', 'primary', 'Y'), btn('N', '不要', 'secondary', 'N')]}
+                {isOpen && item.type === 'finding' && [btn('C', ti.useful, 'primary'), btn('D', ti.usefulMore), btn('A', ti.alreadyKnew), btn('B', ti.notUseful)]}
+                {isOpen && item.type === 'candidate' && [btn('Y', ti.adoptGoal, 'primary', 'Y'), btn('N', ti.reject, 'secondary', 'N')]}
                 {item.canUndo && (
-                  <Button variant="dangerSoft" disabled={!daemonUp} onClick={() => setDialog('undo')}>撤销这次落地</Button>
+                  <Button variant="dangerSoft" disabled={!daemonUp} onClick={() => setDialog('undo')}>{ti.undoLanding}</Button>
                 )}
                 <span className="ml-auto flex items-center gap-1">
                   {allowNote && (
                     <Button
                       small
                       variant={noteOpen || note.trim() ? 'secondary' : 'ghost'}
-                      title="附一句时机或理由反馈 (M)"
+                      title={ti.noteTooltip}
                       onClick={() => { setNoteOpen((v) => !v); if (!noteOpen) setTimeout(() => noteRef.current?.focus(), 0); }}
                     >
-                      {note.trim() ? '已附备注' : '备注'}
+                      {note.trim() ? ti.noteAttached : ti.noteBtn}
                     </Button>
                   )}
                   {item.recipe?.canDiff && (
-                    <Button small variant="ghost" title="全屏查看改动 (D)" onClick={() => setDialog('diff')}>全屏改动</Button>
+                    <Button small variant="ghost" title={ti.fullDiffTooltip} onClick={() => setDialog('diff')}>{ti.fullDiffBtn}</Button>
                   )}
                 </span>
               </div>
@@ -439,8 +448,8 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
           footerAction={
             isOpen && daemonUp && !blocked && item.type === 'decide' && !item.gatedBy && busy === null ? (
               item.rLevel === 'R3'
-                ? <Button variant="primary" onClick={() => setDialog('confirm')}>去确认执行…</Button>
-                : <Button variant="primary" onClick={() => { setDialog(null); void fire('Y'); }}>同意并落地</Button>
+                ? <Button variant="primary" onClick={() => setDialog('confirm')}>{ti.goConfirm}</Button>
+                : <Button variant="primary" onClick={() => { setDialog(null); void fire('Y'); }}>{ti.approveAndLand}</Button>
             ) : undefined
           }
         />
@@ -451,25 +460,32 @@ function Detail({ item, busyReaction, action, daemonUp, halted, reload, onReact,
 }
 
 function Review({ item }: { item: ItemView }) {
+  const lang = useLang();
+  const ti = useT().inbox;
   const a = item.adversary;
-  if (!a) return <span className="text-sm text-bad">没有复核结论：这条不能执行</span>;
+  if (!a) return <span className="text-sm text-bad">{ti.noVerdict}</span>;
   const ok = a.verdict === 'approve';
+  const joiner = lang === 'zh' ? '；' : '; ';
   return (
     <div className="space-y-1.5 text-sm leading-relaxed text-ink-soft">
       <div className="flex items-center gap-1.5">
         {ok ? <IconCheckCircle size={15} className="text-ok" /> : <IconAlert size={15} className="text-bad" />}
-        <span className={cx('font-medium', ok ? 'text-ok' : 'text-bad')}>{ok ? '通过复核' : '复核未通过'}</span>
-        <span className="text-xs text-mute">（{a.model}，{seconds(a.durationMs)}）</span>
+        <span className={cx('font-medium', ok ? 'text-ok' : 'text-bad')}>{ok ? ti.reviewApproved : ti.reviewRejected}</span>
+        <span className="text-xs text-mute">{ti.reviewMeta(a.model, seconds(a.durationMs, lang))}</span>
       </div>
       {a.reasons.map((r) => <div key={r} className="selectable pl-5">· {r}</div>)}
-      {a.checked.length > 0 && <div className="selectable pl-5 text-xs text-mute">核过：{a.checked.join('；')}</div>}
-      {a.unverifiable.length > 0 && <div className="selectable pl-5 text-xs text-mute">验不了：{a.unverifiable.join('；')}</div>}
+      {a.checked.length > 0 && <div className="selectable pl-5 text-xs text-mute">{ti.reviewChecked(a.checked.join(joiner))}</div>}
+      {a.unverifiable.length > 0 && <div className="selectable pl-5 text-xs text-mute">{ti.reviewUnverifiable(a.unverifiable.join(joiner))}</div>}
     </div>
   );
 }
 
 function ConfirmDialog({ item, onClose, onDone, onShow }: { item: ItemView; onClose: () => void; onDone: (ok: boolean) => void; onShow: () => void }) {
   const toast = useToast();
+  const lang = useLang();
+  const t = useT();
+  const ti = t.inbox;
+  const cd = ti.confirmDialog;
   const [read, setRead] = useState(false);
   const [busy, setBusy] = useState<'later' | 'now' | null>(null);
   const approved = item.adversary?.verdict === 'approve';
@@ -479,20 +495,20 @@ function ConfirmDialog({ item, onClose, onDone, onShow }: { item: ItemView; onCl
     try {
       const r = await call('inbox.confirm', { itemId: item.id, now });
       ok = r.ok;
-      toast({ tone: r.ok ? 'ok' : 'bad', title: r.ok ? '已确认' : '没有执行', detail: plainDetail(r.detail), ...(r.ok ? { action: { label: '查看', run: onShow } } : {}) });
+      toast({ tone: r.ok ? 'ok' : 'bad', title: r.ok ? cd.confirmedTitle : cd.notExecutedTitle, detail: plainDetail(r.detail, lang), ...(r.ok ? { action: { label: t.common.view, run: onShow } } : {}) });
       if (r.ok) onClose();
-    } catch (e) { toast({ tone: 'bad', title: '没有执行', detail: (e as Error).message }); }
+    } catch (e) { toast({ tone: 'bad', title: cd.notExecutedTitle, detail: (e as Error).message }); }
     setBusy(null);
     onDone(ok);
   };
   return (
-    <Dialog wide title="确认执行：这个动作做了就收不回" onClose={onClose} footer={<>
-      <label className={cx('mr-auto flex items-center gap-2 text-sm text-ink-soft', !approved && 'opacity-50')}><input type="checkbox" checked={read} disabled={!approved} onChange={(e) => setRead(e.target.checked)} />我看过上面的内容，确认要执行</label>
-      <Button onClick={onClose}>先不执行</Button>
-      {item.recipe?.desktop && <Button variant="dangerSoft" busy={busy === 'now'} disabled={!read || !approved || busy === 'later'} onClick={() => void run(true)}>现在就执行</Button>}
-      <Button variant="danger" busy={busy === 'later'} disabled={!read || !approved || busy === 'now'} onClick={() => void run(false)}>{item.recipe?.desktop ? '等我离开后执行' : '确认执行'}</Button>
+    <Dialog wide title={cd.title} onClose={onClose} footer={<>
+      <label className={cx('mr-auto flex items-center gap-2 text-sm text-ink-soft', !approved && 'opacity-50')}><input type="checkbox" checked={read} disabled={!approved} onChange={(e) => setRead(e.target.checked)} />{cd.checkbox}</label>
+      <Button onClick={onClose}>{cd.notNow}</Button>
+      {item.recipe?.desktop && <Button variant="dangerSoft" busy={busy === 'now'} disabled={!read || !approved || busy === 'later'} onClick={() => void run(true)}>{cd.runNow}</Button>}
+      <Button variant="danger" busy={busy === 'later'} disabled={!read || !approved || busy === 'now'} onClick={() => void run(false)}>{item.recipe?.desktop ? cd.runAway : cd.confirmRun}</Button>
     </>}>
-      {!approved && <div className="mb-4"><Notice tone="bad" title="复核没有通过，这条不能执行" /></div>}
+      {!approved && <div className="mb-4"><Notice tone="bad" title={cd.rejectedBanner} /></div>}
       <div className="selectable text-md font-semibold leading-snug text-ink">{item.title}</div>
       {(item.confirm ?? []).map((p) => (
         <div key={p.label} className="mt-5">
@@ -500,35 +516,38 @@ function ConfirmDialog({ item, onClose, onDone, onShow }: { item: ItemView; onCl
           <pre className="selectable mt-1.5 whitespace-pre-wrap break-words rounded-xl bg-fill px-4 py-3 font-mono text-xs leading-relaxed text-ink">{p.text}</pre>
         </div>
       ))}
-      {item.recipe?.desktop && <div className="mt-5"><Notice tone="warn" title="它会替你在这个应用里点按钮、打字，点过的东西收不回">默认等你离开电脑几分钟后才动手，你一回来它就停。选“现在就执行”的话它会把应用带到前台马上开始，你可以在旁边看着，随时用紧急停止叫停。</Notice></div>}
+      {item.recipe?.desktop && <div className="mt-5"><Notice tone="warn" title={cd.desktopWarnTitle}>{cd.desktopWarnBody}</Notice></div>}
       <div className="mt-5 rounded-xl border border-line bg-paper/60 px-4 py-3">
-        <Label className="mb-1.5">对手复核</Label>
+        <Label className="mb-1.5">{ti.adversaryReview}</Label>
         <Review item={item} />
       </div>
-      {item.whyNow && <div className="mt-5"><Label>为什么是现在</Label><div className="selectable mt-1 text-sm leading-relaxed text-ink-soft">{item.whyNow}</div></div>}
-      {item.detail && <div className="mt-5"><Label className="mb-1">细节</Label><Markdown text={plainHints(item.detail)} /></div>}
+      {item.whyNow && <div className="mt-5"><Label>{ti.whyNow}</Label><div className="selectable mt-1 text-sm leading-relaxed text-ink-soft">{item.whyNow}</div></div>}
+      {item.detail && <div className="mt-5"><Label className="mb-1">{ti.detail}</Label><Markdown text={plainHints(item.detail, lang)} /></div>}
     </Dialog>
   );
 }
 
 function UndoDialog({ item, onClose, onDone }: { item: ItemView; onClose: () => void; onDone: () => void }) {
   const toast = useToast();
+  const lang = useLang();
+  const t = useT();
+  const ud = t.inbox.undoDialog;
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
     try {
       const r = await call('inbox.undo', { itemId: item.id, note: note.trim() });
-      toast({ tone: r.ok ? 'ok' : 'bad', title: r.ok ? '已撤销' : '没有撤销成', detail: plainDetail(r.detail) });
+      toast({ tone: r.ok ? 'ok' : 'bad', title: r.ok ? ud.doneTitle : ud.failedTitle, detail: plainDetail(r.detail, lang) });
       if (r.ok) onClose();
-    } catch (e) { toast({ tone: 'bad', title: '没有撤销成', detail: (e as Error).message }); }
+    } catch (e) { toast({ tone: 'bad', title: ud.failedTitle, detail: (e as Error).message }); }
     setBusy(false);
     onDone();
   };
   return (
-    <Dialog title={`撤销「${item.title}」`} onClose={onClose} footer={<><Button onClick={onClose}>取消</Button><Button variant="danger" busy={busy} onClick={() => void run()}>撤销</Button></>}>
-      <p className="text-base leading-relaxed text-ink-soft">它会把这次落地的改动退回去。撤销会记进这类动作的战绩：同类动作下次端给你之前要先过一遍复核。</p>
-      <Label className="mt-4">为什么撤销（可以不写，写了它下次会注意）</Label>
+    <Dialog title={ud.title(item.title)} onClose={onClose} footer={<><Button onClick={onClose}>{t.common.cancel}</Button><Button variant="danger" busy={busy} onClick={() => void run()}>{ud.confirm}</Button></>}>
+      <p className="text-base leading-relaxed text-ink-soft">{ud.body}</p>
+      <Label className="mt-4">{ud.whyLabel}</Label>
       <TextInput value={note} onChange={setNote} onEnter={() => void run()} className="mt-1.5 w-full" autoFocus />
     </Dialog>
   );

@@ -6,8 +6,9 @@ import { Dialog, Toasts, useToast } from './overlays.tsx';
 import { Logo, Mark, Wordmark, finishBoot } from './brand.tsx';
 import { Composer, TellEcho } from './Composer.tsx';
 import { ago, clock, cx, plainDetail } from './format.ts';
+import { useLang, useT } from './i18n/index.ts';
 import { IconActivity, IconCheckCircle, IconInbox, IconMemory, IconMessage, IconMetrics, IconOverview, IconSettings, IconTarget } from './icons.tsx';
-import { loadTellHistory, saveTellHistory, tellSummary, type TellEntry, type TellState } from './tell.ts';
+import { loadTellHistory, saveTellHistory, tellSummary, type LiveHintKind, type TellEntry, type TellState } from './tell.ts';
 import { InboxView } from './views/InboxView.tsx';
 import { OverviewView } from './views/OverviewView.tsx';
 import { GoalsView } from './views/GoalsView.tsx';
@@ -17,16 +18,14 @@ import { MetricsView } from './views/MetricsView.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
 import type { Overview, TellResult } from '../api.ts';
 
-// 外框：左边是固定像素宽的侧栏（避免大字号挤压主内容区），右边是页面。
-// ⌘K 对它说一句、⌘1–6 切页面、⌘, 开设置。
-
-const PAGES: Array<{ id: string; label: string; Icon: typeof IconInbox }> = [
-  { id: 'inbox', label: '收件箱', Icon: IconInbox },
-  { id: 'overview', label: '总览', Icon: IconOverview },
-  { id: 'goals', label: '目标', Icon: IconTarget },
-  { id: 'activity', label: '活动', Icon: IconActivity },
-  { id: 'memory', label: '记忆', Icon: IconMemory },
-  { id: 'metrics', label: '指标', Icon: IconMetrics },
+type PageId = 'inbox' | 'overview' | 'goals' | 'activity' | 'memory' | 'metrics';
+const PAGES: Array<{ id: PageId; Icon: typeof IconInbox }> = [
+  { id: 'inbox', Icon: IconInbox },
+  { id: 'overview', Icon: IconOverview },
+  { id: 'goals', Icon: IconTarget },
+  { id: 'activity', Icon: IconActivity },
+  { id: 'memory', Icon: IconMemory },
+  { id: 'metrics', Icon: IconMetrics },
 ];
 
 export function App() {
@@ -37,6 +36,8 @@ function Shell() {
   const [route, go] = useRoute();
   const toast = useToast();
   const leaving = useLeaveAsk();
+  const lang = useLang();
+  const t = useT();
   const overview = useQuery('overview', null, ['inbox', 'wake', 'hands', 'attention', 'halt']);
   const [tellOpen, setTellOpen] = useState(false);
   const [haltOpen, setHaltOpen] = useState(false);
@@ -60,11 +61,10 @@ function Shell() {
   useEffect(() => { if (!overview.loading) finishBoot(); }, [overview.loading]);
   useEffect(() => { saveTellHistory(history); }, [history]);
 
-  // 等待回音期间监听实时事件，把“正在想”细化成当前阶段
   useEffect(() => {
     if (!tell.waiting) return;
     return onEvent((e) => {
-      const hint = e.kind === 'hands' ? '已派出任务，正在处理中…' : e.kind === 'inbox' ? '已整理好结果放进收件箱…' : e.kind === 'wake' ? '正在思考与整理…' : null;
+      const hint: LiveHintKind | null = e.kind === 'hands' ? 'hands' : e.kind === 'inbox' ? 'inbox' : e.kind === 'wake' ? 'wake' : null;
       if (!hint) return;
       setHistory((prev) => prev.map((item, idx) => (idx === prev.length - 1 && item.waiting ? { ...item, liveHint: hint } : item)));
     });
@@ -89,7 +89,6 @@ function Shell() {
       if (tellOpen) { e.preventDefault(); setTellOpen(false); return; }
       if (dialogOpen()) return;
       e.preventDefault();
-      // 已经在总览页时直接聚焦页面上的输入框，避免再套一层相同的弹窗
       if (page === 'overview' && o?.hasData) {
         const inline = document.querySelector<HTMLTextAreaElement>('[data-overview-composer] textarea');
         if (inline) { inline.focus(); return; }
@@ -113,8 +112,8 @@ function Shell() {
     const first = result.state === 'done' ? result.items[0] : undefined;
     if (!echoShown.current) toast({
       tone: result.state === 'done' ? 'ok' : result.state === 'queued' || result.state === 'sent' || result.state === 'deferred' ? 'info' : 'bad',
-      title: result.state === 'done' ? '它想完了' : '你说的话有回音了', detail: tellSummary(result),
-      ...(first ? { action: { label: '去看', run: () => go(`inbox/${first.id}`) } } : {}),
+      title: result.state === 'done' ? t.shell.toastDone : t.shell.toastEcho, detail: tellSummary(result, lang),
+      ...(first ? { action: { label: t.shell.goCheck, run: () => go(`inbox/${first.id}`) } } : {}),
     });
     overview.reload();
   };
@@ -122,7 +121,10 @@ function Shell() {
   const clearTellHistory = () => setHistory((prev) => prev.filter((item) => item.waiting));
 
   const resume = async () => {
-    try { const r = await call('resume', null); toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? '已解除停止' : '没有解除', detail: r.ok ? '它下一次醒来会先看停着期间发生了什么。' : plainDetail(r.detail) }); } catch (e) { toast({ tone: 'bad', title: '没有解除', detail: (e as Error).message }); }
+    try {
+      const r = await call('resume', null);
+      toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? t.shell.resumed : t.shell.resumeFailed, detail: r.ok ? t.shell.resumedDetail : plainDetail(r.detail, lang) });
+    } catch (e) { toast({ tone: 'bad', title: t.shell.resumeFailed, detail: (e as Error).message }); }
     overview.reload();
   };
 
@@ -144,18 +146,18 @@ function Shell() {
             className="no-drag flex h-9 w-full items-center gap-2 rounded-xl border border-line bg-raise/90 px-3 text-sm text-ink-soft shadow-xs transition-[background-color,border-color,color,transform] duration-150 enabled:hover:border-line-strong enabled:hover:bg-raise enabled:hover:text-ink enabled:active:scale-[0.99] disabled:opacity-45"
           >
             {tell.waiting ? <Dot tone="brand" live /> : <IconMessage size={14} className="shrink-0 text-mute" />}
-            <span className="min-w-0 flex-1 truncate text-left">{tell.waiting ? '它在想你说的话' : '对它说一句'}</span>
+            <span className="min-w-0 flex-1 truncate text-left">{tell.waiting ? t.shell.thinkingAboutInput : t.shell.saySomething}</span>
             <Kbd>⌘K</Kbd>
           </button>
         </div>
         <nav className="mt-3.5 flex-1 space-y-0.5 overflow-auto px-3">
           {!ready && (
-            <NavItem label="开始使用" Icon={IconOverview} active={page !== 'settings'} hint="" onClick={() => go('inbox')} count={0} />
+            <NavItem label={t.nav.getStarted} Icon={IconOverview} active={page !== 'settings'} hint="" onClick={() => go('inbox')} count={0} />
           )}
           {PAGES.map((n, k) => (
             <NavItem
               key={n.id}
-              label={n.label}
+              label={t.nav[n.id]}
               Icon={n.Icon}
               active={ready && page === n.id}
               disabled={!ready}
@@ -166,7 +168,7 @@ function Shell() {
           ))}
         </nav>
         <div className="px-3 pb-2.5">
-          <NavItem label="设置" Icon={IconSettings} active={page === 'settings'} hint="⌘," onClick={() => go('settings')} count={0} />
+          <NavItem label={t.nav.settings} Icon={IconSettings} active={page === 'settings'} hint="⌘," onClick={() => go('settings')} count={0} />
         </div>
         <Status o={o} thinking={tell.waiting} onHalt={() => setHaltOpen(true)} onResume={() => void resume()} onGoService={() => go('settings/service')} />
       </aside>
@@ -174,16 +176,16 @@ function Shell() {
       <main className="flex min-w-0 flex-1 flex-col bg-paper">
         {o && (o.halt || (!o.daemon.up && o.hasData)) && (
           <div className="shrink-0 space-y-2 px-6 pt-3">
-            {o.halt && <Notice tone="bad" title="紧急停止中：不唤醒、不派手、不落地" action={<Button small onClick={() => void resume()}>解除</Button>}>{clock(o.halt.at)} 起{o.halt.why ? `：${o.halt.why}` : ''}</Notice>}
-            {!o.daemon.up && o.hasData && <Notice tone="warn" title="antevoro 没在运行" action={<Button small onClick={() => go('settings/service')}>去启动</Button>}>现在看到的是它上次留下的数据；同意、撤销这些要等它运行起来才会执行。</Notice>}
+            {o.halt && <Notice tone="bad" title={t.shell.haltedBannerTitle} action={<Button small onClick={() => void resume()}>{t.shell.resumeBtn}</Button>}>{t.shell.haltedSince(clock(o.halt.at, lang), o.halt.why)}</Notice>}
+            {!o.daemon.up && o.hasData && <Notice tone="warn" title={t.shell.downBannerTitle} action={<Button small onClick={() => go('settings/service')}>{t.shell.goStart}</Button>}>{t.shell.downBannerBody}</Notice>}
           </div>
         )}
         <div className="min-h-0 flex-1">
           {overview.loading && !o ? <Loading />
-            : !o ? <Empty title="连不上后台进程" action={<Button onClick={overview.reload}>再试一次</Button>}>{overview.error}</Empty>
+            : !o ? <Empty title={t.shell.bridgeErrorTitle} action={<Button onClick={overview.reload}>{t.common.retry}</Button>}>{overview.error}</Empty>
             : !o.hasData && page !== 'settings' ? <Welcome home={o.home} go={go} />
             : page === 'inbox' ? <InboxView selected={route[1] ?? null} action={route[2] ?? null} onSelect={(id) => go(id ? `inbox/${id}` : 'inbox')} daemonUp={o.daemon.up} halted={!!o.halt} />
-            : page === 'overview' ? <OverviewView o={o} go={go} tell={tell} draft={draft} setDraft={setDraft} onSay={(t) => void say(t)} />
+            : page === 'overview' ? <OverviewView o={o} go={go} tell={tell} draft={draft} setDraft={setDraft} onSay={(text) => void say(text)} />
             : page === 'goals' ? <GoalsView />
             : page === 'activity' ? <ActivityView tab={route[1] ?? 'wakes'} detail={route[2] ?? null} go={go} />
             : page === 'memory' ? <MemoryView selected={route[1] ?? null} go={go} />
@@ -193,20 +195,19 @@ function Shell() {
       </main>
 
       {tellOpen && (
-        <Dialog top title="对它说一句" onClose={() => setTellOpen(false)}>
+        <Dialog top title={t.shell.saySomething} onClose={() => setTellOpen(false)}>
           <div className="space-y-4 pb-1">
             <TellEcho state={tell} go={(to) => { setTellOpen(false); go(to); }} onClear={clearTellHistory} />
-            <Composer flat autoFocus draft={draft} setDraft={setDraft} onSay={(t) => void say(t)} waiting={tell.waiting} daemonUp={!!o?.daemon.up} />
+            <Composer flat autoFocus draft={draft} setDraft={setDraft} onSay={(text) => void say(text)} waiting={tell.waiting} daemonUp={!!o?.daemon.up} />
           </div>
         </Dialog>
       )}
       {haltOpen && <HaltDialog onClose={() => setHaltOpen(false)} onDone={overview.reload} />}
       {leaving.pending !== null && (
-        <Dialog title="还有改动没保存" onClose={leaving.stay} footer={<><Button onClick={leaving.stay}>继续编辑</Button><Button variant="danger" onClick={leaving.leave}>放弃改动</Button></>}>
-          <p className="text-base leading-relaxed text-ink-soft">这一页改过的内容还没保存。现在离开，这些改动就没了。</p>
+        <Dialog title={t.shell.unsavedTitle} onClose={leaving.stay} footer={<><Button onClick={leaving.stay}>{t.shell.keepEditing}</Button><Button variant="danger" onClick={leaving.leave}>{t.shell.discardChanges}</Button></>}>
+          <p className="text-base leading-relaxed text-ink-soft">{t.shell.unsavedBody}</p>
         </Dialog>
       )}
-      {/* 预留给后续视图触发快捷对话 */}
       <TellBridge onOpen={openTellWith} />
     </div>
   );
@@ -224,12 +225,13 @@ function TellBridge({ onOpen }: { onOpen: (prefill?: string) => void }) {
 function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
   label: string; Icon: typeof IconInbox; active: boolean; disabled?: boolean; hint: string; count: number; onClick: () => void;
 }) {
+  const t = useT();
   return (
     <button
       type="button"
       onClick={onClick}
       disabled={disabled}
-      title={disabled ? '完成初始设置后开启' : undefined}
+      title={disabled ? t.nav.finishSetupFirst : undefined}
       aria-current={active ? 'page' : undefined}
       aria-keyshortcuts={hint ? hint.replace('⌘', 'Meta+') : undefined}
       className={cx(
@@ -252,17 +254,20 @@ function NavItem({ label, Icon, active, disabled, hint, count, onClick }: {
 }
 
 function Status({ o, thinking, onHalt, onResume, onGoService }: { o: Overview | null; thinking: boolean; onHalt: () => void; onResume: () => void; onGoService: () => void }) {
+  const lang = useLang();
+  const s = useT().shell;
+  const st = s.status;
   const state = !o ? 'connecting' : o.halt ? 'halted' : !o.daemon.up ? 'down' : o.chief.awake || thinking ? 'awake' : 'running';
-  const label = { connecting: '连接中', halted: '已紧急停止', down: '没在运行', awake: o?.chief.awake ? '正在想' : '在听你说的话', running: '运行中' }[state];
-  const detail = !o ? '' : o.halt ? `${clock(o.halt.at)} 起` : !o.daemon.up ? '点击前往启动常驻服务' : o.chief.awake ? `${ago(o.chief.lastWake?.ts)}醒的` : o.nextWake ? `下次 ${clock(o.nextWake.at)} 醒` : '有事发生时醒来';
+  const label = { connecting: st.connecting, halted: st.halted, down: st.down, awake: o?.chief.awake ? st.awake : st.listening, running: st.running }[state];
+  const detail = !o ? '' : o.halt ? st.since(clock(o.halt.at, lang)) : !o.daemon.up ? st.clickToStart : o.chief.awake ? st.wokeAgo(ago(o.chief.lastWake?.ts, lang)) : o.nextWake ? st.nextWake(clock(o.nextWake.at, lang)) : st.wakesOnEvents;
   return (
     <div className="border-t border-line px-3.5 py-3">
       <div className="flex items-center gap-2">
         {state === 'connecting' || state === 'down' ? <Dot hollow /> : <Dot tone={state === 'halted' ? 'bad' : state === 'awake' ? 'brand' : 'ok'} live={state === 'awake'} />}
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">{label}</span>
         {o?.halt
-          ? <Button small onClick={onResume}>解除</Button>
-          : o?.hasData && <Button small variant="dangerSoft" className="-mr-1.5" onClick={onHalt}>紧急停止</Button>}
+          ? <Button small onClick={onResume}>{s.resumeBtn}</Button>
+          : o?.hasData && <Button small variant="dangerSoft" className="-mr-1.5" onClick={onHalt}>{st.emergencyStop}</Button>}
       </div>
       {detail && (
         state === 'down'
@@ -275,28 +280,32 @@ function Status({ o, thinking, onHalt, onResume, onGoService }: { o: Overview | 
 
 function HaltDialog({ onClose, onDone }: { onClose: () => void; onDone: () => void }) {
   const toast = useToast();
+  const lang = useLang();
+  const t = useT();
+  const hd = t.shell.haltDialog;
   const [why, setWhy] = useState('');
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
     try {
       const r = await call('halt', { why: why.trim() });
-      toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? '已紧急停止' : r.queued ? '已排队' : '没有停下', detail: r.ok ? '不再醒来、不派手、不落地，直到你解除。' : plainDetail(r.detail) });
+      toast({ tone: r.ok ? 'ok' : r.queued ? 'info' : 'bad', title: r.ok ? hd.doneTitle : r.queued ? t.common.queued : hd.failedTitle, detail: r.ok ? hd.doneDetail : plainDetail(r.detail, lang) });
       if (r.ok || r.queued) onClose();
-    } catch (e) { toast({ tone: 'bad', title: '没有停下', detail: (e as Error).message }); }
+    } catch (e) { toast({ tone: 'bad', title: hd.failedTitle, detail: (e as Error).message }); }
     setBusy(false);
     onDone();
   };
   return (
-    <Dialog title="紧急停止" onClose={onClose} footer={<><Button onClick={onClose}>取消</Button><Button variant="danger" busy={busy} onClick={() => void run()}>立刻停止</Button></>}>
-      <p className="text-base leading-relaxed text-ink-soft">它会马上打断正在想的事、停掉所有在做的手。之后不再醒来、不派手、不落地任何改动，直到你解除。已经落地的改动不会被撤回。</p>
-      <Label className="mt-4">为什么停（可以不写）</Label>
+    <Dialog title={hd.title} onClose={onClose} footer={<><Button onClick={onClose}>{t.common.cancel}</Button><Button variant="danger" busy={busy} onClick={() => void run()}>{hd.confirm}</Button></>}>
+      <p className="text-base leading-relaxed text-ink-soft">{hd.body}</p>
+      <Label className="mt-4">{hd.whyLabel}</Label>
       <TextInput value={why} onChange={setWhy} onEnter={() => void run()} autoFocus className="mt-1.5 w-full" />
     </Dialog>
   );
 }
 
 function Welcome({ home, go }: { home: string; go: (to: string) => void }) {
+  const w = useT().welcome;
   const secrets = useQuery('secrets.list', null);
   const config = useQuery('config.get', null);
   const service = useQuery('service.get', null);
@@ -306,9 +315,9 @@ function Welcome({ home, go }: { home: string; go: (to: string) => void }) {
   const hasService = !!service.data?.installed || !!service.data?.running;
 
   const steps: Array<{ title: string; body: string; to: string; action: string; done: boolean }> = [
-    { title: '填模型密钥', body: '它思考要用模型服务。密钥只存在这台电脑上，界面不会再显示它。', to: 'settings/secrets', action: '去填密钥', done: hasSecret },
-    { title: '告诉它在哪里工作', body: '选一个或几个目录作为工作区，它只看、只动这些目录里的仓库。', to: 'settings/workspace', action: '设置工作区', done: hasWorkspace },
-    { title: '让它常驻运行', body: '安装后登录就自动运行，意外退出会被重新拉起。', to: 'settings/service', action: '安装并启动', done: hasService },
+    { title: w.steps.secretTitle, body: w.steps.secretBody, to: 'settings/secrets', action: w.steps.secretAction, done: hasSecret },
+    { title: w.steps.workspaceTitle, body: w.steps.workspaceBody, to: 'settings/workspace', action: w.steps.workspaceAction, done: hasWorkspace },
+    { title: w.steps.serviceTitle, body: w.steps.serviceBody, to: 'settings/service', action: w.steps.serviceAction, done: hasService },
   ];
   const doneCount = steps.filter((s) => s.done).length;
   const nextIndex = steps.findIndex((s) => !s.done);
@@ -320,10 +329,10 @@ function Welcome({ home, go }: { home: string; go: (to: string) => void }) {
         <div className="mx-auto w-full max-w-xl animate-rise px-8 pb-12 pt-4">
           <Mark className="-ml-5 size-20" />
           <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight text-ink">开始使用 Antevoro</h1>
-            <Badge tone={doneCount === 3 ? 'ok' : 'neutral'}>已完成 {doneCount} / 3</Badge>
+            <h1 className="text-2xl font-semibold tracking-tight text-ink">{w.title}</h1>
+            <Badge tone={doneCount === 3 ? 'ok' : 'neutral'}>{w.progress(doneCount)}</Badge>
           </div>
-          <p className="mt-2 text-base leading-relaxed text-ink-soft">它常驻在这台 Mac 上，盯着你的项目，把准备好的改动、发现和问题放进收件箱等你点头。按顺序完成这三步即可启动：</p>
+          <p className="mt-2 text-base leading-relaxed text-ink-soft">{w.intro}</p>
           <ol className="mt-7 space-y-3">
             {steps.map((s, k) => {
               const isNext = k === nextIndex;
@@ -343,18 +352,18 @@ function Welcome({ home, go }: { home: string; go: (to: string) => void }) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="text-base font-medium text-ink">{s.title}</span>
-                      {s.done && <Badge tone="ok">已完成</Badge>}
+                      {s.done && <Badge tone="ok">{w.doneBadge}</Badge>}
                     </div>
                     <div className="mt-0.5 text-xs leading-relaxed text-mute">{s.body}</div>
                   </div>
                   <Button variant={isNext ? 'primary' : s.done ? 'ghost' : 'secondary'} onClick={() => go(s.to)}>
-                    {s.done ? '调整' : s.action}
+                    {s.done ? w.adjustBtn : s.action}
                   </Button>
                 </li>
               );
             })}
           </ol>
-          <p className="selectable mt-6 text-xs text-mute">数据目录：{home}</p>
+          <p className="selectable mt-6 text-xs text-mute">{w.dataDir(home)}</p>
         </div>
       </div>
     </div>

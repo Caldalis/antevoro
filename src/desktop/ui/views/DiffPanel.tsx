@@ -3,10 +3,9 @@ import { call } from '../bridge.ts';
 import { Button, Loading, Notice } from '../components.tsx';
 import { Dialog } from '../overlays.tsx';
 import { cx } from '../format.ts';
+import { useT } from '../i18n/index.ts';
 import { IconCheck, IconChevronDown, IconChevronRight, IconCopy } from '../icons.tsx';
 import type { DiffData } from '../../api.ts';
-
-// 改动预览组件：把 git diff 拆成按文件折叠、带行号和增删统计的阅读视图，支持详情内联展开与全屏弹窗。
 
 interface DiffLine {
   kind: 'add' | 'del' | 'hunk' | 'meta' | 'ctx';
@@ -22,7 +21,7 @@ interface DiffFile {
   lines: DiffLine[];
 }
 
-function parseDiff(raw: string): DiffFile[] {
+function parseDiff(raw: string, defaultPath: string): DiffFile[] {
   if (!raw.trim()) return [];
   const all = raw.split('\n');
   const files: DiffFile[] = [];
@@ -30,7 +29,7 @@ function parseDiff(raw: string): DiffFile[] {
   let oldNo = 0;
   let newNo = 0;
 
-  const ensure = (path = '改动内容') => {
+  const ensure = (path = defaultPath) => {
     if (!cur) { cur = { path, added: 0, removed: 0, lines: [] }; files.push(cur); }
     return cur;
   };
@@ -48,8 +47,7 @@ function parseDiff(raw: string): DiffFile[] {
       if (m) { oldNo = Number(m[1]); newNo = Number(m[2]); }
       f.lines.push({ kind: 'hunk', oldNo: null, newNo: null, text: line });
     } else if (/^(index |new file|deleted file|similarity|rename |old mode|new mode|\+\+\+ |--- )/.test(line)) {
-      if (line.startsWith('+++ b/') && f.path === '改动内容') f.path = line.slice(6);
-      // 跳过纯 git 元数据行，保持界面干净
+      if (line.startsWith('+++ b/') && f.path === defaultPath) f.path = line.slice(6);
     } else if (line.startsWith('+')) {
       f.added++;
       f.lines.push({ kind: 'add', oldNo: null, newNo: newNo++, text: line });
@@ -64,8 +62,9 @@ function parseDiff(raw: string): DiffFile[] {
 }
 
 function DiffFiles({ files, defaultOpenAll }: { files: DiffFile[]; defaultOpenAll: boolean }) {
+  const td = useT().diff;
   const [closed, setClosed] = useState<Record<string, boolean>>({});
-  if (!files.length) return <div className="px-4 py-3 text-sm text-mute">没有可展示的文件差异。</div>;
+  if (!files.length) return <div className="px-4 py-3 text-sm text-mute">{td.empty}</div>;
   return (
     <div className="space-y-2.5">
       {files.map((f, idx) => {
@@ -110,6 +109,7 @@ function DiffFiles({ files, defaultOpenAll }: { files: DiffFile[]; defaultOpenAl
 }
 
 export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOpenFull: () => void }) {
+  const td = useT().diff;
   const [state, setState] = useState<{ loading: boolean; data: DiffData | null; error: string | null }>({ loading: true, data: null, error: null });
   const [expanded, setExpanded] = useState(false);
 
@@ -124,7 +124,7 @@ export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOp
     return () => { alive = false; };
   }, [itemId]);
 
-  const files = useMemo(() => parseDiff(state.data?.text ?? ''), [state.data]);
+  const files = useMemo(() => parseDiff(state.data?.text ?? '', td.defaultFile), [state.data, td.defaultFile]);
   const totals = useMemo(() => files.reduce((a, f) => ({ add: a.add + f.added, del: a.del + f.removed }), { add: 0, del: 0 }), [files]);
 
   if (state.error) return null;
@@ -134,12 +134,12 @@ export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOp
       <div className="flex items-center gap-2.5 px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 text-sm font-medium text-ink">
-            <span>改动文件</span>
+            <span>{td.changedFiles}</span>
             {state.loading
-              ? <span className="text-xs font-normal text-mute">读取中…</span>
+              ? <span className="text-xs font-normal text-mute">{td.loading}</span>
               : (
                 <span className="font-mono text-xs font-normal tabular-nums text-mute">
-                  {files.length} 个文件
+                  {td.fileCount(files.length)}
                   {totals.add > 0 && <span className="ml-1.5 text-ok">+{totals.add}</span>}
                   {totals.del > 0 && <span className="ml-1 text-bad">-{totals.del}</span>}
                 </span>
@@ -147,9 +147,9 @@ export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOp
           </div>
         </div>
         <Button small variant="ghost" disabled={state.loading} onClick={() => setExpanded((v) => !v)}>
-          {expanded ? '收起代码' : '展开预览'}
+          {expanded ? td.collapseCode : td.expandPreview}
         </Button>
-        <Button small variant="ghost" onClick={onOpenFull} title="放大查看改动 (D)">全屏</Button>
+        <Button small variant="ghost" onClick={onOpenFull} title={td.fullscreenTooltip}>{td.fullscreen}</Button>
       </div>
       {!state.loading && files.length > 0 && !expanded && (
         <div className="border-t border-line/70 px-4 py-2.5">
@@ -168,13 +168,13 @@ export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOp
                 </span>
               </button>
             ))}
-            {files.length > 6 && <div className="px-2 pt-0.5 text-2xs text-mute">还有 {files.length - 6} 个文件…</div>}
+            {files.length > 6 && <div className="px-2 pt-0.5 text-2xs text-mute">{td.moreFiles(files.length - 6)}</div>}
           </div>
         </div>
       )}
       {!state.loading && expanded && state.data && (
         <div className="max-h-[26rem] space-y-2.5 overflow-auto border-t border-line/70 bg-paper/50 p-3">
-          {state.data.truncated && <Notice tone="warn">改动太大，只显示了前面一部分。</Notice>}
+          {state.data.truncated && <Notice tone="warn">{td.truncated}</Notice>}
           <DiffFiles files={files} defaultOpenAll={files.length <= 4} />
         </div>
       )}
@@ -183,6 +183,8 @@ export function InlineDiffSection({ itemId, onOpenFull }: { itemId: string; onOp
 }
 
 export function DiffDialog({ itemId, onClose, footerAction }: { itemId: string; onClose: () => void; footerAction?: ReactNode }) {
+  const t = useT();
+  const td = t.diff;
   const [state, setState] = useState<{ data: DiffData | null; error: string | null }>({ data: null, error: null });
   const [copied, setCopied] = useState(false);
 
@@ -193,7 +195,7 @@ export function DiffDialog({ itemId, onClose, footerAction }: { itemId: string; 
     );
   }, [itemId]);
 
-  const files = useMemo(() => parseDiff(state.data?.text ?? ''), [state.data]);
+  const files = useMemo(() => parseDiff(state.data?.text ?? '', td.defaultFile), [state.data, td.defaultFile]);
   const copy = () => {
     if (!state.data?.text) return;
     void navigator.clipboard?.writeText(state.data.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600); });
@@ -202,24 +204,24 @@ export function DiffDialog({ itemId, onClose, footerAction }: { itemId: string; 
   return (
     <Dialog
       wide
-      title={state.data?.title ?? '查看改动'}
+      title={state.data?.title ?? td.dialogTitle}
       onClose={onClose}
       footer={
         <>
           {state.data?.text && (
             <Button variant="ghost" className="mr-auto" onClick={copy}>
-              {copied ? <><IconCheck size={13} className="text-ok" />已复制补丁</> : <><IconCopy size={13} />复制 Diff</>}
+              {copied ? <><IconCheck size={13} className="text-ok" />{td.copiedPatch}</> : <><IconCopy size={13} />{td.copyDiff}</>}
             </Button>
           )}
-          <Button onClick={onClose}>关闭</Button>
+          <Button onClick={onClose}>{t.common.close}</Button>
           {footerAction}
         </>
       }
     >
-      {state.error ? <Notice tone="bad" title="看不了改动">{state.error}</Notice> : !state.data ? <Loading /> : (
+      {state.error ? <Notice tone="bad" title={td.loadErrorTitle}>{state.error}</Notice> : !state.data ? <Loading /> : (
         <div className="space-y-3">
           {state.data.summary && <pre className="selectable whitespace-pre-wrap rounded-xl bg-fill px-4 py-3 font-mono text-xs leading-relaxed text-ink-soft">{state.data.summary}</pre>}
-          {state.data.truncated && <Notice tone="warn">改动太大，只显示了前面一部分。</Notice>}
+          {state.data.truncated && <Notice tone="warn">{td.truncated}</Notice>}
           <DiffFiles files={files} defaultOpenAll />
         </div>
       )}

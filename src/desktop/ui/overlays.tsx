@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, ty
 import { motionOn } from './appearance.ts';
 import type { Tone } from './components.tsx';
 import { cx } from './format.ts';
+import { useT } from './i18n/index.ts';
 import { IconAlert, IconCheckCircle, IconClose, IconInfo } from './icons.tsx';
 
 // 浮在页面上面的两样：对话框和右上角的提示，都带平滑的入场与退场动效
@@ -9,6 +10,7 @@ import { IconAlert, IconCheckCircle, IconClose, IconInfo } from './icons.tsx';
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 export function Dialog({ title, onClose, children, footer, wide, top }: { title: ReactNode; onClose: () => void; children: ReactNode; footer?: ReactNode; wide?: boolean; top?: boolean }) {
+  const c = useT().common;
   const panel = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -57,7 +59,7 @@ export function Dialog({ title, onClose, children, footer, wide, top }: { title:
       >
         <header className="flex items-center gap-3 border-b border-line/70 px-6 py-4">
           <h2 className="min-w-0 flex-1 truncate text-md font-semibold tracking-tight text-ink">{title}</h2>
-          <button type="button" onClick={requestClose} aria-label="关闭" title="关闭 (Esc)" className="-mr-1.5 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-mute transition-colors duration-150 hover:bg-hover hover:text-ink active:bg-press">
+          <button type="button" onClick={requestClose} aria-label={c.close} title={c.closeEsc} className="-mr-1.5 inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-mute transition-colors duration-150 hover:bg-hover hover:text-ink active:bg-press">
             <IconClose size={15} />
           </button>
         </header>
@@ -81,6 +83,7 @@ const TOAST_ICON: Record<Tone, { Icon: typeof IconInfo; cls: string }> = {
 };
 
 export function Toasts({ children }: { children: ReactNode }) {
+  const c = useT().common;
   const [list, setList] = useState<Array<Toast & { leaving?: boolean }>>([]);
   const next = useRef(1);
   const timers = useRef(new Map<number, ReturnType<typeof setTimeout>>());
@@ -127,7 +130,7 @@ export function Toasts({ children }: { children: ReactNode }) {
               </div>
               <div className="flex shrink-0 items-center gap-0.5">
                 {t.action && <button type="button" onClick={() => { t.action?.run(); drop(t.id); }} className="rounded-lg px-2 py-1 text-xs font-medium text-ink transition-colors hover:bg-fill active:bg-press">{t.action.label}</button>}
-                <button type="button" onClick={() => drop(t.id)} aria-label="关闭提示" className="inline-flex size-6 items-center justify-center rounded-lg text-faint transition-colors hover:bg-hover hover:text-ink active:bg-press">
+                <button type="button" onClick={() => drop(t.id)} aria-label={c.closeToast} className="inline-flex size-6 items-center justify-center rounded-lg text-faint transition-colors hover:bg-hover hover:text-ink active:bg-press">
                   <IconClose size={13} />
                 </button>
               </div>

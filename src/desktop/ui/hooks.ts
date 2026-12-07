@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { onLanguageSynced } from './appearance.ts';
 import { call, onEvent } from './bridge.ts';
 import type { BridgeEvent, MethodName, Methods } from '../api.ts';
 
@@ -34,8 +35,9 @@ export function useQuery<M extends MethodName>(method: M, params: Methods[M]['pa
     let timer: ReturnType<typeof setTimeout> | null = null;
     const soon = () => { if (timer) clearTimeout(timer); timer = setTimeout(reload, 200); };
     const off = listen((e) => { if (e.kind === 'daemon' || kinds.split(',').includes(e.kind)) soon(); });
+    const offLang = onLanguageSynced(reload);
     window.addEventListener('focus', soon);
-    return () => { off(); window.removeEventListener('focus', soon); if (timer) clearTimeout(timer); seq.current++; };
+    return () => { off(); offLang(); window.removeEventListener('focus', soon); if (timer) clearTimeout(timer); seq.current++; };
   }, [reload, kinds]);
   return { ...state, reload };
 }

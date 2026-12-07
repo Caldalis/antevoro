@@ -1,22 +1,41 @@
 import { Badge, Button, Dot, Row, Section, Segmented, Toggle } from '../../components.tsx';
-import { ACCENTS, DEFAULT_PREFS, FONTS, FONT_SIZES, PALETTES, THEMES, setPrefs, usePrefs, type Prefs } from '../../appearance.ts';
+import { ACCENT_VALUES, FONT_SIZE_VALUES, FONT_VALUES, PALETTE_VALUES, THEME_VALUES, VISUAL_DEFAULTS, setPrefs, usePrefs, type Lang } from '../../appearance.ts';
+import { useT } from '../../i18n/index.ts';
 import { cx } from '../../format.ts';
 import { IconCheck } from '../../icons.tsx';
 
-// 外观：明暗主题、多套配色风格、强调色、字号、字体、动效。改了立刻生效，下次打开保持。
+// 常规与外观：语言切换与明暗主题、配色风格、强调色、字号、字体、动效。改了立刻生效。
+
+const LANGUAGES: Array<{ value: Lang; label: string }> = [
+  { value: 'en', label: 'English' },
+  { value: 'zh', label: '简体中文' },
+];
 
 export function AppearanceSettings() {
   const p = usePrefs();
-  const changed = (Object.keys(DEFAULT_PREFS) as Array<keyof Prefs>).some((k) => p[k] !== DEFAULT_PREFS[k]);
+  const t = useT().appearance;
+  const changed = (Object.keys(VISUAL_DEFAULTS) as Array<keyof typeof VISUAL_DEFAULTS>).some((k) => p[k] !== VISUAL_DEFAULTS[k]);
+  const themes = THEME_VALUES.map((value) => ({ value, label: t.themes[value] }));
+  const palettes = PALETTE_VALUES.map((value) => ({ value, ...t.palettes[value] }));
+  const accents = ACCENT_VALUES.map((value) => ({ value, label: t.accents[value] }));
+  const fontSizes = FONT_SIZE_VALUES.map((value) => ({ value, label: t.fontSizes[value] }));
+  const fonts = FONT_VALUES.map((value) => ({ value, label: t.fonts[value] }));
+
   return (
     <>
-      <Section title="外观" hint="改了立刻生效，下次打开还是这样。" actions={changed ? <Button small variant="ghost" onClick={() => void setPrefs(DEFAULT_PREFS)}>恢复默认</Button> : undefined}>
-        <Row label="明暗模式" hint="跟随系统时，系统切到深色它也切">
-          <Segmented value={p.theme} onChange={(theme) => void setPrefs({ theme })} options={THEMES} />
+      <Section title={t.languageTitle} hint={t.languageHint}>
+        <Row label={t.languageLabel} hint={t.languageRowHint}>
+          <Segmented value={p.language} onChange={(language) => void setPrefs({ language })} options={LANGUAGES} />
         </Row>
-        <Row stack label="配色风格" hint="默认是清透中性灰白，可按喜好切换不同色温，深浅模式均已适配">
+      </Section>
+
+      <Section title={t.title} hint={t.hint} actions={changed ? <Button small variant="ghost" onClick={() => void setPrefs(VISUAL_DEFAULTS)}>{t.resetDefaults}</Button> : undefined}>
+        <Row label={t.themeLabel} hint={t.themeHint}>
+          <Segmented value={p.theme} onChange={(theme) => void setPrefs({ theme })} options={themes} />
+        </Row>
+        <Row stack label={t.paletteLabel} hint={t.paletteHint}>
           <div role="radiogroup" className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
-            {PALETTES.map((item) => {
+            {palettes.map((item) => {
               const active = p.palette === item.value;
               return (
                 <button
@@ -31,7 +50,6 @@ export function AppearanceSettings() {
                     active ? 'border-accent ring-1 ring-accent' : 'border-line hover:border-line-strong',
                   )}
                 >
-                  {/* 用该风格自身的双色底色拼接展示真实色温，简洁直观 */}
                   <div data-palette={item.value} className="relative flex h-10 w-full bg-paper">
                     <div className="w-[36%] border-r border-line bg-panel" />
                     <div className="flex flex-1 items-center justify-end pr-2.5">
@@ -47,39 +65,39 @@ export function AppearanceSettings() {
             })}
           </div>
         </Row>
-        <Row label="强调色" hint="主要按钮、开关和未读数字的颜色">
+        <Row label={t.accentLabel} hint={t.accentHint}>
           <div role="radiogroup" className="flex items-center gap-2.5">
-            {ACCENTS.map((a) => (
+            {accents.map((a) => (
               <button key={a.value} type="button" role="radio" aria-checked={p.accent === a.value} aria-label={a.label} title={a.label} data-accent={a.value} onClick={() => void setPrefs({ accent: a.value })}
                 className={cx('no-drag size-5 rounded-full bg-accent transition-[box-shadow,transform] duration-150 hover:scale-110 active:scale-95', p.accent === a.value && 'shadow-[0_0_0_2px_var(--raise),0_0_0_3.5px_var(--accent)]')} />
             ))}
           </div>
         </Row>
-        <Row label="字体大小" hint="正文和控件按比例缩放，侧栏保持舒适宽度">
-          <Segmented value={p.fontSize} onChange={(fontSize) => void setPrefs({ fontSize })} options={FONT_SIZES} />
+        <Row label={t.fontSizeLabel} hint={t.fontSizeHint}>
+          <Segmented value={p.fontSize} onChange={(fontSize) => void setPrefs({ fontSize })} options={fontSizes} />
         </Row>
-        <Row label="字体" hint="衬线用的是宋体和 Charter">
-          <Segmented value={p.font} onChange={(font) => void setPrefs({ font })} options={FONTS} />
+        <Row label={t.fontLabel} hint={t.fontHint}>
+          <Segmented value={p.font} onChange={(font) => void setPrefs({ font })} options={fonts} />
         </Row>
-        <Row label="动效" hint="启动动画和界面上的过渡。系统开了“减弱动态效果”时始终不播放">
+        <Row label={t.motionLabel} hint={t.motionHint}>
           <Toggle value={p.motion} onChange={(motion) => void setPrefs({ motion })} />
         </Row>
       </Section>
 
-      <Section title="预览" hint="收件箱里的一条大概是这个样子。">
+      <Section title={t.previewTitle} hint={t.previewHint}>
         <div aria-hidden="true" className="pointer-events-none flex items-start gap-3 rounded-xl bg-paper/65 p-3.5">
           <span className="flex h-6 items-center"><Dot tone="brand" /></span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-md font-medium text-ink">把“链接过期”合进 main</span>
-              <Badge tone="ok">验证通过</Badge>
+              <span className="text-md font-medium text-ink">{t.previewItemTitle}</span>
+              <Badge tone="ok">{t.previewItemBadge}</Badge>
             </div>
-            <div className="mt-0.5 text-xs text-mute">要你决定 · 可撤销 · 33 分钟前</div>
-            <div className="mt-2 text-sm leading-relaxed text-ink-soft">手刚做完，测试全过；访问统计要在它上面接着做。</div>
+            <div className="mt-0.5 text-xs text-mute">{t.previewItemMeta}</div>
+            <div className="mt-2 text-sm leading-relaxed text-ink-soft">{t.previewItemBody}</div>
             <div className="mt-3 flex items-center gap-1.5">
-              <Button small variant="primary" tabIndex={-1}>同意</Button>
-              <Button small tabIndex={-1}>不要</Button>
-              <Button small variant="ghost" tabIndex={-1}>全屏改动</Button>
+              <Button small variant="primary" tabIndex={-1}>{t.previewApprove}</Button>
+              <Button small tabIndex={-1}>{t.previewReject}</Button>
+              <Button small variant="ghost" tabIndex={-1}>{t.previewDiff}</Button>
             </div>
           </div>
         </div>
