@@ -33,6 +33,7 @@ You don't write prompts for it, and you don't babysit it. It stays quietly in th
 - **Looks things up and reads your documents**: web search and fetch (with sources) for anything newer than the model's knowledge; reads spreadsheets, documents, slides, and PDFs inside your workspaces and points out issues.
 - **Cruises on its own**: it checks in while you are away, wakes after idle stretches, on direct @mentions, or before a meeting—without stealing focus. Findings wait for a natural break and arrive as one summary of everything unseen.
 - **You set the guardrails**: wake pace, daily budget, workspaces, execution scope, a three-mode permission system (Auto / Open / Bypass), and an emergency stop.
+- **English & Simplified Chinese**: defaults to English across the desktop app, CLI, menubar, notifications, and assistant charters, with instant language switching in Settings.
 
 ## Install
 

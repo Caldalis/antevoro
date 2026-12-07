@@ -56,7 +56,8 @@ test('fs.apply：搬回原目录、落地前快照、后置条件哈希一致；
   const recipe: FsApplyRecipe = { kind: 'fs.apply', from: cp.path, to: dir, modified: ['README.md'], created: ['daily/2026-10-31.md'], deleted: ['old.md'], base: { 'README.md': base['README.md']!, 'old.md': base['old.md']! }, snapshotDir: join(root, 'snap', 'hand-fs') };
   assert.equal(parseRecipe(JSON.stringify(recipe))?.kind, 'fs.apply');
   assert.equal(defaultRLevel(recipe), 'R1'); assert.equal(recipeCapability(recipe), 'files_code');
-  assert.match(describeRecipe(recipe), /改 1、新增 1、删 1/);
+  assert.match(describeRecipe(recipe), /1 modified, 1 created, 1 deleted/);
+  assert.match(describeRecipe(recipe, 'zh'), /改 1、新增 1、删 1/);
   // 用户动过就不覆盖
   writeFileSync(join(dir, 'README.md'), '# 笔记\n用户改的\n');
   const blocked = landFsApply(recipe);

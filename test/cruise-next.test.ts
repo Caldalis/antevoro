@@ -24,8 +24,9 @@ test('下次会醒：巡航排在整理前面，时刻是上次醒加按状态�
   const store = fresh(10);
   const r = nextWake(store, NOW, { everyMin: 30, state: 'gap' })!;
   assert.equal(r.at, NOW.getTime() + 20 * 60_000);
-  assert.match(r.why, /巡航.*有空档.*30 分钟/);
-  assert.match(nextWake(store, NOW, { everyMin: 20, state: 'away' })!.why, /不在电脑前.*20 分钟/);
+  assert.match(r.why, /Cruise: every 30m while available/);
+  assert.match(nextWake(store, NOW, { everyMin: 20, state: 'away' })!.why, /every 20m while away/);
+  assert.match(nextWake(store, NOW, { everyMin: 30, state: 'gap' }, 'zh')!.why, /巡航.*有空档.*30 分钟/);
   store.close();
 });
 
@@ -33,16 +34,17 @@ test('下次会醒：巡航已经到期就是下一拍（30 秒后），不显�
   const store = fresh(40);
   const r = nextWake(store, NOW, { everyMin: 30, state: 'gap' })!;
   assert.equal(r.at, NOW.getTime() + 30_000);
-  assert.match(r.why, /巡航/);
+  assert.match(r.why, /Cruise/);
   store.close();
 });
 
 test('下次会醒：这一档关了巡航、没传巡航、从没醒过，都退回约好的触发器', () => {
   const store = fresh(10);
-  assert.match(nextWake(store, NOW, { everyMin: 0, state: 'focused' })!.why, /周期 1d/);
-  assert.match(nextWake(store, NOW)!.why, /周期 1d/);
+  assert.match(nextWake(store, NOW, { everyMin: 0, state: 'focused' })!.why, /Every 1d/);
+  assert.match(nextWake(store, NOW)!.why, /Every 1d/);
+  assert.match(nextWake(store, NOW, undefined, 'zh')!.why, /周期 1d/);
   const never = fresh(null);
-  assert.match(nextWake(never, NOW, { everyMin: 30, state: 'gap' })!.why, /周期 1d/, '从没醒过：归冷启动管');
+  assert.match(nextWake(never, NOW, { everyMin: 30, state: 'gap' })!.why, /Every 1d/, '从没醒过：归冷启动管');
   store.close(); never.close();
 });
 

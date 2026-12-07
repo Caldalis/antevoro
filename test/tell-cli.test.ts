@@ -16,9 +16,9 @@ import { parseRequest, parseSignal, type SpoolSignal } from '../src/daemon/sourc
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function cli(home: string, args: string[]): Promise<{ code: number; out: string }> {
+function cli(home: string, args: string[], extraEnv: Record<string, string> = {}): Promise<{ code: number; out: string }> {
   return new Promise((resolve) => {
-    execFile(process.execPath, ['--experimental-strip-types', join(ROOT, 'src/cli/index.ts'), ...args], { cwd: ROOT, env: { ...process.env, ANTEVORO_HOME: home }, timeout: 30_000 },
+    execFile(process.execPath, ['--experimental-strip-types', join(ROOT, 'src/cli/index.ts'), ...args], { cwd: ROOT, env: { ...process.env, ANTEVORO_HOME: home, ...extraEnv }, timeout: 30_000 },
       (err, stdout) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out: stdout }));
   });
 }
@@ -45,49 +45,56 @@ test('tell：等到这次唤醒的结果，打印它做了什么、说了什么�
   const heard: string[] = [];
   const { srv, signals } = daemon(home, (text) => {
     heard.push(text);
-    return { state: 'done', wakeId: 'wake-1', seconds: 12, did: ['派了一只手（hand-1）：改 README'], said: '听懂了：只动安装一节，做好放收件箱', items: [{ id: 'item-new', type: 'decide', title: 'README 改好了', whyNow: '你点名要的', options: null, rLevel: 'R1', badges: ['R1'] }] };
+    return { state: 'done', wakeId: 'wake-1', seconds: 12, did: ['Dispatched hand (hand-1): update README'], said: 'Understood: updating install section only', items: [{ id: 'item-new', type: 'decide', title: 'README 改好了', whyNow: '你点名要的', options: null, rLevel: 'R1', badges: ['R1'] }] };
   });
-  await wait(150);
-  const r = await cli(home, ['tell', '把', 'README', '的安装一节补上']);
-  assert.equal(r.code, 0, r.out);
-  assert.deepEqual(heard, ['把 README 的安装一节补上']);
-  assert.match(r.out, /心智醒了 12 秒（wake-1），它做了：\n {2}· 派了一只手（hand-1）：改 README\n它说：听懂了：只动安装一节，做好放收件箱/);
-  assert.match(r.out, /这次放进收件箱、等你的 1 条：\n 2\. \[要你决定 Y\/N\/E\/L\] \[R1\] \[机器✓\] README 改好了/, '序号和 antevoro inbox 的一致');
-  assert.ok(!/早先的一条/.test(r.out), '只列这次放进去的');
-  assert.match(r.out, /反应：antevoro react "2Y"/);
-  assert.deepEqual(JSON.parse(readFileSync(join(home, 'cli', 'last-inbox.json'), 'utf8')), ['item-old', 'item-new'], '接着就能用序号反应');
-  const read = signals.find((s) => s.type === 'inbox.read');
-  assert.equal(read?.key, 'ids:item-new', '只把列出来的记为看到');
+  try {
+    await wait(150);
+    const r = await cli(home, ['tell', '把', 'README', '的安装一节补上']);
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(heard, ['把 README 的安装一节补上']);
+    assert.match(r.out, /Chief woke for 12s \(wake-1\) and did:\n {2}· Dispatched hand \(hand-1\): update README\nChief said: Understood: updating install section only/);
+    assert.match(r.out, /1 item added to Inbox:\n 2\. \[Decision Y\/N\/E\/L\] \[R1\] \[机器✓\] README 改好了/, '序号和 antevoro inbox 的一致');
+    assert.ok(!/早先的一条/.test(r.out), '只列这次放进去的');
+    assert.match(r.out, /React: antevoro react "2Y"/);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, 'cli', 'last-inbox.json'), 'utf8')), ['item-old', 'item-new'], '接着就能用序号反应');
+    const read = signals.find((s) => s.type === 'inbox.read');
+    assert.equal(read?.key, 'ids:item-new', '只把列出来的记为看到');
+    // Chinese mode check
+    const rZh = await cli(home, ['tell', '中文模式'], { ANTEVORO_LANG: 'zh' });
+    assert.equal(rZh.code, 0, rZh.out);
+    assert.match(rZh.out, /心智醒了 12 秒（wake-1）/);
+  } finally { srv.stop(); }
   // 失败的回执：说清错在哪、这句话排到了什么时候；退出码非零
-  srv.stop();
   await wait(100);
   const d2 = daemon(home, () => ({ state: 'failed', wakeId: 'wake-2', error: 'turn interrupted；最后的错误：被打断：模型网关 gw:443 连不上，引擎一直在重连', retryAt: new Date(Date.now() + 600_000).toISOString(), offline: true, did: [] }));
-  await wait(150);
-  const f = await cli(home, ['tell', '在吗']);
-  assert.equal(f.code, 1);
-  assert.match(f.out, /✗ 心智这次没醒成：turn interrupted/);
-  assert.match(f.out, /你这句话没有丢：已排队，模型网关一连上就补/);
-  d2.srv.stop();
+  try {
+    await wait(150);
+    const f = await cli(home, ['tell', '在吗']);
+    assert.equal(f.code, 1);
+    assert.match(f.out, /✗ Wake failed: turn interrupted/);
+    assert.match(f.out, /Your message is queued and will run as soon as the model gateway is reachable/);
+  } finally { d2.srv.stop(); }
 });
 
 test('tell 对着旧版本的 daemon（不认识 tell 请求）退回只投递；--no-wait 只投递；daemon 没在跑就留在 spool', async () => {
   const home = tmp('tellcli');
   const { srv, signals } = daemon(home, null);
-  await wait(150);
-  const old = await cli(home, ['tell', '看看依赖有没有过期']);
-  assert.equal(old.code, 0, old.out);
-  assert.match(old.out, /已交给 daemon，这一拍就叫醒心智（这个 daemon 是旧版本，不会回话/);
-  assert.deepEqual(signals.map((s) => [s.type, s.summary, s.salience]), [['user.told', '看看依赖有没有过期', 3]], '话没有丢，也没有重复投');
-  const nw = await cli(home, ['tell', '--no-wait', '第二句']);
-  assert.match(nw.out, /^已交给 daemon，这一拍就叫醒心智\n$/);
-  assert.equal(signals.at(-1)?.summary, '第二句');
-  srv.stop();
+  try {
+    await wait(150);
+    const old = await cli(home, ['tell', '看看依赖有没有过期']);
+    assert.equal(old.code, 0, old.out);
+    assert.match(old.out, /Sent to daemon; waking Chief on the next tick \(This daemon is an older version without inline replies/);
+    assert.deepEqual(signals.map((s) => [s.type, s.summary, s.salience]), [['user.told', '看看依赖有没有过期', 3]], '话没有丢，也没有重复投');
+    const nw = await cli(home, ['tell', '--no-wait', '第二句']);
+    assert.match(nw.out, /^Sent to daemon; waking Chief on the next tick\n$/);
+    assert.equal(signals.at(-1)?.summary, '第二句');
+  } finally { srv.stop(); }
   await wait(100);
   const off = await cli(home, ['tell', '第三句']);
-  assert.match(off.out, /daemon 没在跑：留在 spool\/ 里/);
+  assert.match(off.out, /Daemon is not running; queued in spool\//);
   const files = readdirSync(join(home, 'spool')).filter((f) => f.endsWith('.json'));
   assert.equal(files.length, 1);
   assert.equal(JSON.parse(readFileSync(join(home, 'spool', files[0]!), 'utf8')).summary, '第三句');
   const usage = await cli(home, ['tell', '--no-wait']);
-  assert.equal(usage.code, 1); assert.match(usage.out, /用法：antevoro tell/);
+  assert.equal(usage.code, 1); assert.match(usage.out, /Usage: antevoro tell|用法：antevoro tell/);
 });

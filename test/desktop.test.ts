@@ -62,8 +62,8 @@ test('桌面端读：总览、收件箱（配方、R3 的确认全貌、可撤�
   const r2 = inbox.open.find((i) => i.id === ids.r2)!, r3 = inbox.open.find((i) => i.id === ids.r3)!;
   assert.equal(r2.rLevel, 'R2'); assert.equal(r2.recipe?.kind, 'shell'); assert.ok(r2.recipe!.describe.length > 0); assert.equal(r2.confirm, null); assert.equal(r2.gatedBy, null);
   assert.equal(r3.rLevel, 'R3'); assert.equal(r3.adversary?.verdict, 'approve');
-  assert.deepEqual(r3.confirm?.map((p) => p.label), ['它会原样执行', '命令'], 'R3 带着确认前要看的全貌');
-  assert.match(r3.confirm![1]!.text, /\$ true\n没有撤销命令/);
+  assert.deepEqual(r3.confirm?.map((p) => p.label), ['Exact action', 'Command'], 'R3 带着确认前要看的全貌');
+  assert.match(r3.confirm![1]!.text, /\$ true\nNo undo command/);
   assert.deepEqual(inbox.open.find((i) => i.id === 'item-q')!.options, ['甲', '乙', '都不对', '我自己说']);
   assert.deepEqual(inbox.recent.map((i) => [i.id, i.canUndo]), [['item-landed', true]]);
   guard.set('authorityCeiling', 'L1');
@@ -71,7 +71,7 @@ test('桌面端读：总览、收件箱（配方、R3 的确认全貌、可撤�
   assert.equal(inbox.open.find((i) => i.id === ids.r2)!.gatedBy, 'L1', '上限压着的动作标出来，界面不给一个必然失败的按钮');
   assert.equal(inbox.open.find((i) => i.id === ids.finding)!.gatedBy, null);
   assert.equal((await h['guard.get'](null)).ceiling?.level, 'L1');
-  await assert.rejects(async () => h['inbox.diff']({ itemId: ids.r2 }), /不是文件改动/);
+  await assert.rejects(async () => h['inbox.diff']({ itemId: ids.r2 }), /not a file change/);
 
   const goals = await h['goals.list'](null);
   assert.equal(goals.goals[0]!.id, DEFAULT_GOAL_ID); assert.equal(goals.ceiling?.level, 'L1');
@@ -100,7 +100,7 @@ test('桌面端写：每一种请求都过 daemon 自己的校验；daemon 不�
   const spooled = () => (existsSync(join(home, 'spool')) ? readdirSync(join(home, 'spool')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(home, 'spool', f), 'utf8')) as Record<string, unknown>) : []);
 
   const off = await h['inbox.react']({ itemId: 'item-q', reaction: '=1' });
-  assert.equal(off.ok, false); assert.match(off.detail, /没有执行/);
+  assert.equal(off.ok, false); assert.match(off.detail, /did not execute/);
   assert.equal((await h['inbox.confirm']({ itemId: 'item-x', now: false })).ok, false);
   assert.equal(spooled().length, 0, '几天后才落地的点头没人记得：不排队');
   const g = await h['guard.set']({ values: { maxChiefWakesPerHour: 6 }, note: '多醒几次' });
@@ -180,23 +180,24 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   assert.equal(loadConfig(home).models.chief.model, 'another-model', 'daemon 读配置的那份代码读到的也是新值');
   assert.equal((parseToml(after).guard as Record<string, unknown>).daily_tokens, 20_000_000, '界面不碰的节原样');
 
-  await assert.rejects(async () => h['config.set']({ changes: [{ section: 'guard', key: 'daily_tokens', value: 1 }] }), /不是界面能改的配置项/);
-  await assert.rejects(async () => h['config.set']({ changes: [{ section: 'perception', key: 'titles', value: 'yes' }] }), /开或关/);
-  await assert.rejects(async () => h['config.set']({ changes: [{ section: 'landing', key: 'takeover_after_min', value: 999 }] }), /之间的整数/);
+  await assert.rejects(async () => h['config.set']({ changes: [{ section: 'guard', key: 'daily_tokens', value: 1 }] }), /not editable from Settings/);
+  await assert.rejects(async () => h['config.set']({ changes: [{ section: 'perception', key: 'titles', value: 'yes' }] }), /must be true or false/);
+  await assert.rejects(async () => h['config.set']({ changes: [{ section: 'landing', key: 'takeover_after_min', value: 999 }] }), /must be an integer between/);
   assert.equal(readFileSync(join(home, 'config.toml'), 'utf8'), after, '被拒的修改不动文件');
-  assert.equal(validateChange({ section: 'models.hand', key: 'effort', value: 'max' }), 'effort 只能是 low、medium、high、xhigh');
-  assert.equal(validateChange({ section: 'plugins.gmail', key: 'poll_every_min', value: 0 }), 'poll_every_min 要是 1 到 60 之间的整数');
+  assert.equal(validateChange({ section: 'models.hand', key: 'effort', value: 'max' }), 'effort must be one of: low, medium, high, xhigh');
+  assert.equal(validateChange({ section: 'plugins.gmail', key: 'poll_every_min', value: 0 }), 'poll_every_min must be an integer between 1 and 60');
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'token_file', value: null }), null, 'token 文件可以留空（清掉这一项）');
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'token_file', value: '~/.antevoro/gmail-token.json' }), null);
   assert.equal(validateChange({ section: 'plugins.gmail', key: 'max_per_hour', value: 30 }), null);
   // 飞书的设置全部写 [plugins.lark]：开关、三路、间隔、限流、排除名单
-  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_every_min', value: 241 }), 'calendar_every_min 要是 1 到 240 之间的整数');
-  assert.equal(validateChange({ section: 'plugins.lark', key: 'meetings_every_sec', value: 20 }), 'meetings_every_sec 要是 30 到 3600 之间的整数');
-  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_lookahead_hours', value: 721 }), 'calendar_lookahead_hours 要是 1 到 720 之间的整数');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_every_min', value: 241 }), 'calendar_every_min must be an integer between 1 and 240');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'meetings_every_sec', value: 20 }), 'meetings_every_sec must be an integer between 30 and 3600');
+  assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_lookahead_hours', value: 721 }), 'calendar_lookahead_hours must be an integer between 1 and 720');
   assert.equal(validateChange({ section: 'plugins.lark', key: 'calendar_lookahead_hours', value: 168 }), null, '往后看一周是合理的');
   assert.equal(validateChange({ section: 'plugins.lark', key: 'mentions', value: false }), null);
   assert.equal(validateChange({ section: 'plugins.lark', key: 'exclude', value: ['八卦群'] }), null);
-  assert.match(validateChange({ section: 'lark', key: 'enabled', value: false }) ?? '', /不是界面能改的配置项/, '旧段不再由界面写');
+  assert.match(validateChange({ section: 'lark', key: 'enabled', value: false }) ?? '', /not editable from Settings/, '旧段不再由界面写');
+  assert.match(validateChange({ section: 'lark', key: 'enabled', value: false }, 'zh') ?? '', /不是界面能改的配置项/);
 
   const multi = 'a = 1\n[perception]\n# 说明\nexcluded_apps = [\n  "1Password",  # 密码\n  "Wallet",\n]\ntitles = true  # 要辅助功能权限\n\n# 下一节的说明\n[chief]\nrotate = "daily"\n';
   const out = applyChanges(multi, [{ section: 'perception', key: 'excluded_apps', value: ['微信'] }, { section: 'perception', key: 'titles', value: false }, { section: 'perception', key: 'browser', value: true }, { section: 'lark', key: 'enabled', value: false }]);
@@ -210,23 +211,23 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
   assert.equal(readFileSync(join(home, 'secrets', 'TEST_API_KEY'), 'utf8').trim(), 'sk-test-123');
   assert.equal((statSync(join(home, 'secrets', 'TEST_API_KEY')).mode & 0o777).toString(8), '600');
   await assert.rejects(async () => h['secrets.set']({ name: 'bad-name', value: 'x' }));
-  await assert.rejects(async () => h['secrets.set']({ name: 'OK_NAME', value: '  ' }), /空的/);
+  await assert.rejects(async () => h['secrets.set']({ name: 'OK_NAME', value: '  ' }), /empty/);
 
   // 全新的数据目录：还没有配置文件时改设置，先按默认建出来再改
   const fresh = tmp('desk-fresh');
   const made = await createHandlers(fresh)['config.set']({ changes: [{ section: 'workspaces', key: 'roots', value: ['~/code'] }] });
   assert.deepEqual(made.workspaces.roots, ['~/code']); assert.equal(made.models.chief.model, '', '没有默认模型：模板里不含模型配置');
-  assert.match(readFileSync(join(fresh, 'config.toml'), 'utf8'), /^# antevoro 配置/, '默认配置连同注释都在');
+  assert.match(readFileSync(join(fresh, 'config.toml'), 'utf8'), /^# antevoro configuration/, '默认配置连同注释都在');
 });
 
 test('桌面端外观偏好：不认识的键丢掉，不在可选范围里的值退回默认', () => {
   const { clean } = createRequire(import.meta.url)('../src/desktop/shell/prefs.cjs') as { clean(raw: unknown): Record<string, unknown> };
-  const defaults = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+  const defaults = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true, language: 'en' };
   assert.deepEqual(clean(null), defaults);
   assert.deepEqual(clean('dark'), defaults);
-  const all = { theme: 'dark', palette: 'paper', accent: 'blue', fontSize: 18, font: 'serif', motion: false };
+  const all = { theme: 'dark', palette: 'paper', accent: 'blue', fontSize: 18, font: 'serif', motion: false, language: 'zh' };
   assert.deepEqual(clean(all), all, '可选范围里的值原样留下');
-  assert.deepEqual(clean({ theme: 'neon', palette: 'rainbow', accent: '#ff0000', fontSize: '18', font: 'Comic Sans', motion: 'yes' }), defaults, '范围外的值、类型不对的值都退回默认');
+  assert.deepEqual(clean({ theme: 'neon', palette: 'rainbow', accent: '#ff0000', fontSize: '18', font: 'Comic Sans', motion: 'yes', language: 'fr' }), defaults, '范围外的值、类型不对的值都退回默认');
   assert.deepEqual(clean({ theme: 'light', path: '/etc/passwd', fontSize: 17 }), { ...defaults, theme: 'light' }, '不认识的键不进文件');
 });
 

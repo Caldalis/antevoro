@@ -99,8 +99,8 @@ test('阶段门是唯一能拦住点头的等级：上限压着时 Y 不落地�
   assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.authority.terminal, 'L2', '没落地就不升');
   inbox.renderBadge();
   const menu = (await import('node:fs')).readFileSync(join(dir, 'state', 'menubar.txt'), 'utf8');
-  assert.match(menu, /权威上限 L2 压着，点头也不会落地/);
-  assert.ok(!/--同意/.test(menu), '阶段门压着的动作，菜单里不给一个必然失败的按钮');
+  assert.match(menu, /Capped by authority ceiling L2/);
+  assert.ok(!/--Approve/.test(menu), '阶段门压着的动作，菜单里不给一个必然失败的按钮');
   applyGuardSet(deps, { kind: 'guard_set', id: 'g2', values: { authorityCeiling: '' }, note: '' });
   const ok = await applyReactions(deps, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: id, reaction: 'Y' }] });
   assert.ok(ok[0]!.ok, ok[0]!.detail);

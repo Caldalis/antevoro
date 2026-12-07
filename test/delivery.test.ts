@@ -77,10 +77,10 @@ test('投递：四档各有各的出口——0 不亮菜单栏，1 进菜单栏�
   await pub('只进收件箱的', 0);
   assert.equal(file('badge.txt'), '', '第 0 档不进菜单栏的数');
   assert.equal(file('line.txt'), '');
-  assert.match(file('menubar.txt'), /^\| templateImage=\S+\n---\n· \[发现\] 只进收件箱的/, '但点开菜单能看到它，带一个点表示没亮过');
+  assert.match(file('menubar.txt'), /^\| templateImage=\S+\n---\n· \[Finding\] 只进收件箱的/, '但点开菜单能看到它，带一个点表示没亮过');
 
   await pub('菜单栏那档的', 1);
-  assert.equal(file('badge.txt'), 'antevoro 收件箱：1 发现（antevoro inbox）\n');
+  assert.equal(file('badge.txt'), 'antevoro Inbox: 1 finding (antevoro inbox)\n');
   assert.equal(file('line.txt'), '', '第 1 档不进终端那一行');
   assert.match(file('menubar.txt'), /^1 \| templateImage=\S+\n/);
 
@@ -88,13 +88,13 @@ test('投递：四档各有各的出口——0 不亮菜单栏，1 进菜单栏�
   assert.equal(file('line.txt'), '', '专注时第 2 档先到 1');
   state.attention = 'gap';
   inbox.renderBadge();
-  assert.equal(file('line.txt'), 'antevoro：1 发现等你看（菜单栏图标，或 antevoro inbox）\n');
-  assert.equal(file('badge.txt'), 'antevoro 收件箱：2 发现（antevoro inbox）\n');
+  assert.equal(file('line.txt'), 'antevoro: 1 finding waiting (menubar icon, or antevoro inbox)\n');
+  assert.equal(file('badge.txt'), 'antevoro Inbox: 2 findings (antevoro inbox)\n');
 
   inbox.delivery.markSeen(later(1));
   inbox.renderBadge();
   assert.equal(file('line.txt'), '', '看过了，那一行不再打');
-  assert.equal(file('badge.txt'), 'antevoro 收件箱：2 发现（antevoro inbox）\n', '菜单栏的数还在：没反应的还等着');
+  assert.equal(file('badge.txt'), 'antevoro Inbox: 2 findings (antevoro inbox)\n', '菜单栏的数还在：没反应的还等着');
   assert.match(file('alive'), /^\d{4}-\d\d-\d\dT/);
 });
 
@@ -137,14 +137,14 @@ test('压后：到点身体放回收件箱重新投；用户说以后再说的�
   assert.ok(r.ok);
   inbox.renderBadge();
   assert.equal(file('badge.txt'), '');
-  assert.match(file('menubar.txt'), /压后的 1 条\n--\[发现\] 等门解除再说（到 /);
+  assert.match(file('menubar.txt'), /1 held\n--\[Finding\] 等门解除再说 \(until /);
   inbox.delivery.settle(later(30));
   assert.equal(store.getItem(a)!.status, 'held');
   inbox.delivery.settle(later(61));
   const back = store.getItem(a)!;
   assert.equal(back.status, 'published'); assert.equal(back.heldUntil, null); assert.equal(back.delivered, 1);
   inbox.renderBadge();
-  assert.equal(file('badge.txt'), 'antevoro 收件箱：1 发现（antevoro inbox）\n');
+  assert.equal(file('badge.txt'), 'antevoro Inbox: 1 finding (antevoro inbox)\n');
 
   store.updateItem(a, { status: 'held', reaction: 'L', reactedAt: later(62).toISOString(), heldUntil: null });   // 用户 L
   inbox.delivery.settle(later(24 * 60));
@@ -182,8 +182,8 @@ test('看到：收件箱看全部、菜单栏只算列出来的；状态类看�
   store.insertItem({ id: 'item-status', type: 'status', goalId: null, reportId: null, handId: null, status: 'published', title: '心智连不上模型', detail: null, source: 'daemon', badges: [], rLevel: null, capability: null, options: null, whyNow: 'w', nudge: 1, landing: null, undo: null, createdAt: ts, publishedAt: ts, reaction: null, reactedAt: null });
   inbox.renderBadge();
   assert.equal(store.getItem('item-status')!.delivered, 1, '身体自己放的状态条目也走投递');
-  assert.match(file('badge.txt'), /13 发现，1 状态/);
-  assert.match(file('menubar.txt'), /还有 2 条没列出来/);
+  assert.match(file('badge.txt'), /13 findings, 1 status/);
+  assert.match(file('menubar.txt'), /2 more items: open Inbox/);
   assert.equal(inbox.delivery.markSeen(later(1), 'menu'), 12);
   const open = store.listItems({ status: ['published'] });
   assert.equal(open.filter((i) => i.seenAt).length, 12);
@@ -210,27 +210,30 @@ test('菜单栏：每类条目带能点的反应；看全貌/R3/看改动/自己
   });
   const lines = out.split('\n');
   assert.equal(lines[0], `4 | templateImage=${readFileSync(new URL('../assets/menubar.png', import.meta.url)).toString('base64')}`, '标题行带的是 assets 里那张标志');
-  assert.ok(lines.includes('[要你决定] 合并 ｜ 限流 改动'), out);
-  assert.ok(lines.includes('--为什么现在：你刚提交了相关的文件 | color=gray'));
+  assert.ok(lines.includes('[Decision] 合并 ｜ 限流 改动'), out);
+  assert.ok(lines.includes('--Why now: 你刚提交了相关的文件 | color=gray'));
   assert.ok(lines.includes('--R1 · 机器✓ | color=gray'));
-  assert.ok(lines.includes('--同意 | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-d" param4="Y" param5="--notify" terminal=false refresh=true'));
-  assert.ok(lines.includes('--看改动 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-d/diff" terminal=false'));
-  assert.ok(lines.includes('--看细节 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-d" terminal=false'));
-  assert.ok(lines.some((l) => l.startsWith('--确认执行') && l.includes('param1="desktop" param2="inbox/item-r3/confirm" terminal=false')));
+  assert.ok(lines.includes('--Approve | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-d" param4="Y" param5="--notify" terminal=false refresh=true'));
+  assert.ok(lines.includes('--View diff | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-d/diff" terminal=false'));
+  assert.ok(lines.includes('--View details | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-d" terminal=false'));
+  assert.ok(lines.some((l) => l.startsWith('--Confirm execution') && l.includes('param1="desktop" param2="inbox/item-r3/confirm" terminal=false')));
   assert.ok(!lines.some((l) => l.includes('"item-r3" param4="Y"')), 'R3 不能在菜单里一点就落地');
-  assert.ok(lines.includes('--已经知道 | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-f" param4="A" param5="--notify" terminal=false refresh=true'));
+  assert.ok(lines.includes('--Already knew | bash="/Users/a b/bin/antevoro" param1="react" param2="--id" param3="item-f" param4="A" param5="--notify" terminal=false refresh=true'));
   assert.ok(lines.some((l) => l.startsWith('--B. 乙 |') && l.includes('param4="=2"')));
-  assert.equal(lines.filter((l) => l.startsWith('--我自己说')).length, 1, '末尾的"我自己说"不重复渲染');
-  assert.ok(lines.includes('--我自己说 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-q/answer" terminal=false'));
-  assert.ok(lines.some((l) => l.startsWith('--要这个方向 |') && l.includes('"item-c" param4="Y"')));
-  assert.ok(lines.includes('打开收件箱 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox" terminal=false'));
-  assert.ok(lines.includes('状态 | bash="/Users/a b/bin/antevoro" param1="desktop" param2="overview" terminal=false'));
-  assert.ok(lines.includes('紧急停止 | bash="/Users/a b/bin/antevoro" param1="stop" param2="--notify" terminal=false refresh=true'));
+  assert.equal(lines.filter((l) => l.startsWith('--Write my own')).length, 1, '末尾的"我自己说"不重复渲染');
+  assert.ok(lines.includes('--Write my own | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox/item-q/answer" terminal=false'));
+  assert.ok(lines.some((l) => l.startsWith('--Adopt goal |') && l.includes('"item-c" param4="Y"')));
+  assert.ok(lines.includes('Open Inbox | bash="/Users/a b/bin/antevoro" param1="desktop" param2="inbox" terminal=false'));
+  assert.ok(lines.includes('Overview | bash="/Users/a b/bin/antevoro" param1="desktop" param2="overview" terminal=false'));
+  assert.ok(lines.includes('Emergency Stop | bash="/Users/a b/bin/antevoro" param1="stop" param2="--notify" terminal=false refresh=true'));
   assert.ok(!out.includes('terminal=true'), '菜单栏全部改走桌面端或后台通知，不再弹终端');
   for (const l of lines) assert.ok(l === '' || l === '---' || l === '-----' || !/^-{3,}/.test(l), `不该有被当成分隔线的行：${l}`);
   const halted = renderMenubar({ cli: 'antevoro', more: 0, held: [], ambient: 0, halted: true, items: [] });
-  assert.match(halted, /^停 \| sfimage=pause\.circle\.fill sfcolor=red/);
-  assert.match(halted, /解除停止 \| bash="antevoro" param1="resume" param2="--notify" terminal=false refresh=true/);
+  assert.match(halted, /^Paused \| sfimage=pause\.circle\.fill sfcolor=red/);
+  assert.match(halted, /Resume \| bash="antevoro" param1="resume" param2="--notify" terminal=false refresh=true/);
+  const zhOut = renderMenubar({ cli: 'antevoro', more: 0, held: [], ambient: 0, halted: true, items: [], lang: 'zh' });
+  assert.match(zhOut, /^停 \| sfimage=pause\.circle\.fill sfcolor=red/);
+  assert.match(zhOut, /解除停止 \| bash="antevoro" param1="resume" param2="--notify" terminal=false refresh=true/);
 });
 
 test('自省的账：点开菜单栏的次数进通道状态', async () => {

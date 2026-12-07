@@ -241,7 +241,8 @@ test('tell 有回音：等到带着这句话的那次唤醒结束；被挡下、
   call('sleep', { why: '已派手去做标签过滤，做完端成决定；大小写的事等你答' }, { ok: true });
   store.finishWake('wake-t', { selfNote: '给下次的自己：等 hand-1', tokens: 100, durationMs: 41_000, outcome: 'sleep', toolCallCount: 5, endedWith: 'sleep', sleepUntil: null });
   const s = summarizeWake(store, 'wake-t');
-  assert.deepEqual(s.did, ['派了一只手（hand-1）：给 mdnotes 的 list 加 --tag 过滤，带测试', '想 publish，没成：手还在跑', '问了你一个问题：标签大小写敏感吗？'], '看（recall）不列，被拒的如实说');
+  assert.deepEqual(s.did, ['Dispatched hand (hand-1): 给 mdnotes 的 list 加 --tag 过滤，带测试', 'Tried publish, failed: 手还在跑', 'Asked you a question: 标签大小写敏感吗？'], '看（recall）不列，被拒的如实说');
+  assert.deepEqual(summarizeWake(store, 'wake-t', 'zh').did, ['派了一只手（hand-1）：给 mdnotes 的 list 加 --tag 过滤，带测试', '想 publish，没成：手还在跑', '问了你一个问题：标签大小写敏感吗？']);
   assert.equal(s.said, '已派手去做标签过滤，做完端成决定；大小写的事等你答', '睡前说的话是 sleep 的 why，不是留给自己的那句');
   assert.deepEqual(s.items.map((i) => i.id), ['item-q']);
   tells.finished({ state: 'done', wakeId: 'wake-t', seconds: 41, ...s });

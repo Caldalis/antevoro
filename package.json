@@ -2,7 +2,7 @@
   "name": "antevoro",
   "version": "0.0.1",
   "private": true,
-  "description": "常驻 Mac 的主动 agent：时钟、心智、手。第 0 步实验阶段。",
+  "description": "Proactive macOS agent: clock, mind, and hands.",
   "type": "module",
   "license": "MIT",
   "engines": {

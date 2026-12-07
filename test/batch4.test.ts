@@ -53,13 +53,15 @@ test('agent 配方：要 app、task、expect；应用要在 allowed_apps；要�
   assert.equal(defaultRLevel(ok.recipe), 'R3'); assert.equal(recipeCapability(ok.recipe), 'desktop_gui');
   const round = parseRecipe(JSON.stringify(ok.recipe));
   assert.deepEqual(round, ok.recipe);
-  assert.match(describeRecipe(ok.recipe), /在 计算器（com\.apple\.calculator）里经辅助功能做：算 12 乘 3.*含「36」.*无撤销/s);
+  assert.match(describeRecipe(ok.recipe), /In 计算器 \(com\.apple\.calculator\) via Accessibility: 算 12 乘 3.*36.*irreversible/s);
+  assert.match(describeRecipe(ok.recipe, 'zh'), /在 计算器（com\.apple\.calculator）里经辅助功能做：算 12 乘 3.*含「36」.*无撤销/s);
   const noRunner = await executeRecipe(ok.recipe, { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }) }, 'x');
   assert.ok(!noRunner.ok && /执行器还没接上/.test(noRunner.why));
   const ran = await executeRecipe(ok.recipe, { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }), agent: async (r) => ({ ok: true, detail: `did ${r.task}`, undo: null, postcondition: 'saw 36' }) }, 'x');
   assert.ok(ran.ok && ran.undo === null && /saw 36/.test(ran.postcondition));
   const item: InboxItem = { id: 'i', type: 'decide', goalId: null, reportId: null, handId: null, status: 'published', title: 't', detail: null, source: null, badges: ['R3', '桌面'], rLevel: 'R3', capability: 'desktop_gui', options: null, whyNow: 'w', nudge: 1, landing: JSON.stringify(ok.recipe), undo: null, createdAt: '', publishedAt: '', reaction: null, reactedAt: null, undoneAt: null, adversary: null };
-  assert.match(renderConfirm(item), /## 桌面操作\n应用：计算器.*点过的东西收不回/s);
+  assert.match(renderConfirm(item), /## Desktop operation\nApp: 计算器.*Clicks cannot be undone/s);
+  assert.match(renderConfirm(item, 'zh'), /## 桌面操作\n应用：计算器.*点过的东西收不回/s);
   const failed = { ...item, id: 'f', badges: ['落地失败'] };
   assert.equal(failedTwinOf([failed], ok.recipe)?.id, 'f', '同一个应用的 agent 算同类动作');
   assert.equal(failedTwinOf([failed], { ...ok.recipe, app: 'com.apple.TextEdit' }), null);

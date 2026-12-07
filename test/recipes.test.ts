@@ -117,7 +117,8 @@ test('http 配方：主机白名单（支持通配）、方法、状态码后置
   const bad = await landHttp({ kind: 'http', method: 'POST', url: 'https://a.b/x', body: null, expectStatus: 200 }, fakeFetch);
   assert.ok(!bad.ok && /期望 200/.test(bad.why));
   assert.equal(parseUndo('{"kind":"nope"}'), null);
-  assert.match(describeRecipe({ kind: 'http', method: 'GET', url: 'https://a.b/', body: null, expectStatus: null }), /无撤销/);
+  assert.match(describeRecipe({ kind: 'http', method: 'GET', url: 'https://a.b/', body: null, expectStatus: null }), /irreversible/);
+  assert.match(describeRecipe({ kind: 'http', method: 'GET', url: 'https://a.b/', body: null, expectStatus: null }, 'zh'), /无撤销/);
 });
 
 test('对手抽检规则：R3 必过、等级不够的必过、R2 按比例、R1 只在快升级时', () => {

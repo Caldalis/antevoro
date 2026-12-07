@@ -149,11 +149,11 @@ lic(join(root, 'node_modules', 'better-sqlite3', 'LICENSE'), 'better-sqlite3-LIC
 lic(join(root, 'node_modules', 'ajv', 'LICENSE'), 'ajv-LICENSE');
 lic(join(root, 'scripts', 'licenses', 'Apache-2.0.txt'), 'Apache-2.0.txt');
 writeFileSync(join(licDir, 'THIRD_PARTY_NOTICES.md'), [
-  '本应用分发时包含以下第三方组件：', '',
-  '- Electron（MIT）— electron-LICENSE',
-  '- Codex CLI（Apache-2.0，Copyright OpenAI，https://github.com/openai/codex）— Apache-2.0.txt',
-  '- better-sqlite3（MIT）— better-sqlite3-LICENSE',
-  '- ajv（MIT）— ajv-LICENSE', '',
+  'This application bundles the following third-party components:', '',
+  '- Electron (MIT) — electron-LICENSE',
+  '- Codex CLI (Apache-2.0, Copyright OpenAI, https://github.com/openai/codex) — Apache-2.0.txt',
+  '- better-sqlite3 (MIT) — better-sqlite3-LICENSE',
+  '- ajv (MIT) — ajv-LICENSE', '',
 ].join('\n'));
 
 // 5. 签名（本机 ad-hoc）：拷壳改名后原签名失效，重签一次

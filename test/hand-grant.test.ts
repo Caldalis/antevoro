@@ -61,7 +61,8 @@ test('hand.grant 配方：凭据类 R3、其余 R1；缺 credential 按最严算
   assert.equal(defaultRLevel(absent), 'R3', '缺 credential 不能当成 R1');
   assert.equal(recipeCapability(loose), null);
   assert.equal((loose as { grants: unknown[] }).grants.length, 2);
-  assert.ok(describeRecipe(loose).includes('hand-a-1') && describeRecipe(loose).includes('可写 /tmp/zz-out'));
+  assert.ok(describeRecipe(loose).includes('hand-a-1') && describeRecipe(loose).includes('write /tmp/zz-out'));
+  assert.ok(describeRecipe(loose, 'zh').includes('hand-a-1') && describeRecipe(loose, 'zh').includes('可写 /tmp/zz-out'));
   assert.ok(describeRecipe(strict).includes('R3'));
   assert.equal(parseRecipe(JSON.stringify({ kind: 'hand.grant', handId: 'hand-a-1', grants: [{ mode: 'bogus' }] })), null);
   assert.equal(parseRecipe(JSON.stringify({ kind: 'hand.grant', grants: [{ mode: 'network' }] })), null);
