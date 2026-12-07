@@ -4,13 +4,18 @@ import { spawnSync } from 'node:child_process';
 import { request as askDaemon } from './client.ts';
 import { Store } from '../store/repo.ts';
 import { ANTEVORO_HOME } from '../shared/config.ts';
+import { readLanguage } from '../shared/locale.ts';
 
 // CLI 是 daemon 的无逻辑客户端（architecture-v3 §1.2）：读库只读，写只经 socket 或 spool。
 
 export const DB_PATH = join(ANTEVORO_HOME, 'store.sqlite');
 
 export function openStore(): Store {
-  if (!existsSync(DB_PATH)) { console.log('还没有数据：先运行 antevoro daemon start'); process.exit(1); }
+  if (!existsSync(DB_PATH)) {
+    const zh = readLanguage(ANTEVORO_HOME) === 'zh';
+    console.log(zh ? '还没有数据：先运行 antevoro daemon start' : 'No data yet: run antevoro daemon start first');
+    process.exit(1);
+  }
   return new Store(DB_PATH, { readonly: true });
 }
 

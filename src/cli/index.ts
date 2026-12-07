@@ -10,11 +10,12 @@ import { openStore, ask, notify } from './shared.ts';
 import { webCmd } from './web.ts';
 import { gmailCmd } from './gmail.ts';
 import { enabledKinds, screenAllowed, LOOK_LABEL } from '../daemon/look.ts';
-import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, TYPE_LABEL } from './inbox.ts';
+import { showInbox, showItem, react, reactById, confirm, undo, diff, answer, cliTypeLabel } from './inbox.ts';
 import { tell } from './tell.ts';
 import { launchDesktop } from './desktop.ts';
 import { EVENT_KINDS } from '../daemon/events.ts';
 import { loadConfig, modelReady, ANTEVORO_HOME } from '../shared/config.ts';
+import { readLanguage, writeLanguage, normalizeLang } from '../shared/locale.ts';
 import { computeMetrics, renderMetrics } from './metrics.ts';
 import { renderStatus } from './status.ts';
 import { renderOverview } from './overview.ts';
@@ -28,7 +29,7 @@ import * as launchd from '../daemon/launchd.ts';
 import { fileLogger } from '../daemon/logfile.ts';
 import { Guard } from '../daemon/guard.ts';
 import { describeCeiling } from '../daemon/record.ts';
-import { BYPASS_RISKS, TRUST_HELP, TRUST_LABEL } from '../shared/trust.ts';
+import { trustCopy } from '../shared/trust.ts';
 import { reviewMemory } from '../daemon/memory-review.ts';
 import { Memory } from '../daemon/memory.ts';
 import { evalMemory } from '../daemon/memory-eval.ts';
@@ -39,6 +40,8 @@ import { execSync, spawnSync } from 'node:child_process';
 
 // CLI 是 daemon 的无逻辑客户端（architecture-v3 §1.2）：读库只读，写只经 spool。
 
+const curLang = () => readLanguage(ANTEVORO_HOME);
+
 // 工作区：config 的 [workspaces] roots；没配就用当前仓库（或当前目录）
 function workspaceRoots(roots: string[]): string[] {
   if (roots.length) return roots;
@@ -47,31 +50,35 @@ function workspaceRoots(roots: string[]): string[] {
 
 // antevoro watch [类…] [--json]：订阅 daemon 的推送，一行一件事；桌面壳用同一个口
 async function watch(args: string[]): Promise<void> {
+  const lang = curLang();
+  const zh = lang === 'zh';
   const json = args.includes('--json');
   const kinds = args.filter((a) => a !== '--json');
   const bad = kinds.filter((k) => !(EVENT_KINDS as readonly string[]).includes(k));
-  if (bad.length) { console.log(`不认识的事件类 ${bad.join('、')}；有：${EVENT_KINDS.join('、')}`); process.exit(1); }
+  if (bad.length) { console.log(zh ? `不认识的事件类 ${bad.join('、')}；有：${EVENT_KINDS.join('、')}` : `Unknown event kind(s): ${bad.join(', ')}; valid: ${EVENT_KINDS.join(', ')}`); process.exit(1); }
   const line = (e: { kind: string; ts: string; data: Record<string, unknown> }): string => {
     const d = e.data;
     const t = localTime(e.ts).slice(11);
     const s = (k: string) => (d[k] === undefined || d[k] === null ? '' : String(d[k]));
     switch (e.kind) {
-      case 'inbox': { const items = (d.items as Array<{ type: string; title: string; badges: string[] }>) ?? []; return `${t} 收件箱 ${items.length} 条${s('badge') ? `：${s('badge')}` : ''}${items.length ? `\n${items.slice(0, 8).map((i) => `      [${TYPE_LABEL[i.type] ?? i.type}]${i.badges.length ? ` [${i.badges.join('] [')}]` : ''} ${i.title}`).join('\n')}` : ''}`; }
-      case 'wake': return `${t} 心智 ${s('phase') === 'started' ? `醒了 ${s('wakeId')}：${((d.reasons as string[]) ?? []).join('；').slice(0, 100)}` : `睡了 ${s('wakeId')}（${s('endedWith')}，${s('toolCalls')} 次工具）：${s('outcome').slice(0, 120)}`}`;
-      case 'hands': return `${t} 手 ${s('id')} ${s('state')}：${s('what')}`;
-      case 'attention': return `${t} 注意 ${s('before')} → ${s('state')}${d.idleMinutes !== null ? `（空闲 ${s('idleMinutes')} 分钟）` : ''}`;
-      case 'signal': return `${t} 信号 ${s('source')}/${s('type')}（${s('salience')}）：${s('summary').slice(0, 120)}`;
-      case 'halt': return `${t} ${d.halted ? `紧急停止：${s('why')}` : '解除停止'}`;
-      case 'gui': return `${t} 桌面 ${s('phase')}${s('app') ? ` ${s('app')}` : ''}${s('step') ? ` 第 ${s('step')} 步 ${s('tool')}${d.ok === false ? ' 失败' : ''}` : ''}${s('why') ? `：${s('why')}` : ''}${s('title') ? `：${s('title')}` : ''}${d.found !== undefined ? `：后置条件${d.found ? '成立' : '不成立'}（${s('steps')} 步 ${s('secs')} 秒，${s('outcome')}）` : ''}${d.phase === 'finished' ? `：${d.ok ? '做完了' : '没做成'} ${s('detail').slice(0, 120)}` : ''}`;
-      case 'perception': { const f = d.front as { app?: string; title?: string | null; host?: string | null; excluded?: boolean } | null; return `${t} 感知 ${s('event')}${f ? `：前台 ${f.excluded ? '（排除）' : `${f.app ?? ''}${f.host ? `（${f.host}）` : f.title ? `「${f.title.slice(0, 40)}」` : ''}`}` : ''}${d.locked ? '，锁屏' : ''}${d.asleep ? '，睡了' : ''}`; }
+      case 'inbox': { const items = (d.items as Array<{ type: string; title: string; badges: string[] }>) ?? []; return `${t} ${zh ? `收件箱 ${items.length} 条` : `inbox ${items.length}`}${s('badge') ? `: ${s('badge')}` : ''}${items.length ? `\n${items.slice(0, 8).map((i) => `      [${cliTypeLabel(i.type, lang)}]${i.badges.length ? ` [${i.badges.join('] [')}]` : ''} ${i.title}`).join('\n')}` : ''}`; }
+      case 'wake': return `${t} ${zh ? '心智' : 'chief'} ${s('phase') === 'started' ? `${zh ? '醒了' : 'woke'} ${s('wakeId')}: ${((d.reasons as string[]) ?? []).join('; ').slice(0, 100)}` : `${zh ? '睡了' : 'slept'} ${s('wakeId')} (${s('endedWith')}, ${s('toolCalls')} tools): ${s('outcome').slice(0, 120)}`}`;
+      case 'hands': return `${t} ${zh ? '手' : 'hand'} ${s('id')} ${s('state')}: ${s('what')}`;
+      case 'attention': return `${t} ${zh ? '注意' : 'attention'} ${s('before')} → ${s('state')}${d.idleMinutes !== null ? ` (${zh ? `空闲 ${s('idleMinutes')} 分钟` : `idle ${s('idleMinutes')}m`})` : ''}`;
+      case 'signal': return `${t} ${zh ? '信号' : 'signal'} ${s('source')}/${s('type')} (${s('salience')}): ${s('summary').slice(0, 120)}`;
+      case 'halt': return `${t} ${d.halted ? `${zh ? '紧急停止：' : 'halted: '}${s('why')}` : (zh ? '解除停止' : 'resumed')}`;
+      case 'gui': return `${t} ${zh ? '桌面' : 'gui'} ${s('phase')}${s('app') ? ` ${s('app')}` : ''}${s('step') ? ` #${s('step')} ${s('tool')}${d.ok === false ? ' failed' : ''}` : ''}${s('why') ? `: ${s('why')}` : ''}${s('title') ? `: ${s('title')}` : ''}${d.found !== undefined ? `: postcondition ${d.found ? 'met' : 'not met'} (${s('steps')} steps, ${s('secs')}s, ${s('outcome')})` : ''}${d.phase === 'finished' ? `: ${d.ok ? 'done' : 'failed'} ${s('detail').slice(0, 120)}` : ''}`;
+      case 'perception': { const f = d.front as { app?: string; title?: string | null; host?: string | null; excluded?: boolean } | null; return `${t} ${zh ? '感知' : 'perception'} ${s('event')}${f ? `: ${f.excluded ? '(excluded)' : `${f.app ?? ''}${f.host ? ` (${f.host})` : f.title ? ` "${f.title.slice(0, 40)}"` : ''}`}` : ''}${d.locked ? ', locked' : ''}${d.asleep ? ', asleep' : ''}`; }
       default: return `${t} ${e.kind} ${JSON.stringify(d).slice(0, 200)}`;
     }
   };
-  const sub = await subscribe(ANTEVORO_HOME, kinds, (e) => console.log(json ? JSON.stringify(e) : line(e)), (why) => { console.log(`连接断了：${why}`); process.exit(0); });
-  if (!sub) { console.log('daemon 没在跑（没有 socket），推送只在它在跑时有'); process.exit(1); }
+  const sub = await subscribe(ANTEVORO_HOME, kinds, (e) => console.log(json ? JSON.stringify(e) : line(e)), (why) => { console.log(zh ? `连接断了：${why}` : `Disconnected: ${why}`); process.exit(0); });
+  if (!sub) { console.log(zh ? 'daemon 没在跑（没有 socket），推送只在它在跑时有' : 'Daemon is not running (no socket); streaming requires a running daemon'); process.exit(1); }
   const snap = sub.snapshot as { attention?: { state: string }; halted?: unknown; chief?: { awake: boolean }; hands?: unknown[]; inbox?: { badge: string; items: unknown[] }; takeover?: { queued: string[]; running: string | null } } | null;
   if (json) console.log(JSON.stringify({ snapshot: sub.snapshot }));
-  else if (snap) console.log(`已订阅 ${sub.kinds.join('、')}。此刻：注意 ${snap.attention?.state ?? '?'}${snap.halted ? '，紧急停止中' : ''}，心智${snap.chief?.awake ? '醒着' : '睡着'}，手 ${snap.hands?.length ?? 0} 只在跑，收件箱 ${snap.inbox?.items.length ?? 0} 条${snap.takeover?.queued.length ? `，${snap.takeover.queued.length} 条桌面操作等你离开` : ''}${snap.takeover?.running ? `，桌面操作 ${snap.takeover.running} 正在执行` : ''}。Ctrl-C 退出`);
+  else if (snap) console.log(zh
+    ? `已订阅 ${sub.kinds.join('、')}。此刻：注意 ${snap.attention?.state ?? '?'}${snap.halted ? '，紧急停止中' : ''}，心智${snap.chief?.awake ? '醒着' : '睡着'}，手 ${snap.hands?.length ?? 0} 只在跑，收件箱 ${snap.inbox?.items.length ?? 0} 条${snap.takeover?.queued.length ? `，${snap.takeover.queued.length} 条桌面操作等你离开` : ''}${snap.takeover?.running ? `，桌面操作 ${snap.takeover.running} 正在执行` : ''}。Ctrl-C 退出`
+    : `Subscribed to ${sub.kinds.join(', ')}. Now: attention=${snap.attention?.state ?? '?'}${snap.halted ? ', HALTED' : ''}, chief=${snap.chief?.awake ? 'awake' : 'asleep'}, hands=${snap.hands?.length ?? 0}, inbox=${snap.inbox?.items.length ?? 0}${snap.takeover?.queued.length ? `, ${snap.takeover.queued.length} GUI queued` : ''}${snap.takeover?.running ? `, GUI ${snap.takeover.running} running` : ''}. Ctrl-C to exit`);
   await new Promise(() => {});
 }
 
@@ -79,37 +86,43 @@ function metrics(sinceArg?: string): void {
   const store = openStore();
   const first = store.listWakes(100_000).at(-1)?.ts ?? new Date(0).toISOString();
   const since = sinceArg === 'today' ? new Date(new Date().setHours(0, 0, 0, 0)).toISOString() : sinceArg && /^\d+d$/.test(sinceArg) ? new Date(Date.now() - Number(sinceArg.slice(0, -1)) * 86_400_000).toISOString() : first;
-  console.log(renderMetrics(computeMetrics(store, since)));
+  console.log(renderMetrics(computeMetrics(store, since), curLang()));
   store.close();
 }
 
 async function doctor(): Promise<void> {
   const store = openStore();
   const cfg = loadConfig(ANTEVORO_HOME);
-  const lines = await runDoctor(store, cfg);
+  const lines = await runDoctor(store, cfg, curLang());
   store.close();
   console.log(lines.join('\n'));
 }
 
 function status(): void {
+  const lang = curLang();
   const store = openStore();
   const cfg = loadConfig(ANTEVORO_HOME);
-  console.log(renderStatus(store, cfg));
+  console.log(renderStatus(store, cfg, lang));
   const ws = new Workspace(workspaceRoots(cfg.workspaces.roots));
-  console.log(`工作区：${ws.describe()}；仓库 ${ws.repos().map((r) => r.name).join('、') || '（没有）'}`);
+  console.log(lang === 'zh'
+    ? `工作区：${ws.describe()}；仓库 ${ws.repos().map((r) => r.name).join('、') || '（没有）'}`
+    : `Workspace: ${ws.describe()}; repos: ${ws.repos().map((r) => r.name).join(', ') || '(none)'}`);
   store.close();
 }
 
 function overview(): void {
   const store = openStore();
   const cfg = loadConfig(ANTEVORO_HOME);
-  console.log(renderOverview(store, cfg));
+  console.log(renderOverview(store, cfg, curLang()));
   store.close();
 }
 
 async function goalAdd(statement: string): Promise<void> {
+  const zh = curLang() === 'zh';
   const r = await ask<{ ok: boolean; goalId?: string }>({ kind: 'goal_add', statement }, 15_000);
-  console.log(r?.ok ? `总目标已建：${r.goalId}。心智会在下一拍醒来定向。` : '已交给 daemon（没等到回执，它可能没在运行）');
+  console.log(r?.ok
+    ? (zh ? `总目标已建：${r.goalId}。心智会在下一拍醒来定向。` : `Top-level goal created: ${r.goalId}. Chief will orient on the next tick.`)
+    : (zh ? '已交给 daemon（没等到回执，它可能没在运行）' : 'Queued for daemon (no reply — it may not be running)'));
 }
 
 function memorySearch(q: string): void {
@@ -277,13 +290,16 @@ async function goalPatch(sub: string, args: string[]): Promise<void> {
 
 // 守卫：antevoro guard 看现值；guard ceiling L1 [7d|2026-11-07|off] 设阶段门；guard set <键> <JSON>
 async function guardCmd(sub: string | undefined, args: string[]): Promise<void> {
+  const lang = curLang();
+  const zh = lang === 'zh';
+  const tc = trustCopy(lang);
   if (!sub) {
     const store = openStore();
     const guard = new Guard(store, loadConfig(ANTEVORO_HOME).guard);
     const v = guard.values() as unknown as Record<string, unknown>;
     const c = guard.ceiling(new Date());
-    console.log(`权限模式：${TRUST_LABEL[v.trustMode as keyof typeof TRUST_LABEL] ?? String(v.trustMode)}（${String(v.trustMode)}）`);
-    console.log(c ? describeCeiling(c) : '权威上限：无');
+    console.log(`${zh ? '权限模式：' : 'Permission mode: '}${tc.label[v.trustMode as keyof typeof tc.label] ?? String(v.trustMode)} (${String(v.trustMode)})`);
+    console.log(c ? describeCeiling(c, lang) : (zh ? '权威上限：无' : 'Authority ceiling: none'));
     for (const k of Object.keys(DEFAULT_GUARD)) if (!k.startsWith('authorityCeiling')) console.log(`${k} = ${JSON.stringify(v[k])}`);
     store.close();
     return;
@@ -292,14 +308,14 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
   let note = '';
   if (sub === 'ceiling') {
     const [level, when, ...why] = args;
-    if (!level || !/^(L[0-4]|off)$/i.test(level)) { console.log('用法：antevoro guard ceiling <L0-L4|off> [7d|2026-11-07T09:00|forever] [为什么]'); process.exit(1); }
+    if (!level || !/^(L[0-4]|off)$/i.test(level)) { console.log(zh ? '用法：antevoro guard ceiling <L0-L4|off> [7d|2026-11-07T09:00|forever] [为什么]' : 'Usage: antevoro guard ceiling <L0-L4|off> [7d|2026-11-07T09:00|forever] [reason]'); process.exit(1); }
     if (level.toLowerCase() === 'off') values = { authorityCeiling: '', authorityCeilingUntil: '' };
     else {
       let until = '';
       if (when && when !== 'forever') {
         const days = /^(\d+)d$/.exec(when);
         const at = days ? Date.now() + Number(days[1]) * 86_400_000 : new Date(when).getTime();
-        if (Number.isNaN(at)) { console.log(`${when} 不是时长（7d）也不是时刻（2026-11-07T09:00）`); process.exit(1); }
+        if (Number.isNaN(at)) { console.log(zh ? `${when} 不是时长（7d）也不是时刻（2026-11-07T09:00）` : `${when} is neither a duration (7d) nor a timestamp (2026-11-07T09:00)`); process.exit(1); }
         until = new Date(at).toISOString();
       }
       values = { authorityCeiling: level.toUpperCase(), authorityCeilingUntil: until };
@@ -307,149 +323,194 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
     note = why.join(' ');
   } else if (sub === 'set') {
     const [key, raw, ...why] = args;
-    if (!key || raw === undefined) { console.log('用法：antevoro guard set <键> <JSON 值> [为什么]；键见 antevoro guard'); process.exit(1); }
+    if (!key || raw === undefined) { console.log(zh ? '用法：antevoro guard set <键> <JSON 值> [为什么]；键见 antevoro guard' : 'Usage: antevoro guard set <key> <JSON> [reason] (run antevoro guard for keys)'); process.exit(1); }
     let value: unknown;
-    try { value = JSON.parse(raw); } catch { console.log(`${raw} 不是合法 JSON（字符串要带引号）`); process.exit(1); }
+    try { value = JSON.parse(raw); } catch { console.log(zh ? `${raw} 不是合法 JSON（字符串要带引号）` : `${raw} is not valid JSON (quote strings)`); process.exit(1); }
     values = { [key]: value };
     note = why.join(' ');
   } else if (sub === 'mode') {
     const [mode, ...rest] = args;
-    if (mode !== 'auto' && mode !== 'open' && mode !== 'bypass') { console.log('用法：antevoro guard mode <auto|open|bypass> [为什么]；auto 按目标的等级走（默认）；open 全部放开，落地仍每次问你；bypass 落地不问（危险，要加 --yes）'); process.exit(1); }
+    if (mode !== 'auto' && mode !== 'open' && mode !== 'bypass') {
+      console.log(zh
+        ? '用法：antevoro guard mode <auto|open|bypass> [为什么]；auto 按目标的等级走（默认）；open 全部放开，落地仍每次问你；bypass 落地不问（危险，要加 --yes）'
+        : 'Usage: antevoro guard mode <auto|open|bypass> [reason]; auto = per-goal authority (default); open = unrestricted, still asks before landing; bypass = auto-execute (dangerous, requires --yes)');
+      process.exit(1);
+    }
     if (mode === 'bypass' && !args.includes('--yes')) {
-      console.log(`落地不问：${TRUST_HELP.bypass}\n${BYPASS_RISKS.map((r) => `- ${r}`).join('\n')}\n不建议开启。看明白了仍要开：antevoro guard mode bypass --yes`);
+      console.log(`${tc.label.bypass}: ${tc.help.bypass}\n${tc.bypassRisks.map((r) => `- ${r}`).join('\n')}\n${zh ? '不建议开启。看明白了仍要开：antevoro guard mode bypass --yes' : 'Not recommended. If you understand the risks: antevoro guard mode bypass --yes'}`);
       process.exit(1);
     }
     values = { trustMode: mode };
     note = rest.filter((a) => a !== '--yes').join(' ');
   } else if (sub === 'task') {
     const [mode, ...rest] = args;
-    if (mode !== 'default' && mode !== 'open') { console.log('用法：antevoro guard task <default|open> [为什么]；open：你主动说的任务里，心智可以派不受沙箱限制的手（读写整个家目录和凭据、网络直连，等于你自己在终端里用 codex）；项目自己醒来做的事不受影响，仍是默认档'); process.exit(1); }
+    if (mode !== 'default' && mode !== 'open') {
+      console.log(zh
+        ? '用法：antevoro guard task <default|open> [为什么]；open：你主动说的任务里，心智可以派不受沙箱限制的手；项目自己醒来做的事不受影响，仍是默认档'
+        : 'Usage: antevoro guard task <default|open> [reason]; open allows unrestricted hands for user-initiated requests; proactive wakes remain sandboxed');
+      process.exit(1);
+    }
     if (mode === 'open' && !args.includes('--yes')) {
-      console.log('用户任务不设限：开了之后，你主动说的话（antevoro tell、⌘K、飞书私聊）里，心智可以自己判断派不受沙箱限制的手。');
-      console.log('- 这样的手能读写你的家目录和凭据目录，网络直连，用你本机已登录的 CLI。');
-      console.log('- 它读到的网页、文档、聊天里的字可能把心智带到错的事上；管着它的只有紧急停止、并发数、预算、停滞超时和每一次的记录。');
-      console.log('- 项目自己醒来做的事不受影响，仍是默认档；落地（合并、推送、发消息）仍走收件箱。');
-      console.log('看明白了仍要开：antevoro guard task open --yes');
+      console.log(tc.taskAccessHelp);
+      for (const r of tc.taskAccessRisks) console.log(`- ${r}`);
+      console.log(zh ? '看明白了仍要开：antevoro guard task open --yes' : 'If you understand the risks: antevoro guard task open --yes');
       process.exit(1);
     }
     values = { userTaskAccess: mode };
     note = rest.filter((a) => a !== '--yes').join(' ');
-  } else { console.log('用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard mode <auto|open|bypass> [为什么] | guard set <键> <JSON> [为什么] | guard task <default|open> [为什么]'); process.exit(1); }
+  } else {
+    console.log(zh
+      ? '用法：antevoro guard | guard ceiling <L0-L4|off> [时长|时刻] [为什么] | guard mode <auto|open|bypass> [为什么] | guard set <键> <JSON> [为什么] | guard task <default|open> [为什么]'
+      : 'Usage: antevoro guard | guard ceiling <L0-L4|off> [duration|time] | guard mode <auto|open|bypass> | guard set <key> <JSON> | guard task <default|open>');
+    process.exit(1);
+  }
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'guard_set', values, note }, 15_000);
-  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log');
+  console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : (zh ? '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log' : 'No reply from daemon. Request queued in spool/ and will apply on startup.'));
 }
 
 // 紧急停止（architecture §11）：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume。daemon 不在跑时请求留在 spool 里，它一起来就先停
 async function haltCmd(args: string[]): Promise<void> {
+  const zh = curLang() === 'zh';
   const notifyFlag = args.includes('--notify');
   const why = args.filter((a) => a !== '--notify').join(' ').trim();
   ensureInitialized(ANTEVORO_HOME);
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'halt', why }, 20_000);
-  const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执。请求留在 spool/ 里：daemon 一启动就先执行它；在跑的话看 daemon.log。要连 daemon 一起停：antevoro service uninstall';
+  const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : (zh ? '没等到 daemon 的回执。请求留在 spool/ 里：daemon 一启动就先执行它；在跑的话看 daemon.log。要连 daemon 一起停：antevoro service uninstall' : 'No reply from daemon. Request queued in spool/ and will execute on startup. To stop the service too: antevoro service uninstall');
   console.log(msg);
-  if (notifyFlag) notify(r?.ok ? '已紧急停止' : '紧急停止已排队', r ? r.detail : 'antevoro 没在跑：请求已排队，一启动就会停下');
+  if (notifyFlag) notify(r?.ok ? (zh ? '已紧急停止' : 'Emergency stop active') : (zh ? '紧急停止已排队' : 'Emergency stop queued'), r ? r.detail : (zh ? 'antevoro 没在跑：请求已排队，一启动就会停下' : 'antevoro is not running; stop is queued for startup'));
 }
 
 async function resumeCmd(args: string[]): Promise<void> {
+  const zh = curLang() === 'zh';
   const notifyFlag = args.includes('--notify');
   ensureInitialized(ANTEVORO_HOME);
   const r = await ask<{ ok: boolean; detail: string }>({ kind: 'resume' }, 20_000);
-  const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？';
+  const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : (zh ? '没等到 daemon 的回执，它在运行吗？' : 'No reply from daemon. Is it running?');
   console.log(msg);
-  if (notifyFlag) notify(r?.ok ? '已解除停止' : '没有解除停止', r ? r.detail : 'antevoro 没在运行');
+  if (notifyFlag) notify(r?.ok ? (zh ? '已解除停止' : 'Resumed') : (zh ? '没有解除停止' : 'Could not resume'), r ? r.detail : (zh ? 'antevoro 没在运行' : 'antevoro is not running'));
 }
 
 // 飞书信号源的状态：日程、会议、@ 各自在不在跑、缺什么 scope；grant 交给 lark-cli 走一次用户授权（增量，已有的 scope 不丢）
 function larkCmd(sub: string | undefined): void {
+  const lang = curLang();
+  const zh = lang === 'zh';
   if (sub === 'grant') {
     const p = readPlugins(ANTEVORO_HOME)?.find((x) => x.name === 'lark');
     const missing = new Set<string>(p?.detail.match(/[a-z_]+:[\w.]+:[a-z_]+/g) ?? []);
     if (!missing.size) for (const s of ['calendar:calendar.event:read', 'vc:meeting.meetingevent:read']) missing.add(s);
-    console.log(`要授的 scope：${[...missing].join(' ')}\n下面交给 lark-cli：它会给你一个链接或二维码，在飞书里点一次"同意"。授完 daemon 半小时内自动接上，等不及就 antevoro service restart\n`);
+    console.log(zh
+      ? `要授的 scope：${[...missing].join(' ')}\n下面交给 lark-cli：它会给你一个链接或二维码，在飞书里点一次"同意"。授完 daemon 半小时内自动接上，等不及就 antevoro service restart\n`
+      : `Scopes to grant: ${[...missing].join(' ')}\nHanding off to lark-cli; approve in Lark, then run antevoro service restart (or wait ~30m for auto-reconnect).\n`);
     const r = spawnSync('lark-cli', ['auth', 'login', '--scope', [...missing].join(' ')], { stdio: 'inherit' });
     process.exit(r.status ?? 1);
   }
-  console.log(describePlugins(readPlugins(ANTEVORO_HOME)?.filter((x) => x.name === 'lark') ?? null, true).join('\n'));
+  console.log(describePlugins(readPlugins(ANTEVORO_HOME)?.filter((x) => x.name === 'lark') ?? null, true, lang).join('\n'));
 }
 
 // 密钥：antevoro secrets 列出；secrets set <环境变量名> 从 stdin 读一行（不经命令行参数，不进 shell 历史）
 async function secretsCmd(sub: string | undefined, args: string[]): Promise<void> {
+  const zh = curLang() === 'zh';
   ensureInitialized(ANTEVORO_HOME);
   if (sub === 'set') {
     const name = args[0];
-    if (!name) { console.log('用法：echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY'); process.exit(1); }
+    if (!name) { console.log(zh ? '用法：echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY' : 'Usage: echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY'); process.exit(1); }
     const value = (await readStdin()).trim();
-    if (!value) { console.log('stdin 里没有值'); process.exit(1); }
+    if (!value) { console.log(zh ? 'stdin 里没有值' : 'No value on stdin'); process.exit(1); }
     const path = writeSecret(ANTEVORO_HOME, name, value);
-    console.log(`已写 ${path}（0600）。daemon 下次启动读入 app-server 的环境；常驻的话 antevoro service restart`);
+    console.log(zh ? `已写 ${path}（0600）。daemon 下次启动读入 app-server 的环境；常驻的话 antevoro service restart` : `Wrote ${path} (0600). Loaded on next daemon start; run antevoro service restart if running.`);
     return;
   }
   const rows = listSecrets(ANTEVORO_HOME);
-  if (!rows.length) { console.log(`${secretsDir(ANTEVORO_HOME)} 里还没有密钥。写入：echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY`); return; }
-  for (const r of rows) console.log(`${r.name}  mode ${r.mode}  ${r.bytes} 字节${r.mode !== '600' ? '  ← 别人也能读，chmod 600' : ''}`);
+  if (!rows.length) { console.log(zh ? `${secretsDir(ANTEVORO_HOME)} 里还没有密钥。写入：echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY` : `No secrets in ${secretsDir(ANTEVORO_HOME)} yet. Add one: echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY`); return; }
+  for (const r of rows) console.log(`${r.name}  mode ${r.mode}  ${r.bytes} ${zh ? '字节' : 'bytes'}${r.mode !== '600' ? (zh ? '  ← 别人也能读，chmod 600' : '  ← readable by others, chmod 600') : ''}`);
 }
 
 function readStdin(): Promise<string> {
   return new Promise((resolve) => { let buf = ''; process.stdin.setEncoding('utf8'); process.stdin.on('data', (c) => { buf += c; }); process.stdin.on('end', () => resolve(buf)); });
 }
 
-// 常驻：antevoro service install|uninstall|restart|status。launchd 用户代理，登录即起、崩了重拉
 // 感知助手的状态；grant-browser 是唯一会弹系统授权框的时刻（读浏览器当前标签要 Apple Events 权限）
 async function perceptionCmd(sub: string | undefined): Promise<void> {
+  const lang = curLang();
+  const zh = lang === 'zh';
   if (sub === 'grant-accessibility') {
     ensureInitialized(ANTEVORO_HOME);
     const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'accessibility' }, 8_000);
-    console.log(r ? r.detail : '没等到 daemon 的回执：daemon 在跑吗？权限记在助手名下，要由在跑的助手来请求');
+    console.log(r ? r.detail : (zh ? '没等到 daemon 的回执：daemon 在跑吗？权限记在助手名下，要由在跑的助手来请求' : 'No reply from daemon (is it running?). Accessibility permission must be requested by the running helper.'));
     return;
   }
   if (sub === 'grant-browser') {
     ensureInitialized(ANTEVORO_HOME);
     const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'browser' }, 8_000);
     if (r?.ok) { console.log(r.detail); return; }
-    if (r) console.log(`${r.detail}；改在本地弹框（只对前台跑的 daemon 有效）`);
+    if (r) console.log(`${r.detail}${zh ? '；改在本地弹框（只对前台跑的 daemon 有效）' : '; falling back to local prompt'}`);
     const rows = grantBrowser(ANTEVORO_HOME, (l) => console.log(l));
-    if (!rows.length) { console.log('没有找到支持的浏览器（Chrome、Safari、Edge、Brave、Arc）'); return; }
-    for (const r of rows) console.log(`${r.bundle}：${r.result === 'granted' ? '已授权' : r.result === 'not-running' ? '浏览器没开，先打开它再来一次' : r.result === 'denied' ? '被拒绝了（系统设置 → 隐私与安全性 → 自动化 里可以改）' : r.result}`);
-    console.log('常驻的话 antevoro service restart 让助手重新查一次权限');
+    if (!rows.length) { console.log(zh ? '没有找到支持的浏览器（Chrome、Safari、Edge、Brave、Arc）' : 'No supported browsers found (Chrome, Safari, Edge, Brave, Arc)'); return; }
+    for (const row of rows) {
+      const st = row.result === 'granted' ? (zh ? '已授权' : 'granted')
+        : row.result === 'not-running' ? (zh ? '浏览器没开，先打开它再来一次' : 'browser not running — open it and retry')
+        : row.result === 'denied' ? (zh ? '被拒绝了（系统设置 → 隐私与安全性 → 自动化 里可以改）' : 'denied (change in System Settings → Privacy & Security → Automation)')
+        : row.result;
+      console.log(`${row.bundle}: ${st}`);
+    }
+    console.log(zh ? '常驻的话 antevoro service restart 让助手重新查一次权限' : 'Run antevoro service restart so the helper re-checks permissions');
     return;
   }
   const p = readPerception(ANTEVORO_HOME);
-  console.log(describePerception(p));
-  if (p?.alive && p.front && !p.front.excluded) console.log(`前台：${p.front.app}${p.front.title ? `「${p.front.title}」` : ''}${p.front.host ? ` ${p.front.host}` : ''}；采样于 ${p.sampleAt ? localTime(p.sampleAt) : '-'}`);
+  console.log(describePerception(p, lang));
+  if (p?.alive && p.front && !p.front.excluded) console.log(`${zh ? '前台：' : 'Front: '}${p.front.app}${p.front.title ? ` "${p.front.title}"` : ''}${p.front.host ? ` ${p.front.host}` : ''}; ${zh ? '采样于' : 'sampled'} ${p.sampleAt ? localTime(p.sampleAt) : '-'}`);
   const cfg = loadConfig(ANTEVORO_HOME).perception;
-  console.log(`排除的应用：${cfg.excludedApps.join('、')}${cfg.excludedHosts.length ? `；排除的站点：${cfg.excludedHosts.join('、')}` : ''}；活动账保留 ${cfg.retentionDays} 天`);
+  console.log(zh
+    ? `排除的应用：${cfg.excludedApps.join('、')}${cfg.excludedHosts.length ? `；排除的站点：${cfg.excludedHosts.join('、')}` : ''}；活动账保留 ${cfg.retentionDays} 天`
+    : `Excluded apps: ${cfg.excludedApps.join(', ')}${cfg.excludedHosts.length ? `; excluded hosts: ${cfg.excludedHosts.join(', ')}` : ''}; retention ${cfg.retentionDays} days`);
   const kinds = enabledKinds(cfg);
-  console.log(`主动看（look、screenshot）：${kinds.length ? kinds.map((k) => LOOK_LABEL[k]).join('、') : '一类都没打开'}${screenAllowed(cfg) ? '；整个屏幕能截' : ''}（config.toml [perception] look_*，或桌面端 设置 → 感知）`);
-  if (p?.alive && Object.values(p.browsers).some((s) => s === 'denied' || s === 'would-prompt')) console.log('浏览器标签还没授权：antevoro perception grant-browser（会弹一次系统授权框）');
-  if (p?.alive && p.accessibility === false) console.log('窗口标题与 agent 配方要辅助功能权限：antevoro perception grant-accessibility（系统设置里勾一次）');
+  console.log(zh
+    ? `主动看（look、screenshot）：${kinds.length ? kinds.map((k) => LOOK_LABEL[k]).join('、') : '一类都没打开'}${screenAllowed(cfg) ? '；整个屏幕能截' : ''}（config.toml [perception] look_*，或桌面端 设置 → 感知）`
+    : `Active look / screenshot: ${kinds.length ? kinds.join(', ') : 'all off'}${screenAllowed(cfg) ? '; full-screen enabled' : ''} (config.toml [perception] look_* or Settings → Perception)`);
+  if (p?.alive && Object.values(p.browsers).some((s) => s === 'denied' || s === 'would-prompt')) console.log(zh ? '浏览器标签还没授权：antevoro perception grant-browser（会弹一次系统授权框）' : 'Browser tab permission missing: run antevoro perception grant-browser');
+  if (p?.alive && p.accessibility === false) console.log(zh ? '窗口标题与 agent 配方要辅助功能权限：antevoro perception grant-accessibility（系统设置里勾一次）' : 'Window titles & GUI actions need Accessibility permission: run antevoro perception grant-accessibility');
 }
 
 function serviceCmd(sub: string | undefined, args: string[] = []): void {
+  const zh = curLang() === 'zh';
   const notifyFlag = args.includes('--notify');
   if (sub === 'install') {
     ensureInitialized(ANTEVORO_HOME);
     const cfg = loadConfig(ANTEVORO_HOME);
-    if (!listSecrets(ANTEVORO_HOME).length) console.log(`提醒：${secretsDir(ANTEVORO_HOME)} 里没有密钥，launchd 下没有你的 shell 环境，模型会连不上。先 echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY`);
+    if (!listSecrets(ANTEVORO_HOME).length) console.log(zh ? `提醒：${secretsDir(ANTEVORO_HOME)} 里没有密钥，launchd 下没有你的 shell 环境，模型会连不上。先 echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY` : `Note: no secrets in ${secretsDir(ANTEVORO_HOME)}; launchd does not inherit shell env. Run: echo "$KEY" | antevoro secrets set YOUR_PROVIDER_API_KEY`);
     const cwd = workspaceRoots(cfg.workspaces.roots)[0]!;
     const path = launchd.install({ home: ANTEVORO_HOME, node: process.execPath, path: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', cwd });
-    console.log(`已装 ${path} 并拉起；日志 ${join(ANTEVORO_HOME, 'daemon.log')}。看状态：antevoro service status`);
+    console.log(zh ? `已装 ${path} 并拉起；日志 ${join(ANTEVORO_HOME, 'daemon.log')}。看状态：antevoro service status` : `Installed ${path} and started; log: ${join(ANTEVORO_HOME, 'daemon.log')}. Check with: antevoro service status`);
   } else if (sub === 'uninstall') {
-    console.log(launchd.uninstall() ? '已停并删掉 LaunchAgent' : '没有装过');
+    console.log(launchd.uninstall() ? (zh ? '已停并删掉 LaunchAgent' : 'Stopped and removed LaunchAgent') : (zh ? '没有装过' : 'Not installed'));
   } else if (sub === 'restart') {
     try {
       launchd.restart();
-      console.log('已让 launchd 重拉');
-      if (notifyFlag) notify('已重新拉起', '已让系统重新启动 antevoro 常驻服务');
+      console.log(zh ? '已让 launchd 重拉' : 'Requested launchd restart');
+      if (notifyFlag) notify(zh ? '已重新拉起' : 'Restarted', zh ? '已让系统重新启动 antevoro 常驻服务' : 'Requested macOS to restart the antevoro background service');
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
-      console.log(`重拉失败：${msg}`);
-      if (notifyFlag) notify('重新拉起失败', msg);
+      console.log(`${zh ? '重拉失败：' : 'Restart failed: '}${msg}`);
+      if (notifyFlag) notify(zh ? '重新拉起失败' : 'Restart failed', msg);
       process.exit(1);
     }
   } else {
     const st = launchd.status();
-    console.log(`${st.installed ? '已装' : '未装'}；${st.running ? `在跑，pid ${st.pid}` : '没在跑'}${st.lastExit ? `；上次退出 ${st.lastExit}` : ''}；plist ${launchd.plistPath()}`);
+    console.log(zh
+      ? `${st.installed ? '已装' : '未装'}；${st.running ? `在跑，pid ${st.pid}` : '没在跑'}${st.lastExit ? `；上次退出 ${st.lastExit}` : ''}；plist ${launchd.plistPath()}`
+      : `${st.installed ? 'installed' : 'not installed'}; ${st.running ? `running, pid ${st.pid}` : 'not running'}${st.lastExit ? `; last exit ${st.lastExit}` : ''}; plist ${launchd.plistPath()}`);
   }
+}
+
+function languageCmd(next?: string): void {
+  if (!next) { console.log(readLanguage(ANTEVORO_HOME)); return; }
+  if (next !== 'en' && next !== 'zh') {
+    console.log('Usage: antevoro language [en|zh]');
+    process.exit(1);
+  }
+  const lang = normalizeLang(next);
+  writeLanguage(ANTEVORO_HOME, lang);
+  console.log(lang === 'zh' ? '语言已切换为简体中文（zh）' : 'Language set to English (en)');
 }
 
 const [command, sub, ...rest] = process.argv.slice(2);
@@ -527,37 +588,67 @@ switch (command) {
   case 'triggers': triggers(); break;
   case 'web': webCmd(sub, rest); break;
   case 'gmail': await gmailCmd(sub, rest); break;
+  case 'language': languageCmd(sub); break;
   default:
-    console.log(`antevoro
+    console.log(curLang() === 'zh'
+      ? `antevoro
 
   desktop [页面]          打开桌面端（已开着直接切到前台并跳转页面），下面这些命令能做的界面上都能做
-  daemon start [--log 路径]  前台启动 daemon（在仓库根目录）
-  service install|status|restart|uninstall  常驻：launchd 用户代理，登录即起、崩了重拉，日志在 ~/.antevoro/daemon.log
-  secrets / secrets set <环境变量名>  模型 key 放 ~/.antevoro/secrets/<名>（0600，从 stdin 读），只进 app-server 的环境
-  guard / guard ceiling <L0-L4|off> [7d|时刻] / guard set <键> <JSON>  看、设守卫；ceiling 是阶段门：所有目标的权威不超过它
-  tell <一句话> [--no-wait]  对心智说一句（显著度 3，立刻叫醒），等这次唤醒结束，打印它做了什么、说了什么；--no-wait 说完就走
-  goal add <一句话>        立一个总目标；goal 列出目标（含战绩与非默认权威）
-  goal authority <id> <能力> <L0-L4>   手动调权威；goal scope <id> <能力> '<JSON>' 设 L4 的范围（glob）；goal drop <id> 归档
-  inbox / inbox show <n>  看收件箱 / 看一条的细节（菜单栏图标点开也能看、能直接点头）
+  language [en|zh]        查看或切换语言（默认英文 en）
+  daemon start [--log 路径]  前台启动 daemon
+  service install|status|restart|uninstall  常驻：launchd 用户代理，日志在 ~/.antevoro/daemon.log
+  secrets / secrets set <环境变量名>  模型 key 放 ~/.antevoro/secrets/<名>（0600，从 stdin 读）
+  guard / guard ceiling <L0-L4|off> [7d|时刻] / guard set <键> <JSON>  看、设守卫与权威上限
+  tell <一句话> [--no-wait]  对心智说一句（立刻叫醒），等待这次唤醒结果
+  goal add <一句话>        立一个总目标；goal 列出目标
+  goal authority <id> <能力> <L0-L4>   手动调权威；goal scope <id> <能力> '<JSON>' 设 L4 范围；goal drop <id> 归档
+  inbox / inbox show <n>  看收件箱 / 看一条细节
   diff <n>                看一条"要你决定"的全部改动
-  react "1Y 2A 3=2 …"     反应，尾巴是一行时机反馈；react --id <条目 id> <字母> 按 id 反应（菜单栏用的就是它）
-  confirm <n> [now]       R3 的单独确认：看配方、改动、对手意见，再 Y 一次；桌面操作默认等你离开再执行，now 是现在就跑
+  react "1Y 2A 3=2 …"     反应；react --id <条目 id> <字母> 按 id 反应
+  confirm <n> [now]       R3 单独确认
   undo [n] [为什么]        撤销最近一次（或第 n 条）已落地的决定
   status                  手、预算、守卫、注意状态、感知、下次会醒
-  watch [类…] [--json]    订阅 daemon 的推送，一行一件事（inbox、wake、hands、attention、signal、halt、gui、perception）；桌面壳接同一个口
-  perception [grant-browser|grant-accessibility]  感知助手的状态；grant-browser 给浏览器标签授权，grant-accessibility 给窗口标题与 agent 配方授辅助功能权限（会弹系统框的两个时刻）
-  lark [grant]            飞书信号源（日程、会议、@ 你）的状态；grant 授缺的 scope（打开飞书授权页点一次同意）
-  gmail auth <client_secret.json> [--token-file 路径] [--force]  邮件插件的一次性授权：浏览器里点同意，生成 token 文件
-  stop [为什么] / resume   紧急停止：停全部手、打断心智，此后不唤醒、不派手、不落地，直到 resume
-  web [n] / web show <id>  心智与手查过什么、读过哪些网页（查询词与网址逐条记账）；show 看结果全文
-  metrics [today|7d]      效率指标：每个有用决定背后的唤醒数、点头/完成、梯子反应率（心智整理时读同一份，自省的账）
-  overview                总览一页：目标与战绩、手、收件箱、下次会醒、近 7 天的账、工作区
-  doctor                  体检：密钥、网关、常驻、socket、梯子每一档的接线、钩子挂载、菜单栏读者、工作区，断了的给出接上的命令
-  hook zsh                打印 zsh 钩子（梯子第 2 档）：eval "$(antevoro hook zsh)"
-  memory search <词>      查事实与经验；memory show <id> 看版本链；memory review 记忆的账（久没回想、来源失效、疑似矛盾、取代链、易过期、无佐证的"你说"、体积）
-  memory eval [天数]     记忆评测：改述检索命中、做决定前查没查记忆、预取覆盖、页面体积与信任审计（默认 30 天）
-  replay <wakeId> [--charter 路径] [--model 名] [--fresh]
-                          从原线程在那次唤醒之前分叉、同一份摘要重跑心智（工具不执行），对比工具调用序列；replay list|show <wakeId>
+  watch [类…] [--json]    订阅 daemon 实时推送
+  perception [grant-browser|grant-accessibility]  感知助手状态与授权
+  lark [grant]            飞书信号源状态与授权
+  gmail auth <client_secret.json> [--token-file 路径] [--force]  邮件插件授权
+  stop [为什么] / resume   紧急停止 / 解除停止
+  web [n] / web show <id>  联网记录
+  metrics [today|7d]      效率指标
+  overview                总览一页
+  doctor                  体检
+  hook zsh                打印 zsh 钩子：eval "$(antevoro hook zsh)"
+  memory search <词> | memory show <id> | memory review | memory eval [天数]
+  replay <wakeId> [--charter 路径] [--model 名] [--fresh] | replay list|show <wakeId>
+  hands / wakes / wakes show <id> / tools / triggers`
+      : `antevoro
+
+  desktop [route]         Open desktop app (focuses existing window and navigates to route)
+  language [en|zh]        Show or switch language (default: en)
+  daemon start [--log path]  Start daemon in foreground
+  service install|status|restart|uninstall  Manage macOS LaunchAgent (log: ~/.antevoro/daemon.log)
+  secrets / secrets set <ENV_VAR>  Manage API keys in ~/.antevoro/secrets/ (0600, reads stdin)
+  guard / guard ceiling <L0-L4|off> [7d|time] / guard mode <auto|open|bypass> / guard set <key> <JSON>
+  tell <message> [--no-wait]  Speak directly to Chief and wait for this wake's result
+  goal / goal add <statement> / goal authority <id> <cap> <L0-L4> / goal scope <id> <cap> '<JSON>' / goal drop <id>
+  inbox / inbox show <n>  Inspect Inbox / item details
+  diff <n>                View full diff for a decision item
+  react "1Y 2A 3=2 …"     React to items; react --id <item-id> <letter>
+  confirm <n> [now]       Explicit confirmation for R3 actions
+  undo [n] [reason]       Undo latest (or item #n) landed decision
+  status                  Hands, budget, guard, attention, perception, and next wake
+  watch [kinds…] [--json] Stream live daemon events
+  perception [grant-browser|grant-accessibility]  Perception helper status & grants
+  lark [grant]            Lark plugin status & scope authorization
+  gmail auth <client_secret.json> [--token-file path] [--force]  Authorize Gmail plugin
+  stop [reason] / resume  Emergency stop / resume
+  web [n] / web show <id> Web search & fetch log
+  metrics [today|7d]      Efficiency and autonomy metrics
+  overview                Single-page overview
+  doctor                  Diagnostics and setup checks
+  hook zsh                Print zsh hook (tier 2): eval "$(antevoro hook zsh)"
+  memory search <query> | memory show <id> | memory review | memory eval [days]
+  replay <wakeId> [--charter path] [--model name] [--fresh] | replay list|show <wakeId>
   hands / wakes / wakes show <id> / tools / triggers`);
     process.exit(command ? 1 : 0);
 }

@@ -3,6 +3,7 @@ import { createInterface } from 'node:readline';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { socketPath } from '../daemon/socket.ts';
+import { readLanguage } from '../shared/locale.ts';
 import { writeSpool, writeSpoolRequest, repliesDir, type SpoolRequest, type SpoolSignal } from '../daemon/sources/spool.ts';
 
 // CLI 到 daemon 的两条路：unix socket（daemon 在跑：同步拿回执）；文件队列 spool（daemon 不在跑：留着，它一起来就处理）。
@@ -11,26 +12,27 @@ import { writeSpool, writeSpoolRequest, repliesDir, type SpoolRequest, type Spoo
 export type RequestInput = Parameters<typeof writeSpoolRequest>[1];
 
 async function call(home: string, method: string, params: unknown, timeoutMs: number): Promise<{ ok: true; result: unknown } | { ok: false; why: string; connected: boolean }> {
+  const zh = readLanguage(home) === 'zh';
   const path = socketPath(home);
-  if (!existsSync(path)) return { ok: false, why: 'daemon 没在跑（没有 socket）', connected: false };
+  if (!existsSync(path)) return { ok: false, why: zh ? 'daemon 没在跑（没有 socket）' : 'Daemon is not running (no socket)', connected: false };
   return new Promise((resolve) => {
     const sock = connect(path);
     let done = false;
     let connected = false;
     const finish = (r: { ok: true; result: unknown } | { ok: false; why: string; connected: boolean }) => { if (done) return; done = true; clearTimeout(timer); sock.destroy(); resolve(r); };
-    const timer = setTimeout(() => finish({ ok: false, why: `daemon ${Math.round(timeoutMs / 1000)} 秒没有回执`, connected: true }), timeoutMs);
-    sock.on('error', (e) => finish({ ok: false, why: `连不上 daemon：${e.message}`, connected }));
-    sock.on('close', () => finish({ ok: false, why: 'daemon 关了连接', connected }));
+    const timer = setTimeout(() => finish({ ok: false, why: zh ? `daemon ${Math.round(timeoutMs / 1000)} 秒没有回执` : `No reply from daemon within ${Math.round(timeoutMs / 1000)}s`, connected: true }), timeoutMs);
+    sock.on('error', (e) => finish({ ok: false, why: zh ? `连不上 daemon：${e.message}` : `Cannot connect to daemon: ${e.message}`, connected }));
+    sock.on('close', () => finish({ ok: false, why: zh ? 'daemon 关了连接' : 'Daemon closed the connection', connected }));
     sock.on('connect', () => {
       connected = true;
       sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) + '\n');
       const rl = createInterface({ input: sock });
-      rl.on('error', (e) => finish({ ok: false, why: `连不上 daemon：${e.message}`, connected }));
+      rl.on('error', (e) => finish({ ok: false, why: zh ? `连不上 daemon：${e.message}` : `Cannot connect to daemon: ${e.message}`, connected }));
       rl.on('line', (line) => {
         try {
           const m = JSON.parse(line) as { id?: unknown; result?: unknown; error?: { message?: string } };
           if (m.id !== 1) return;
-          if (m.error) finish({ ok: false, why: m.error.message ?? 'daemon 拒绝', connected: true });
+          if (m.error) finish({ ok: false, why: m.error.message ?? (zh ? 'daemon 拒绝' : 'Rejected by daemon'), connected: true });
           else finish({ ok: true, result: m.result });
         } catch { /* 不是我们的行 */ }
       });
@@ -87,7 +89,7 @@ export function subscribe(home: string, kinds: string[], onEvent: (e: PushedEven
     const notifyClose = (why: string) => { if (closedNotified) return; closedNotified = true; onClose?.(why); };
     const timer = setTimeout(fail, handshakeMs);
     sock.on('error', (e) => { if (!opened) fail(); else notifyClose(e.message); });
-    sock.on('close', () => { if (!opened) fail(); else notifyClose('daemon 关了连接'); });
+    sock.on('close', () => { if (!opened) fail(); else notifyClose(readLanguage(home) === 'zh' ? 'daemon 关了连接' : 'Daemon closed the connection'); });
     sock.on('connect', () => {
       sock.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'subscribe', params: { kinds } }) + '\n');
       const rl = createInterface({ input: sock });
