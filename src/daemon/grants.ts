@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, resolve, sep } from 'node:path';
 import type { HandPermissions } from '../codex/permissions.ts';
 import type { HandGrant } from '../shared/types.ts';
+import type { Lang } from '../shared/lang.ts';
 
 // 一次放行：手被权限挡住时，用户点头放开的那几项。只对这只手的这一次任务生效，手处置掉就没了；碰到凭据目录的另算（R3，要单独 confirm）
 
@@ -53,5 +54,7 @@ export function applyGrants(base: HandPermissions, grants: HandGrant[] | null | 
   return { ...base, writeRoots, denyPaths, readAllow: readAllow.length ? readAllow : undefined, network };
 }
 
-export const describeGrants = (gs: HandGrant[]): string =>
-  gs.map((g) => (g.mode === 'network' ? '开网（经沙箱代理，公网域名）' : g.mode === 'write' ? `可写 ${g.path}` : `可读 ${g.path}`)).join('；');
+export const describeGrants = (gs: HandGrant[], lang: Lang = 'en'): string =>
+  lang === 'zh'
+    ? gs.map((g) => (g.mode === 'network' ? '开网（经沙箱代理，公网域名）' : g.mode === 'write' ? `可写 ${g.path}` : `可读 ${g.path}`)).join('；')
+    : gs.map((g) => (g.mode === 'network' ? 'network (via sandbox proxy, public domains)' : g.mode === 'write' ? `write ${g.path}` : `read ${g.path}`)).join('; ');

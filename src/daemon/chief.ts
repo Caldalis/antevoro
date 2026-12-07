@@ -26,6 +26,9 @@ import type { WebPort } from './web/index.ts';
 import type { LookPort } from './look.ts';
 import type { ObservePort } from './observe.ts';
 import type { DocsPort, PluginsPort } from './tools/types.ts';
+import type { Lang } from '../shared/lang.ts';
+import { readLanguage } from '../shared/locale.ts';
+import { charterSource, isBundledChiefCharter, languageDirective } from './init.ts';
 
 // 心智（architecture-v3 §5）：一条持久的 app-server 线程，带一套工具（tools/index.ts）。一次唤醒就是一个 turn。
 // 醒着时新消息直接递进去；每日整理后换新线程（D51）；线程只是缓存，真相在库里。
@@ -78,6 +81,7 @@ export class Chief extends EventEmitter {
   private lostThreadId: string | null = null;   // systemError 之后那条线程：它后面的错误消息还要记下来
   private active: ActiveWake | null = null;
   private pendingRebuilt = false;
+  private lastWakeLang: Lang | null = null;
   private meter = new TokenMeter();
 
   constructor(deps: ChiefDeps) {
@@ -97,25 +101,37 @@ export class Chief extends EventEmitter {
   }
   get activeWakeId(): string | null { return this.active?.wakeId ?? null; }
 
-  private charter(): string { return readFileSync(this.d.charterPath, 'utf8'); }
+  private lang(): Lang { return readLanguage(this.d.config.home); }
+
+  private charter(lang = this.lang()): string {
+    if (existsSync(this.d.charterPath)) {
+      const raw = readFileSync(this.d.charterPath, 'utf8');
+      if (!isBundledChiefCharter(raw)) return raw + languageDirective(lang);
+    }
+    return readFileSync(charterSource('chief', lang), 'utf8') + languageDirective(lang);
+  }
   private toolsHash(): string { return chiefToolsHash(); }
 
-  // 没有默认模型：用户没填就醒不来，这里给的是能照着做的指引，不是一次性报错
   private requireModel(): void {
     if (modelReady(this.d.config.models.chief)) return;
-    throw new Error(`模型还没配置：在 设置 → 模型 里填 chief 的模型名和提供方（或写 ${this.d.config.home}/config.toml 的 [models.chief]；提供方在 codex/config.toml 里定义）`);
+    const msg = this.lang() === 'zh'
+      ? `模型还没配置：在 设置 → 模型 里填 chief 的模型名和提供方（或写 ${this.d.config.home}/config.toml 的 [models.chief]；提供方在 codex/config.toml 里定义）`
+      : `Model not configured: set the chief model and provider in Settings -> Models (or [models.chief] in ${this.d.config.home}/config.toml; define providers in codex/config.toml)`;
+    throw new Error(msg);
   }
 
   // 启动或恢复线程。工具清单变了就换新线程：工具随线程持久化，旧线程不知道新工具。
   async ensureThread(): Promise<void> {
     this.requireModel();
+    const lang = this.lang();
     const saved = this.d.store.getChief('thread_id');
     const savedTools = this.d.store.getChief('tools_hash');
     const lost = this.d.store.getChief('thread_lost');
     if (saved && savedTools === this.toolsHash()) {
       try {
-        await this.d.appServer.threadResume({ threadId: saved, excludeTurns: true, developerInstructions: this.charter(), ...this.perms() });
+        await this.d.appServer.threadResume({ threadId: saved, excludeTurns: true, developerInstructions: this.charter(lang), ...this.perms() });
         this.threadId = saved;
+        this.lastWakeLang = lang;
         this.d.log(`[chief] resumed thread ${saved}`);
         return;
       } catch (e) {
@@ -131,13 +147,15 @@ export class Chief extends EventEmitter {
   private perms() { return readOnlyThread('chief', this.d.workspace.repos().map((r) => r.path)); }
 
   private async startFresh(why: string): Promise<void> {
+    const lang = this.lang();
     const r = await this.d.appServer.threadStart({
       model: this.d.config.models.chief.model, modelProvider: this.d.config.models.chief.provider,
       cwd: this.d.memoryDir, approvalPolicy: 'never', ephemeral: false, ...this.perms(),
-      developerInstructions: this.charter(), dynamicTools: CHIEF_TOOL_SPECS,
+      developerInstructions: this.charter(lang), dynamicTools: CHIEF_TOOL_SPECS,
     });
     const previous = this.threadId ?? this.d.store.getChief('thread_lost');
     this.threadId = r.thread.id;
+    this.lastWakeLang = lang;
     this.lostThreadId = null;
     this.d.store.setChief('thread_id', r.thread.id);
     this.d.store.setChief('thread_lost', null);
@@ -154,11 +172,18 @@ export class Chief extends EventEmitter {
     this.requireModel();
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
+    const lang = this.lang();
+    const langNotice = this.lastWakeLang && this.lastWakeLang !== lang
+      ? (lang === 'zh'
+        ? '[用户已将界面语言切换为简体中文，请使用简体中文撰写所有面向用户的内容。]\n\n'
+        : '[The user switched the interface language to English. Write all user-facing text in English.]\n\n')
+      : '';
+    this.lastWakeLang = lang;
     if (this.active) {
       // 醒着时递进来的是用户的话：只有这一轮（这个 turn）算用户主动，同一次唤醒里别的 turn 各按各的来源
       this.active.transcript?.input(input.reasons);
       const hint = input.flags.userInitiated && this.d.guard.values().userTaskAccess === 'open' ? '\n\n用户任务不设限已开：上面有用户主动说的话，这一轮算用户主动，你可以自己判断要不要派不设限的手（dispatch_hand 的 access=open）。只在默认档做不到、而他要的事确实需要时才用。' : '';
-      const text = `## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}${input.framing?.length ? `\n\n## 醒来的现场\n${input.framing.join('\n')}` : ''}`;
+      const text = `${langNotice}## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}${input.framing?.length ? `\n\n## 醒来的现场\n${input.framing.join('\n')}` : ''}`;
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: text + hint, text_elements: [] }] });
       if (this.active) {
         if (r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
@@ -188,7 +213,7 @@ export class Chief extends EventEmitter {
     transcript.start({ reasons: input.reasons, flags: flags as unknown as Record<string, unknown> });
     this.active = { wakeId, turnId: null, turnOrigins: new Map(), ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [], transcript };
     try {
-      const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
+      const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: langNotice + digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
       this.active.turnId = r.turn.id;
       this.active.turnOrigins.set(r.turn.id, flags.userInitiated ? 'user' : 'self');
       this.d.store.setWakeTurn(wakeId, this.threadId!, r.turn.id, this.toolsHash());

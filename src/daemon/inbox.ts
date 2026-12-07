@@ -4,6 +4,7 @@ import type { Guard } from './guard.ts';
 import type { InboxPort } from './tools/types.ts';
 import { FIXED_OPTIONS, isFixedOption, splitOption } from '../shared/options.ts';
 import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../shared/types.ts';
+import type { Lang } from '../shared/lang.ts';
 import { BADGE_BYPASS } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
 import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, validateAgent, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
@@ -44,6 +45,7 @@ export interface InboxDeps {
   accessibility?: () => boolean | null;                  // 感知助手有没有辅助功能权限（agent 配方要）
   onChange?: (badge: string, counts: Record<string, number>) => void;   // 徽章变了：推给订阅的壳
   cli?: string;                                          // 菜单栏里的动作调哪个可执行文件
+  lang?: () => Lang;
 }
 
 export const IGNORED_AFTER_MS = 24 * 3_600_000;   // 用户看到之后这么久都没反应，撤掉时算一次"被无视"，进战绩
@@ -56,7 +58,7 @@ export class Inbox implements InboxPort {
   readonly delivery: Delivery;
   constructor(deps: InboxDeps) {
     this.d = deps;
-    this.delivery = new Delivery({ store: deps.store, guard: deps.guard, attention: deps.attention, stateDir: deps.stateDir, nudger: deps.nudger ?? null, halted: deps.halted, cli: deps.cli, onChange: deps.onChange });
+    this.delivery = new Delivery({ store: deps.store, guard: deps.guard, attention: deps.attention, stateDir: deps.stateDir, nudger: deps.nudger ?? null, halted: deps.halted, cli: deps.cli, lang: deps.lang, onChange: deps.onChange });
   }
 
   async publish(input: Parameters<InboxPort['publish']>[0]) {

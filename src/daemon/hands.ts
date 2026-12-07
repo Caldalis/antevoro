@@ -28,6 +28,8 @@ import type { Events } from './events.ts';
 import type { WebPort } from './web/index.ts';
 import type { ToolResult } from './tools/types.ts';
 import { SEARCH_SPEC, FETCH_SPEC } from './tools/web.ts';
+import { readLanguage } from '../shared/locale.ts';
+import { HAND_CHARTER_SOURCE, charterSource, languageDirective } from './init.ts';
 
 // 手（architecture-v3 §6）：心智下发的目标，不是步骤。每只手一条 app-server 线程、一个 worktree，异步，完成即信号。
 // 同一目标之前的手的报告写进任务提示，所以它记得试过什么（fresh_thread 的手不带：投机的几种做法互不读对方）；线程不跨手复用（resume 换权限档未验证，宁可多起一条线程）。
@@ -69,6 +71,12 @@ export class HandManager implements HandsPort {
   private lastActivity = new Map<string, number>();   // 手最近一次有进展（token 进账、工具事件）：没进展超时用它
 
   constructor(deps: HandsDeps) { this.d = deps; }
+
+  private charter(): string {
+    const lang = readLanguage(this.d.config.home);
+    const path = this.d.charterPath === HAND_CHARTER_SOURCE ? charterSource('hand', lang) : this.d.charterPath;
+    return readFileSync(path, 'utf8') + languageDirective(lang);
+  }
 
   workingCount(): number { return this.d.store.listHands({ state: ['working', 'queued'] }).length; }
 
@@ -179,7 +187,7 @@ export class HandManager implements HandsPort {
       model: this.d.config.models.hand.model, modelProvider: this.d.config.models.hand.provider,
       cwd, approvalPolicy: 'never', ephemeral: false,
       ...ta, config: { ...ta.config, 'shell_environment_policy.set': handEnv() },
-      developerInstructions: readFileSync(this.d.charterPath, 'utf8'),
+      developerInstructions: this.charter(),
       ...(this.d.web ? { dynamicTools: [SEARCH_SPEC, FETCH_SPEC] } : {}),
     });
     const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote, fresh);
@@ -488,7 +496,7 @@ export class HandManager implements HandsPort {
       const ta = threadAccess(perms);
       await this.d.appServer.threadResume({
         threadId: h.threadId!, excludeTurns: true, cwd, ...ta,
-        config: { ...ta.config, 'shell_environment_policy.set': handEnv() }, developerInstructions: readFileSync(this.d.charterPath, 'utf8'),
+        config: { ...ta.config, 'shell_environment_policy.set': handEnv() }, developerInstructions: this.charter(),
       });
       const r = await this.d.appServer.turnStart({ threadId: h.threadId!, input: [{ type: 'text', text: '## daemon 重启了\n你上一个 turn 被打断了。工作目录和你已经做的改动都还在。从停下的地方接着完成任务，完成后照常报告。', text_elements: [] }] });
       this.d.store.updateHand(h.id, { turnId: r.turn.id });

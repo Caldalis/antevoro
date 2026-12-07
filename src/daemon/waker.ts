@@ -7,6 +7,7 @@ import { userInitiated } from './origin.ts';
 import type { Reachability } from './reachability.ts';
 import type { HaltState } from './halt.ts';
 import type { Attention } from '../shared/types.ts';
+import type { Lang } from '../shared/lang.ts';
 import { Outage } from './outage.ts';
 import { PendingWakes, URGENT_RETRY_MS, type WakeBatch } from './pending.ts';
 import { Tells, summarizeWake } from './tell.ts';
@@ -35,6 +36,7 @@ export interface WakerDeps {
   framing: (triggers: string[], now: Date, heartbeat: boolean) => Promise<string[]>;   // 醒来前先取好的现场（D79）
   inboxChanged: () => void;
   soon: (ms: number) => void;                               // 让主循环早点再转一拍
+  lang?: () => Lang;
 }
 
 const PENDING_RECHECK_MS = 30 * 60_000;   // 排着队的原因被守卫挡下（安静时段、预算用完）：隔这么久再看
@@ -261,7 +263,7 @@ export class Waker {
       this.d.log(`[daemon] wake errored ${this.outage.errors}× in a row; non-urgent wakes backed off ${wait / 60_000} min`);
       if (this.outage.shouldAnnounce()) { announceOutage(store, now, this.outage.errors, this.outage.lastError, this.pending.inFlight().length + this.pending.size); this.d.inboxChanged(); }
     } else if (endedWith !== 'error' && this.outage.errors === 0) clearOutage(store);
-    const summary = wakeId ? summarizeWake(store, wakeId) : { did: [], said: null, items: [] };
+    const summary = wakeId ? summarizeWake(store, wakeId, this.d.lang?.() ?? 'en') : { did: [], said: null, items: [] };
     if (endedWith !== 'error' || /用户紧急停止/.test(outcome)) {
       this.pending.settle({ ok: true }, now);
       // 这次醒成了，说明模型连得上：之前出错排着队的不用等退避走完，下一拍就补

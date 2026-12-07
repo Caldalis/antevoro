@@ -1,9 +1,11 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { Guard } from './guard.ts';
 import type { NudgeDeliverer } from './nudge.ts';
 import type { Attention, InboxItem, ItemType, Nudge } from '../shared/types.ts';
+import type { Lang } from '../shared/lang.ts';
+import { readLanguage } from '../shared/locale.ts';
 import { renderMenubar } from './menubar.ts';
 import { ceilingAt } from './record.ts';
 
@@ -14,7 +16,14 @@ import { ceilingAt } from './record.ts';
 export const LOUD_SPACING_MS = 3 * 60_000;   // 一个空档只响一次：第 3 档两次之间至少隔这么久
 const MENU_MAX = 12;
 const TYPE_ORDER: ItemType[] = ['decide', 'question', 'finding', 'candidate', 'status'];
-const TYPE_NOUN: Record<ItemType, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
+const TYPE_NOUN_ZH: Record<ItemType, string> = { decide: '要你决定', question: '问题', finding: '发现', candidate: '候选目标', status: '状态' };
+const TYPE_NOUN_EN: Record<ItemType, [string, string]> = {
+  decide: ['decision', 'decisions'],
+  question: ['question', 'questions'],
+  finding: ['finding', 'findings'],
+  candidate: ['candidate goal', 'candidate goals'],
+  status: ['status', 'statuses'],
+};
 
 export interface DeliveryDeps {
   store: Store;
@@ -24,6 +33,7 @@ export interface DeliveryDeps {
   nudger?: NudgeDeliverer | null;
   halted?: () => boolean;
   cli?: string;                                                         // 菜单栏里的动作调哪个可执行文件
+  lang?: () => Lang;
   onChange?: (badge: string, counts: Record<string, number>) => void;
 }
 
@@ -40,8 +50,11 @@ export function wantedTier(i: InboxItem, now: Date): number {
 export const byUrgency = (a: InboxItem, b: InboxItem): number =>
   TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || (a.publishedAt ?? a.createdAt).localeCompare(b.publishedAt ?? b.createdAt);
 
-export function countsText(items: InboxItem[]): string {
-  return TYPE_ORDER.map((t) => { const n = items.filter((i) => i.type === t).length; return n ? `${n} ${TYPE_NOUN[t]}` : ''; }).filter(Boolean).join('，');
+export function countsText(items: InboxItem[], lang: Lang = 'en'): string {
+  if (lang === 'zh') {
+    return TYPE_ORDER.map((t) => { const n = items.filter((i) => i.type === t).length; return n ? `${n} ${TYPE_NOUN_ZH[t]}` : ''; }).filter(Boolean).join('，');
+  }
+  return TYPE_ORDER.map((t) => { const n = items.filter((i) => i.type === t).length; return n ? `${n} ${n === 1 ? TYPE_NOUN_EN[t][0] : TYPE_NOUN_EN[t][1]}` : ''; }).filter(Boolean).join(', ');
 }
 
 export class Delivery {
@@ -152,10 +165,18 @@ export class Delivery {
     const open = this.d.store.listItems({ status: ['published'] }).sort(byUrgency);
     const held = this.d.store.listItems({ status: ['held'] }).sort(byUrgency);
     const halted = !!this.d.halted?.();
+    const lang: Lang = this.d.lang ? this.d.lang() : readLanguage(dirname(this.d.stateDir));
+    const zh = lang === 'zh';
     const ambient = open.filter((i) => (i.delivered ?? 0) >= 1);
     const fresh = open.filter((i) => (i.delivered ?? 0) >= 2 && !seenSinceAsk(i));
-    const badge = halted ? `antevoro 紧急停止中（antevoro resume 解除）${ambient.length ? `；收件箱：${countsText(ambient)}` : ''}` : ambient.length ? `antevoro 收件箱：${countsText(ambient)}（antevoro inbox）` : '';
-    const line = !halted && fresh.length ? `antevoro：${countsText(fresh)}等你看（菜单栏图标，或 antevoro inbox）` : '';
+    const badge = halted
+      ? (zh ? `antevoro 紧急停止中（antevoro resume 解除）${ambient.length ? `；收件箱：${countsText(ambient, lang)}` : ''}` : `antevoro halted (antevoro resume to clear)${ambient.length ? `; Inbox: ${countsText(ambient, lang)}` : ''}`)
+      : ambient.length
+        ? (zh ? `antevoro 收件箱：${countsText(ambient, lang)}（antevoro inbox）` : `antevoro Inbox: ${countsText(ambient, lang)} (antevoro inbox)`)
+        : '';
+    const line = !halted && fresh.length
+      ? (zh ? `antevoro：${countsText(fresh, lang)}等你看（菜单栏图标，或 antevoro inbox）` : `antevoro: ${countsText(fresh, lang)} waiting (menubar icon, or antevoro inbox)`)
+      : '';
     const shown = open.slice(0, MENU_MAX);
     this.menuIds = shown.map((i) => i.id);
     const counts: Record<string, number> = { decide: 0, question: 0, finding: 0, candidate: 0, status: 0 };
@@ -164,7 +185,7 @@ export class Delivery {
       mkdirSync(this.d.stateDir, { recursive: true });
       writeFileSync(join(this.d.stateDir, 'badge.txt'), badge + (badge ? '\n' : ''));
       writeFileSync(join(this.d.stateDir, 'line.txt'), line + (line ? '\n' : ''));
-      writeFileSync(join(this.d.stateDir, 'menubar.txt'), renderMenubar({ items: shown, more: open.length - shown.length, held, ambient: ambient.length, halted, cli: this.d.cli ?? 'antevoro', ceiling: ceilingAt(this.d.guard.values(), now), trust: this.d.guard.values().trustMode }));
+      writeFileSync(join(this.d.stateDir, 'menubar.txt'), renderMenubar({ items: shown, more: open.length - shown.length, held, ambient: ambient.length, halted, cli: this.d.cli ?? 'antevoro', ceiling: ceilingAt(this.d.guard.values(), now), trust: this.d.guard.values().trustMode, lang }));
       writeFileSync(join(this.d.stateDir, 'alive'), `${now.toISOString()}\n`);
     } catch { /* 写不了就下一拍再写 */ }
     this.d.onChange?.(badge, counts);

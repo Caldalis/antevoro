@@ -4,7 +4,8 @@ import { computeMetrics, madeDecision, type Metrics } from './metrics.ts';
 import { IGNORED_AFTER_MS } from './inbox.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { readPlugins } from './plugins/state.ts';
+import { readPlugins, pluginDisplayLabel } from './plugins/state.ts';
+import type { Lang } from '../shared/lang.ts';
 
 // 自省的账（product-design §3.5）：身体把心智自己的指标算成事实放进整理摘要，心智据此调触发器与选档。
 // 和 `antevoro metrics` 同一份计算；多出来的是"比上周"、无决定的唤醒按原因分、被无视的条目、用户看收件箱的时段，
@@ -75,13 +76,34 @@ export function introspect(store: Store, now: Date, guard: GuardValues, windowDa
 
 // 通道状态：每一档的"接线"与"送达"分开算。接线是机器事实（文件在不在、授权有没有、谁在读），
 // 送达是账本事实（投了几次、几次换来了反应）。心智据此判断"这档对这个人没用"还是"这档根本没送到人眼前"
-export function channelStatus(store: Store, home: string | null, now: Date, windowDays: number): ChannelLine[] {
+export function channelStatus(store: Store, home: string | null, now: Date, windowDays: number, lang: Lang = 'zh'): ChannelLine[] {
   const L: ChannelLine[] = [];
   const since = new Date(now.getTime() - windowDays * 86_400_000).toISOString();
   const attention = store.listAttention(200_000).filter((a) => a.ts >= since && a.nudgeTier !== null);
   const delivered = (t: number) => attention.filter((a) => a.nudgeTier === t).length;
   const reacted = (t: number) => attention.filter((a) => a.nudgeTier === t && a.reactedAfterMs !== null).length;
-  const json = (p: string): Record<string, unknown> | null => { try { return JSON.parse(readFileSync(p, 'utf8')) as Record<string, unknown>; } catch { return null; } };
+
+  if (lang === 'en') {
+    if (home) {
+      const badge = join(home, 'state', 'badge.txt');
+      if (existsSync(badge)) {
+        const ageMin = Math.round((now.getTime() - statSync(badge).mtimeMs) / 60_000);
+        L.push({ tier: 1, name: 'Ambient badge (badge.txt)', ok: null, note: `Active, updated ${ageMin}m ago; menu bar opened ${store.countSignalsSince('inbox.read', since, 'menubar')} times` });
+      } else L.push({ tier: 1, name: 'Ambient badge (badge.txt)', ok: false, note: 'Not written yet: inbox has been empty or renderer has not run' });
+      const hook = join(home, 'hook.zsh');
+      const shells = store.countSignalsSince('shell.opened', since);
+      L.push({ tier: 2, name: 'Terminal prompt line (zsh hook)', ok: existsSync(hook), note: existsSync(hook) ? `Hook present at ${hook}; ${shells} new shells in ${windowDays}d` : 'Hook missing: run `antevoro hook zsh > ~/.antevoro/hook.zsh` and source it in ~/.zshrc' });
+    }
+    const plugins = home ? readPlugins(home) : null;
+    L.push({ tier: 3, name: 'Silent notification / DM', ok: null, note: `${delivered(3)} delivered, ${reacted(3)} acted on` });
+    L.push({ tier: 4, name: 'Alert banner with sound', ok: null, note: `${delivered(4)} delivered, ${reacted(4)} acted on` });
+    for (const p of plugins ?? []) {
+      const ok = p.health === 'ok' ? true : p.health === 'starting' || p.health === 'off' ? null : false;
+      const note = p.health === 'ok' ? `Running${p.line ? `: ${p.line}` : ''}` : p.health === 'off' ? 'Off' : p.health === 'starting' ? 'Starting' : `${p.detail || 'Error'}${p.hint ? ` (${p.hint})` : ''}`;
+      L.push({ tier: null, name: `${pluginDisplayLabel(p, 'en')} (plugin)`, ok, note });
+    }
+    return L;
+  }
 
   // 第 1 档：badge.txt 是身体写的；有没有人读它（菜单栏程序）是另一件事
   if (home) {

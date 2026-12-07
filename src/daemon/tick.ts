@@ -54,7 +54,8 @@ import { reviewGoals } from './goals-review.ts';
 import { reviewMemory } from './memory-review.ts';
 import { readHalt, halt, resume, type HaltState } from './halt.ts';
 import { introspect } from './introspection.ts';
-import { ensureStoreDefaults, syncConsolidationTrigger, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE, DESKTOP_CHARTER_SOURCE } from './init.ts';
+import { ensureStoreDefaults, syncConsolidationTrigger, syncCharter, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE, DESKTOP_CHARTER_SOURCE } from './init.ts';
+import { readLanguage } from '../shared/locale.ts';
 import { GuiAgent } from './desktop.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention, InboxItem } from '../shared/types.ts';
@@ -154,18 +155,19 @@ export class Daemon {
     this.observer = new Observer({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot(), activitySince: (since) => this.perception.activitySince(since) });
     const gw = gatewayFrom(join(this.home, 'codex', 'config.toml'));
     this.gateway = gw ? new Reachability(gw.host, gw.port) : null;
+    const getLang = () => readLanguage(this.home);
     this.waker = new Waker({
       store: this.store, guard: this.guard, log: this.log, chief: () => this.chief, gateway: this.gateway, halted: () => this.halt, attention: () => this.attentionCache.state,
       sleptAt: () => this.lastWakeFromSleep, context: (flags, now) => this.wakeContext(flags, now), inboxChanged: () => this.inbox.renderBadge(), soon: (ms) => this.scheduleTick(ms),
-      framing: (triggers, now, heartbeat) => this.framing(triggers, now, heartbeat),
+      framing: (triggers, now, heartbeat) => this.framing(triggers, now, heartbeat), lang: getLang,
     });
-    const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log });
+    const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log, lang: getLang });
     this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner(), plugin: (n, o, p) => this.plugins.invoke(n, o, p) };
     this.inbox = new Inbox({
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, deniedHosts: this.cfg.landing.deniedHosts, log: this.log,
       snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now, nod) => landItem(this.reactionDeps(), item, now, nod),
       halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, deniedApps: [...this.cfg.landing.deniedApps, ...this.cfg.perception.excludedApps], accessibility: () => this.perception.snapshot().accessibility,
-      onChange: () => this.pushInbox(), cli: CLI_BIN, plugins: { actions: () => this.plugins.catalog() },
+      onChange: () => this.pushInbox(), cli: CLI_BIN, lang: getLang, plugins: { actions: () => this.plugins.catalog() },
     });
     this.refresher = new Refresher({ store: this.store, bus: this.bus, log: this.log, reverify: (hand) => this.hands.reverify(hand), onChange: () => this.inbox.renderBadge() });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date(), this.home);
@@ -178,7 +180,7 @@ export class Daemon {
 
   async start(): Promise<void> {
     this.log(`[daemon] starting; workspace ${this.workspace.describe()}; repos ${this.workspace.repos().map((r) => r.name).join(', ') || '(none)'}`);
-    const { firstRun } = ensureStoreDefaults(this.store, this.guard, new Date());
+    const { firstRun } = ensureStoreDefaults(this.store, this.guard, new Date(), readLanguage(this.home));
     this.halt = readHalt(this.store);
     if (this.halt) this.log(`[daemon] HALTED since ${this.halt.at}: ${this.halt.why}（antevoro resume 解除）`);
     this.closeUnfinishedWakes();
@@ -363,7 +365,7 @@ export class Daemon {
         const outcomes = await applyReactions(deps, req);
         for (const o of outcomes) this.log(`[react] ${o.reaction} ${o.itemId}: ${o.ok ? '✓' : '✗'} ${o.detail}`);
         this.inbox.renderBadge();
-        syncConsolidationTrigger(this.store, this.guard, new Date());   // 用户可能 Y 了改 consolidationAt 的条目
+        syncConsolidationTrigger(this.store, this.guard, new Date(), readLanguage(this.home));   // 用户可能 Y 了改 consolidationAt 的条目
         reply = outcomes;
       } else if (req.kind === 'confirm') {
         const o = await applyConfirm(deps, req);
@@ -381,7 +383,7 @@ export class Daemon {
       } else if (req.kind === 'guard_set') {
         const o = applyGuardSet(deps, req);
         this.log(`[guard] ${o.ok ? '✓' : '✗'} ${o.detail}`);
-        if (o.ok) syncConsolidationTrigger(this.store, this.guard, new Date());
+        if (o.ok) syncConsolidationTrigger(this.store, this.guard, new Date(), readLanguage(this.home));
         reply = o;
       } else if (req.kind === 'perception_grant') {
         reply = req.what === 'accessibility' ? this.perception.requestAccessibilityGrant() : this.perception.requestBrowserGrant();
@@ -470,11 +472,18 @@ export class Daemon {
     }
   }
 
-  // 设置页或手改 config.toml 后工作区立刻生效，不用重启；只管 [workspaces] roots，其余配置仍要重启
+  // 设置页或手改 config.toml / language 后立刻生效，不用重启
   private watchConfig(): void {
     let timer: NodeJS.Timeout | null = null;
     try {
       this.cfgWatcher = watch(this.home, (_e, name) => {
+        if (name === 'language') {
+          const lang = readLanguage(this.home);
+          syncConsolidationTrigger(this.store, this.guard, new Date(), lang);
+          try { syncCharter(join(this.home, 'memory'), lang); } catch { /* ignore */ }
+          this.inbox.renderBadge();
+          return;
+        }
         if (name !== 'config.toml') return;
         if (timer) clearTimeout(timer);
         timer = setTimeout(() => this.reloadWorkspace(), 1000);

@@ -1,5 +1,6 @@
 import type { Store } from '../store/repo.ts';
 import { localTime } from '../shared/time.ts';
+import type { Lang } from '../shared/lang.ts';
 import type { Goal, GoalRecord, Capability, Level, RLevel, InboxItem, GuardValues } from '../shared/types.ts';
 import { CAPABILITIES } from '../shared/types.ts';
 
@@ -99,7 +100,10 @@ export function ceilingAt(guard: CeilingGuard | null | undefined, now: Date): Ce
 }
 
 export const capLevel = (l: Level, c: Ceiling | null): Level => (c && levelRank(l) > levelRank(c.level) ? c.level : l);
-export const describeCeiling = (c: Ceiling): string => `权威上限 ${c.level}（${c.until ? `到 ${localTime(c.until)} 自动解除` : '直到用户解除'}）`;
+export const describeCeiling = (c: Ceiling, lang: Lang = 'zh'): string =>
+  lang === 'en'
+    ? `Authority ceiling ${c.level} (${c.until ? `lifts ${localTime(c.until)}` : 'until lifted'})`
+    : `权威上限 ${c.level}（${c.until ? `到 ${localTime(c.until)} 自动解除` : '直到用户解除'}）`;
 
 // 一个目标在某类能力上的等级：own 是它自己的，level 是按上限截过的（自动落地看这个）。没挂目标的按默认总目标算
 export interface LevelView { goalId: string; level: Level; own: Level; ceiling: Ceiling | null }

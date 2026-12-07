@@ -1,4 +1,5 @@
 import type { Capability, HandGrant, RLevel } from '../../shared/types.ts';
+import type { Lang } from '../../shared/lang.ts';
 import { describeGrants } from '../grants.ts';
 
 // 落地配方（architecture-v3 §7.3）：会进入真实世界的副作用只能是这几种 daemon 能确定性执行、能分档、能撤销的原语。
@@ -66,33 +67,64 @@ export function defaultRLevel(r: Recipe): RLevel {
 export const R_RANK: Record<RLevel, number> = { R1: 1, R2: 2, R3: 3 };
 export const maxR = (a: RLevel, b: RLevel): RLevel => (R_RANK[a] >= R_RANK[b] ? a : b);
 
-export function describeRecipe(r: Recipe): string {
+export function describeRecipe(r: Recipe, lang: Lang = 'en'): string {
+  if (lang === 'zh') {
+    switch (r.kind) {
+      case 'git.merge': return `快进合并：${r.branch} → ${r.into}（${r.repo}）`;
+      case 'git.branch.delete': return `删分支 ${r.branch}（${r.repo}，现在在 ${r.sha.slice(0, 7)}）`;
+      case 'git.push': return `推送：${r.branch}（${r.localSha.slice(0, 7)}）→ ${r.remote}/${r.branch}（远端${r.remoteSha ? `现在在 ${r.remoteSha.slice(0, 7)}` : '还没有这条分支'}）${r.shared ? '；共享分支，无撤销' : ''}`;
+      case 'shell': return `在 ${r.cwd} 执行：${r.cmd}${r.undoCmd ? `\n撤销命令：${r.undoCmd}` : '\n没有撤销命令'}${r.network ? '（开网）' : '（不开网）'}`;
+      case 'http': return `${r.method} ${r.url}${r.body ? `\n请求体：${r.body.slice(0, 500)}` : ''}；无撤销`;
+      case 'fs.apply': return `把副本里的改动搬回 ${r.to}：改 ${r.modified.length}、新增 ${r.created.length}、删 ${r.deleted.length} 个文件（${[...r.modified, ...r.created, ...r.deleted].slice(0, 8).join('、')}${r.modified.length + r.created.length + r.deleted.length > 8 ? ' …' : ''}）`;
+      case 'lark.send': return `以机器人身份发飞书消息给 ${r.toName}（${r.toKind === 'user' ? '私聊' : '群'} ${r.to}）：\n${r.text.slice(0, 500)}${r.text.length > 500 ? ' …' : ''}`;
+      case 'plugin.action': return `用插件 ${r.plugin} 做 ${r.op}（${r.about}）：${JSON.stringify(r.params).slice(0, 500)}${JSON.stringify(r.params).length > 500 ? ' …' : ''}${r.effect === 'send' && !r.reversible ? '\n发出去收不回，没有撤销' : r.reversible ? '\n可撤销' : ''}`;
+      case 'agent': return `在 ${r.appName}（${r.app}）里经辅助功能做：${r.task}\n后置条件：界面上出现${r.expectRole ? ` ${r.expectRole}` : ''}含「${r.expect}」的元素；最多 ${r.maxSteps} 步、${r.timeoutSec} 秒；无撤销`;
+      case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
+      case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
+      case 'workspace.add': return `把 ${r.dir} 加进工作区：心智能读里面的文档、派手进去干活，文件变动会进摘要；去掉在 设置 → 工作区 里删`;
+      case 'hand.grant': return `放行手 ${r.handId} 这一次任务的权限：${describeGrants(r.grants, 'zh')}${r.credential ? '\n碰到凭据目录，按 R3：要你单独 confirm' : ''}；只对这只手生效，它处置掉就没了`;
+    }
+  }
   switch (r.kind) {
-    case 'git.merge': return `快进合并：${r.branch} → ${r.into}（${r.repo}）`;
-    case 'git.branch.delete': return `删分支 ${r.branch}（${r.repo}，现在在 ${r.sha.slice(0, 7)}）`;
-    case 'git.push': return `推送：${r.branch}（${r.localSha.slice(0, 7)}）→ ${r.remote}/${r.branch}（远端${r.remoteSha ? `现在在 ${r.remoteSha.slice(0, 7)}` : '还没有这条分支'}）${r.shared ? '；共享分支，无撤销' : ''}`;
-    case 'shell': return `在 ${r.cwd} 执行：${r.cmd}${r.undoCmd ? `\n撤销命令：${r.undoCmd}` : '\n没有撤销命令'}${r.network ? '（开网）' : '（不开网）'}`;
-    case 'http': return `${r.method} ${r.url}${r.body ? `\n请求体：${r.body.slice(0, 500)}` : ''}；无撤销`;
-    case 'fs.apply': return `把副本里的改动搬回 ${r.to}：改 ${r.modified.length}、新增 ${r.created.length}、删 ${r.deleted.length} 个文件（${[...r.modified, ...r.created, ...r.deleted].slice(0, 8).join('、')}${r.modified.length + r.created.length + r.deleted.length > 8 ? ' …' : ''}）`;
-    case 'lark.send': return `以机器人身份发飞书消息给 ${r.toName}（${r.toKind === 'user' ? '私聊' : '群'} ${r.to}）：\n${r.text.slice(0, 500)}${r.text.length > 500 ? ' …' : ''}`;
-    case 'plugin.action': return `用插件 ${r.plugin} 做 ${r.op}（${r.about}）：${JSON.stringify(r.params).slice(0, 500)}${JSON.stringify(r.params).length > 500 ? ' …' : ''}${r.effect === 'send' && !r.reversible ? '\n发出去收不回，没有撤销' : r.reversible ? '\n可撤销' : ''}`;
-    case 'agent': return `在 ${r.appName}（${r.app}）里经辅助功能做：${r.task}\n后置条件：界面上出现${r.expectRole ? ` ${r.expectRole}` : ''}含「${r.expect}」的元素；最多 ${r.maxSteps} 步、${r.timeoutSec} 秒；无撤销`;
-    case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
-    case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
-    case 'workspace.add': return `把 ${r.dir} 加进工作区：心智能读里面的文档、派手进去干活，文件变动会进摘要；去掉在 设置 → 工作区 里删`;
-    case 'hand.grant': return `放行手 ${r.handId} 这一次任务的权限：${describeGrants(r.grants)}${r.credential ? '\n碰到凭据目录，按 R3：要你单独 confirm' : ''}；只对这只手生效，它处置掉就没了`;
+    case 'git.merge': return `Fast-forward merge: ${r.branch} → ${r.into} (${r.repo})`;
+    case 'git.branch.delete': return `Delete branch ${r.branch} (${r.repo}, at ${r.sha.slice(0, 7)})`;
+    case 'git.push': return `Push: ${r.branch} (${r.localSha.slice(0, 7)}) → ${r.remote}/${r.branch} (remote ${r.remoteSha ? `at ${r.remoteSha.slice(0, 7)}` : 'has no such branch yet'})${r.shared ? '; shared branch, irreversible' : ''}`;
+    case 'shell': return `Run in ${r.cwd}: ${r.cmd}${r.undoCmd ? `\nUndo command: ${r.undoCmd}` : '\nNo undo command'}${r.network ? ' (network on)' : ' (network off)'}`;
+    case 'http': return `${r.method} ${r.url}${r.body ? `\nBody: ${r.body.slice(0, 500)}` : ''}; irreversible`;
+    case 'fs.apply': {
+      const total = r.modified.length + r.created.length + r.deleted.length;
+      const list = [...r.modified, ...r.created, ...r.deleted].slice(0, 8).join(', ');
+      return `Apply copy changes to ${r.to}: ${r.modified.length} modified, ${r.created.length} created, ${r.deleted.length} deleted (${list}${total > 8 ? ' …' : ''})`;
+    }
+    case 'lark.send': return `Send Lark message as bot to ${r.toName} (${r.toKind === 'user' ? 'DM' : 'chat'} ${r.to}):\n${r.text.slice(0, 500)}${r.text.length > 500 ? ' …' : ''}`;
+    case 'plugin.action': return `Run plugin ${r.plugin}.${r.op} (${r.about}): ${JSON.stringify(r.params).slice(0, 500)}${JSON.stringify(r.params).length > 500 ? ' …' : ''}${r.effect === 'send' && !r.reversible ? '\nIrreversible once sent' : r.reversible ? '\nReversible' : ''}`;
+    case 'agent': return `In ${r.appName} (${r.app}) via Accessibility: ${r.task}\nPostcondition: ${r.expectRole ? `${r.expectRole} ` : ''}element containing "${r.expect}"; max ${r.maxSteps} steps, ${r.timeoutSec}s; irreversible`;
+    case 'goal.patch': return `Update goal ${r.goalId}: ${JSON.stringify(r.patch)}`;
+    case 'guard.set': return `Update guardrail ${r.key} = ${JSON.stringify(r.value)}`;
+    case 'workspace.add': return `Add ${r.dir} to workspaces: allows reading docs, dispatching workers, and tracking file changes (remove in Settings → Workspaces)`;
+    case 'hand.grant': return `Grant one-time permissions to worker ${r.handId}: ${describeGrants(r.grants, 'en')}${r.credential ? '\nTouches credential path (R3: requires separate confirmation)' : ''}; applies only to this worker`;
   }
 }
 
-export function describeUndo(u: Undo | null): string {
-  if (!u) return '无撤销';
+export function describeUndo(u: Undo | null, lang: Lang = 'en'): string {
+  if (!u) return lang === 'zh' ? '无撤销' : 'No undo';
+  if (lang === 'zh') {
+    switch (u.kind) {
+      case 'git.reset': return `${u.branch} 拨回 ${u.to.slice(0, 7)}`;
+      case 'git.branch.restore': return `重建分支 ${u.branch} 于 ${u.sha.slice(0, 7)}`;
+      case 'git.remote.reset': return u.to ? `${u.remote}/${u.branch} 拨回 ${u.to.slice(0, 7)}` : `删掉 ${u.remote}/${u.branch}`;
+      case 'shell.undo': return `在 ${u.cwd} 执行：${u.cmd}`;
+      case 'fs.restore': return `${u.dir} 还原 ${u.files.length} 个文件`;
+      case 'lark.recall': return `撤回发给 ${u.toName} 的消息（24 小时内）`;
+    }
+  }
   switch (u.kind) {
-    case 'git.reset': return `${u.branch} 拨回 ${u.to.slice(0, 7)}`;
-    case 'git.branch.restore': return `重建分支 ${u.branch} 于 ${u.sha.slice(0, 7)}`;
-    case 'git.remote.reset': return u.to ? `${u.remote}/${u.branch} 拨回 ${u.to.slice(0, 7)}` : `删掉 ${u.remote}/${u.branch}`;
-    case 'shell.undo': return `在 ${u.cwd} 执行：${u.cmd}`;
-    case 'fs.restore': return `${u.dir} 还原 ${u.files.length} 个文件`;
-    case 'lark.recall': return `撤回发给 ${u.toName} 的消息（24 小时内）`;
+    case 'git.reset': return `Reset ${u.branch} to ${u.to.slice(0, 7)}`;
+    case 'git.branch.restore': return `Restore branch ${u.branch} at ${u.sha.slice(0, 7)}`;
+    case 'git.remote.reset': return u.to ? `Reset ${u.remote}/${u.branch} to ${u.to.slice(0, 7)}` : `Delete ${u.remote}/${u.branch}`;
+    case 'shell.undo': return `Run in ${u.cwd}: ${u.cmd}`;
+    case 'fs.restore': return `Restore ${u.files.length} files in ${u.dir}`;
+    case 'lark.recall': return `Recall message sent to ${u.toName} (within 24h)`;
   }
 }
 

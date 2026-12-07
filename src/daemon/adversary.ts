@@ -3,6 +3,8 @@ import type { AppServer } from '../codex/appserver.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { RLevel } from '../shared/types.ts';
 import { readOnlyThread } from './worktree.ts';
+import { readLanguage } from '../shared/locale.ts';
+import { ADVERSARY_CHARTER_SOURCE, charterSource, languageDirective } from './init.ts';
 
 // 对手（architecture-v3 §7.2、product-design §5.4、§7.2）：另一家模型、独立的一次性只读线程，不继承准备者的上下文，只拿证据，只找反例。
 // R3 必过；等级不够的必过（这个目标第一次要做这类动作，或上次出过事被降了级，D73）；R2 抽检；R1 不过，除非该目标正被考虑升 L4。
@@ -83,9 +85,11 @@ export class Adversary {
     const model = this.config.models.adversary;
     let threadId: string;
     try {
+      const lang = readLanguage(this.config.home);
+      const path = this.charterPath === ADVERSARY_CHARTER_SOURCE ? charterSource('adversary', lang) : this.charterPath;
       const t = await this.appServer.threadStart({
         model: model.model, modelProvider: model.provider, cwd: e.cwd ?? undefined, approvalPolicy: 'never', ephemeral: true, ...readOnlyThread('adversary', this.repos()),
-        developerInstructions: readFileSync(this.charterPath, 'utf8'), dynamicTools: [VERDICT_TOOL],
+        developerInstructions: readFileSync(path, 'utf8') + languageDirective(lang), dynamicTools: [VERDICT_TOOL],
       });
       threadId = t.thread.id;
     } catch (err) {

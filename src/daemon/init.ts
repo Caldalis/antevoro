@@ -7,28 +7,62 @@ import type { Guard } from './guard.ts';
 import { nextLocalTime } from './guard.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { ENV_EXCLUDE } from './worktree.ts';
+import type { Lang } from '../shared/lang.ts';
+import { readLanguage } from '../shared/locale.ts';
 
 // ~/.antevoro 的目录树、config.toml、章程同步；库里的默认目标与两条系统触发器（architecture-v3 §4.7、§6.6）。
 
 export const CHARTER_SOURCE = fileURLToPath(new URL('../../charter/charter-v3.md', import.meta.url));
+export const CHARTER_SOURCE_EN = fileURLToPath(new URL('../../charter/charter-v3.en.md', import.meta.url));
 export const HAND_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/hand-charter-v3.md', import.meta.url));
+export const HAND_CHARTER_SOURCE_EN = fileURLToPath(new URL('../../charter/hand-charter-v3.en.md', import.meta.url));
 export const ADVERSARY_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/adversary.md', import.meta.url));
+export const ADVERSARY_CHARTER_SOURCE_EN = fileURLToPath(new URL('../../charter/adversary.en.md', import.meta.url));
 export const DESKTOP_CHARTER_SOURCE = fileURLToPath(new URL('../../charter/desktop.md', import.meta.url));
+export const DESKTOP_CHARTER_SOURCE_EN = fileURLToPath(new URL('../../charter/desktop.en.md', import.meta.url));
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+export type CharterRole = 'chief' | 'hand' | 'adversary' | 'desktop';
+
+export function charterSource(role: CharterRole, lang: Lang = 'en'): string {
+  if (lang === 'zh') {
+    if (role === 'chief') return CHARTER_SOURCE;
+    if (role === 'hand') return HAND_CHARTER_SOURCE;
+    if (role === 'adversary') return ADVERSARY_CHARTER_SOURCE;
+    return DESKTOP_CHARTER_SOURCE;
+  }
+  if (role === 'chief') return CHARTER_SOURCE_EN;
+  if (role === 'hand') return HAND_CHARTER_SOURCE_EN;
+  if (role === 'adversary') return ADVERSARY_CHARTER_SOURCE_EN;
+  return DESKTOP_CHARTER_SOURCE_EN;
+}
+
+export function languageDirective(lang: Lang): string {
+  return lang === 'zh'
+    ? '\n\n## 语言\n所有面向用户的内容（收件箱标题、细节、why_now、问题与方案选项、报告、目标描述、sleep 的 why）一律使用简体中文。'
+    : '\n\n## Language\nWrite all user-facing text (inbox titles, details, why_now, questions, plan options, reports, goal statements, and sleep summaries) in English.';
+}
+
+export function isBundledChiefCharter(text: string): boolean {
+  const h = sha(text);
+  return h === sha(readFileSync(CHARTER_SOURCE, 'utf8')) || h === sha(readFileSync(CHARTER_SOURCE_EN, 'utf8'));
+}
 
 export const DEFAULT_GOAL_ID = 'goal-help';
 export const BOOTSTRAP_TRIGGER_ID = 'sys-bootstrap';
 export const CONSOLIDATION_TRIGGER_ID = 'sys-consolidation';
 export const DEEP_CONSOLIDATION_TRIGGER_ID = 'sys-consolidation-deep';
-export const DAILY_CONSOLIDATION_WHY = '每日整理：让记忆更好用，给明天写交接';
-export const DEEP_CONSOLIDATION_WHY = '每周深度整理：让记忆的结构和证据更可靠';
+export const dailyConsolidationWhy = (lang: Lang = 'en'): string => (lang === 'zh' ? '每日整理：让记忆更好用，给明天写交接' : 'Daily consolidation: refine memory and write a handoff for tomorrow');
+export const deepConsolidationWhy = (lang: Lang = 'en'): string => (lang === 'zh' ? '每周深度整理：让记忆的结构和证据更可靠' : 'Weekly deep consolidation: tighten memory structure and verify evidence');
+export const bootstrapWhy = (lang: Lang = 'en'): string => (lang === 'zh' ? '安装后第一次正式唤醒：了解这个用户的世界' : 'First wake after install: get to know your workspace and context');
+export const defaultGoalStatement = (lang: Lang = 'en'): string => (lang === 'zh' ? '帮助我' : 'Help me');
+export const defaultGoalNote = (lang: Lang = 'en'): string => (lang === 'zh' ? '用户不提目标时它就是全部；提了就并列' : 'Active whenever you have not set a specific goal; runs alongside any goals you add');
+export const DAILY_CONSOLIDATION_WHY = dailyConsolidationWhy('en');
+export const DEEP_CONSOLIDATION_WHY = deepConsolidationWhy('en');
 
-export function ensureInitialized(home: string): void {
-  for (const d of ['codex', 'memory', 'state', 'worktrees', 'sidecars', 'bin', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
-  mkdirSync(join(home, 'secrets'), { recursive: true, mode: 0o700 });
-  const configPath = join(home, 'config.toml');
-  if (!existsSync(configPath)) {
-    writeFileSync(configPath, `# antevoro 配置
+function configTemplate(lang: Lang): string {
+  if (lang === 'zh') {
+    return `# antevoro 配置
 
 # 模型按角色：chief 负责思考，hand 负责干活，adversary 负责复核。三个都要填
 # 模型名和提供方名字由你的模型服务决定，提供方在 codex/config.toml 里定义（见那边的注释示例）
@@ -83,29 +117,27 @@ mentions = true
 calendar_lookahead_hours = 36
 
 # 手的网络：经 codex 的沙箱代理，任何公网域名的 HTTP(S) 都通、本机端口能监听；Docker、unix socket、私网 IP 字面量、原始 TCP 不通
-# （2026-10-31 实测：手连上 Docker 守护进程就能挂载任意宿主目录，等于绕开沙箱）。真要让手用 Docker：allow_unix_sockets = ["~/.docker/run"]
+# 真要让手用 Docker：allow_unix_sockets = ["~/.docker/run"]
 [hands]
 network_proxy = true
 allow_unix_sockets = []
 
-# 联网：心智与手的 web_search（经模型提供方托管的搜索）与 web_fetch（本机抓取，只 GET、不带登录状态、不连本机与内网）。
-# 查询词与网址逐条记账（antevoro web 能看）；blocked_domains 按域名后缀挡，比如 "example.com" 也挡它的子域名
+# 联网：心智与手的 web_search 与 web_fetch（只 GET、不带登录状态、不连本机与内网）。
+# 查询词与网址逐条记账（antevoro web 能看）；blocked_domains 按域名后缀挡
 [web]
 enabled = true
 blocked_domains = []
 max_calls_per_day = 400
 
 # 执行范围：它落地时能碰什么。
-# http 配方允许请求的主机名（支持 *.example.com；写 * 即公网上的任何主机，本机和内网写什么都不会连）
-# agent 配方（经辅助功能操作 GUI，R3）允许操作的应用：写 bundle id（如 com.apple.calculator），或写 * 即任何应用
-# 不许名单优先于允许名单：denied_hosts 按域名后缀挡（example.com 也挡 a.example.com），denied_apps 按应用名或 bundle id 挡，
-# 感知的"不记的应用"（密码管理器那几个）自动并进 denied_apps，写 * 也碰不到
+# http 配方允许请求的主机名（支持 *.example.com 或 *）；agent 配方允许操作的桌面应用 bundle id 或 *
+# denied_hosts / denied_apps 优先于允许名单；密码管理器自动并进 denied_apps
 [landing]
 allowed_hosts = []
 denied_hosts = []
 allowed_apps = []
 denied_apps = []
-# agent 配方只在你离开时执行（闲时接管）：注意状态变成离开（键鼠 10 分钟没动、屏幕没锁）之后再等这么多分钟才动手，你一回来它就停
+# agent 配方只在你离开时执行（闲时接管）：离开之后再等这么多分钟才动手，你一回来它就停
 takeover_after_min = 3
 
 [guard]
@@ -115,12 +147,100 @@ max_tool_calls_per_wake = 80
 daily_tokens = 20_000_000
 monthly_tokens = 300_000_000
 consolidation_at = "03:30"
-`);
+`;
   }
-  // codex 自己的配置：提供方走 Responses API，key 由环境变量给。不碰 ~/.codex
-  const codexConfig = join(home, 'codex', 'config.toml');
-  if (!existsSync(codexConfig)) {
-    writeFileSync(codexConfig, `# antevoro 自己的 CODEX_HOME（architecture-v3 §3.3）。不碰 ~/.codex。
+  return `# antevoro configuration
+
+# Models by role: chief thinks, hand executes, adversary reviews. All three are required.
+# Define providers in codex/config.toml (see commented example there).
+# [models.chief]
+# model = "your-model"
+# provider = "example"
+# effort = "medium"
+#
+# [models.hand]
+# model = "your-model"
+# provider = "example"
+#
+# [models.adversary]
+# model = "your-model"
+# provider = "example"
+
+[workspaces]
+roots = ["~/work"]
+
+# Passive perception: front app, sleep/lock, HID idle, fullscreen, and active browser tab (requires Automation grant: antevoro perception grant-browser).
+# Excluded apps never emit signals or appear in digests; excluded_hosts are ignored in browsers.
+[perception]
+enabled = true
+browser = true
+# Front window titles require Accessibility permission (antevoro perception grant-accessibility); set false to disable
+titles = true
+excluded_apps = ["1Password", "Bitwarden", "Passwords", "Keychain Access", "Wallet"]
+excluded_hosts = []
+# Active look: allow Chief to read visible text in specific window categories on demand (Accessibility tree, read-only). Off by default.
+look_browser = false
+look_terminal = false
+look_editor = false
+look_chat = false
+look_other = false
+# Allow full-screen screenshots
+look_screen = false
+
+[chief]
+rotate = "daily"
+
+# Tier 3 nudge channel: "notification" (silent macOS Notification Center) or "lark" (Lark DM via lark-cli)
+[nudge]
+tier3 = "notification"
+# lark_user_id = "ou_xxx"
+
+# Lark signal source (read-only via lark-cli): calendar lookahead, active meetings, and @mentions
+[lark]
+enabled = true
+calendar = true
+meetings = true
+mentions = true
+calendar_lookahead_hours = 36
+
+# Hand networking via sandbox proxy: public HTTP(S) and local ports work; Docker, Unix sockets, private IPs, and raw TCP are blocked by default.
+# To allow Docker: allow_unix_sockets = ["~/.docker/run"]
+[hands]
+network_proxy = true
+allow_unix_sockets = []
+
+# Web access: web_search and web_fetch (GET-only, unauthenticated, no loopback/private networks).
+# Logged per call (view with antevoro web); blocked_domains matches domain suffixes.
+[web]
+enabled = true
+blocked_domains = []
+max_calls_per_day = 400
+
+# Execution scope for landing actions:
+# allowed_hosts for http recipes (supports *.example.com or *); allowed_apps for GUI agent recipes (bundle ID or *)
+# denied_hosts / denied_apps always take precedence; password managers are auto-denied.
+[landing]
+allowed_hosts = []
+denied_hosts = []
+allowed_apps = []
+denied_apps = []
+# Idle takeover delay (minutes after away before running queued GUI actions; aborts immediately on return)
+takeover_after_min = 3
+
+[guard]
+max_chief_wakes_per_hour = 4
+max_chief_silence_hours = 6
+max_tool_calls_per_wake = 80
+daily_tokens = 20_000_000
+monthly_tokens = 300_000_000
+consolidation_at = "03:30"
+`;
+}
+
+function codexConfigTemplate(lang: Lang): string {
+  const excludes = ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ');
+  if (lang === 'zh') {
+    return `# antevoro 自己的 CODEX_HOME（architecture-v3 §3.3）。不碰 ~/.codex。
 # 密钥不写在这里：由 env_key 指向的环境变量提供。
 #
 # 模型和提供方：和 config.toml 里 [models.*] 填的一致
@@ -129,19 +249,16 @@ consolidation_at = "03:30"
 
 sandbox_mode = "read-only"
 approval_policy = "never"
-# codex 默认给每条线程带一个提供方托管的 web_search（2026-11-23 实测：网关真会去搜），它绕过联网的开关、黑名单与记账。
-# 联网只走 antevoro 自己的 web_search、web_fetch（D76），这里关掉；不关，网关还会把同名工具当冲突整条拒掉
+# 联网只走 antevoro 自己的 web_search、web_fetch（D76），这里关掉托管 web_search
 web_search = "disabled"
 
 [features]
 hooks = false
-# codex 自带的 goals 功能会注册一个内建 update_goal 工具，和心智的 update_goal 同名，调用会被它截走（0.162.1 实测）。关掉。
 goals = false
 memories = false
 
-# 密钥只给 provider 用：任何线程（心智、对手、回放，手另有自己的权限档）的 shell 里都剔掉带 key、token 的环境变量（2026-10-30 实测：不写这条心智的 shell 能 env 出 key）
 [shell_environment_policy]
-exclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]
+exclude = [${excludes}]
 
 # 提供方配置示例（OpenAI 兼容接口）：
 # [model_providers.example]
@@ -152,15 +269,53 @@ exclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]
 # stream_idle_timeout_ms = 180000
 # request_max_retries = 4
 # stream_max_retries = 4
-`);
+`;
   }
+  return `# antevoro isolated CODEX_HOME (does not touch ~/.codex).
+# Never store API keys here: supply them via the environment variable named by env_key.
+#
+# Model and provider (match [models.*] in config.toml):
+# model = "your-model"
+# model_provider = "example"
+
+sandbox_mode = "read-only"
+approval_policy = "never"
+# Web access goes strictly through antevoro's audited web_search / web_fetch tools
+web_search = "disabled"
+
+[features]
+hooks = false
+goals = false
+memories = false
+
+[shell_environment_policy]
+exclude = [${excludes}]
+
+# Provider example (OpenAI-compatible Responses API):
+# [model_providers.example]
+# name = "Example"
+# base_url = "https://api.example.com/v1"
+# env_key = "EXAMPLE_API_KEY"
+# wire_api = "responses"
+# stream_idle_timeout_ms = 180000
+# request_max_retries = 4
+# stream_max_retries = 4
+`;
+}
+
+export function ensureInitialized(home: string, lang: Lang = readLanguage(home)): void {
+  for (const d of ['codex', 'memory', 'state', 'worktrees', 'sidecars', 'bin', 'drafts', 'rounds', 'wakes', 'spool', 'spool/replies', 'backups', 'cli']) mkdirSync(join(home, d), { recursive: true });
+  mkdirSync(join(home, 'secrets'), { recursive: true, mode: 0o700 });
+  const configPath = join(home, 'config.toml');
+  if (!existsSync(configPath)) writeFileSync(configPath, configTemplate(lang));
+  const codexConfig = join(home, 'codex', 'config.toml');
+  if (!existsSync(codexConfig)) writeFileSync(codexConfig, codexConfigTemplate(lang));
   ensureCodexFeatures(codexConfig);
   ensureCodexEnvPolicy(codexConfig);
   ensureCodexWebSearchOff(codexConfig);
-  // 旧版留下的东西：world.md、known.md 现在是渲染视图；decision-set.schema.json 是第 0 步的残留
   const stale = join(home, 'memory', 'decision-set.schema.json');
   if (existsSync(stale)) rmSync(stale, { force: true });
-  syncCharter(join(home, 'memory'));
+  syncCharter(join(home, 'memory'), lang);
 }
 
 // codex 内建工具不能和心智的工具同名：goals 功能的 update_goal 会截走心智的调用。已有的配置缺这几行就补上
@@ -221,62 +376,60 @@ function tableSection(text: string, name: string): string {
 const featuresSection = (text: string): string => tableSection(text, 'features');
 
 // memory/charter.md 跟着仓库里的章程走。没被手改过才覆盖：.charter-installed 记着上次装进去的版本
-function syncCharter(memoryDir: string): void {
+export function syncCharter(memoryDir: string, lang: Lang = 'en'): void {
   const target = join(memoryDir, 'charter.md');
   const stamp = join(memoryDir, '.charter-installed');
-  const source = readFileSync(CHARTER_SOURCE, 'utf8');
+  const source = readFileSync(charterSource('chief', lang), 'utf8');
   if (existsSync(target)) {
     const current = readFileSync(target, 'utf8');
     if (current === source) { writeFileSync(stamp, sha(source)); return; }
     const installed = existsSync(stamp) ? readFileSync(stamp, 'utf8').trim() : null;
-    if (installed !== sha(current)) {
-      console.warn('[init] memory/charter.md 被手动改过，没有覆盖。仓库里的章程更新了，需要的话自己合并');
+    if (installed !== sha(current) && !isBundledChiefCharter(current)) {
+      console.warn('[init] memory/charter.md was manually edited; skipped overwrite');
       return;
     }
-    console.log('[init] 更新 memory/charter.md 到仓库里的新版本');
+    console.log('[init] updated memory/charter.md from bundled charter');
   }
   writeFileSync(target, source);
   writeFileSync(stamp, sha(source));
 }
 
-// 默认总目标"帮助我"（D52）与两条系统触发器（D56）。幂等。
-export function ensureStoreDefaults(store: Store, guard: Guard, now: Date): { firstRun: boolean } {
+// 默认总目标（D52）与系统触发器（D56）。幂等。
+export function ensureStoreDefaults(store: Store, guard: Guard, now: Date, lang: Lang = 'en'): { firstRun: boolean } {
   let firstRun = false;
   if (!store.getGoal(DEFAULT_GOAL_ID)) {
     firstRun = true;
     store.insertGoal({
-      id: DEFAULT_GOAL_ID, kind: 'top', by: 'system', statement: '帮助我', hypothesis: null, serves: [], tags: [], dependsOn: [], roots: [], state: 'active', priority: 99,
+      id: DEFAULT_GOAL_ID, kind: 'top', by: 'system', statement: defaultGoalStatement(lang), hypothesis: null, serves: [], tags: [], dependsOn: [], roots: [], state: 'active', priority: 99,
       budgetTokens: 5_000_000, authority: defaultAuthority(), record: { Y: 0, N: 0, E: 0, undo: 0, adversaryReject: 0, ignored: 0 },
-      history: [{ ts: now.toISOString(), by: 'system', patch: { state: 'active' }, why: '安装即有的默认总目标（D52）' }],
-      createdAt: now.toISOString(), trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: '用户不提目标时它就是全部；提了就并列',
+      history: [{ ts: now.toISOString(), by: 'system', patch: { state: 'active' }, why: lang === 'zh' ? '安装即有的默认总目标（D52）' : 'Default top-level goal created on install' }],
+      createdAt: now.toISOString(), trialUntil: null, lastReportAt: null, lastAcceptedAt: null, note: defaultGoalNote(lang),
     });
   }
   const triggers = store.listTriggers();
   if (!triggers.some((t) => t.id === BOOTSTRAP_TRIGGER_ID)) {
-    const delayMin = Number(process.env.ANTEVORO_BOOTSTRAP_DELAY_MIN ?? 20);   // 实验里可以缩短
+    const delayMin = Number(process.env.ANTEVORO_BOOTSTRAP_DELAY_MIN ?? 20);
     store.insertTrigger({
-      id: BOOTSTRAP_TRIGGER_ID, by: 'system', goalId: null, why: '安装后第一次正式唤醒：了解这个用户的世界', when: { at: new Date(now.getTime() + delayMin * 60_000).toISOString() },
+      id: BOOTSTRAP_TRIGGER_ID, by: 'system', goalId: null, why: bootstrapWhy(lang), when: { at: new Date(now.getTime() + delayMin * 60_000).toISOString() },
       deliver: 'chief', coalesceMs: 0, cooldownMs: 0, maxFires: 1, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     });
   }
   if (!triggers.some((t) => t.id === CONSOLIDATION_TRIGGER_ID)) {
     const at = nextLocalTime(guard.values().consolidationAt, now);
     store.insertTrigger({
-      id: CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: DAILY_CONSOLIDATION_WHY, when: { every: '1d', anchor: at.toISOString() },
+      id: CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: dailyConsolidationWhy(lang), when: { every: '1d', anchor: at.toISOString() },
       deliver: 'chief', coalesceMs: 0, cooldownMs: 12 * 3_600_000, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     });
   }
   if (!triggers.some((t) => t.id === DEEP_CONSOLIDATION_TRIGGER_ID)) {
-    // 每周一次的深度整理（周日、晚于当日整理 3 小时）：范围拉到整周，通读视图修结构、对照证据纠错
     const at = deepAnchor(nextLocalTime(guard.values().consolidationAt, now));
     store.insertTrigger({
-      id: DEEP_CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: DEEP_CONSOLIDATION_WHY, when: { every: '7d', anchor: at.toISOString() },
+      id: DEEP_CONSOLIDATION_TRIGGER_ID, by: 'system', goalId: null, why: deepConsolidationWhy(lang), when: { every: '7d', anchor: at.toISOString() },
       deliver: 'chief', coalesceMs: 0, cooldownMs: 3 * 24 * 3_600_000, maxFires: null, expiresAt: null, tokensPerFire: null, state: 'active', fires: 0, failures: 0, createdAt: now.toISOString(), lastFiredAt: null,
     });
   }
-  // 旧版手工插的触发器：user.told 现在是内建唤醒
   for (const t of triggers) if (t.id === 'user-told' || t.id === 'test-clock-wake') store.deleteTrigger(t.id);
-  syncConsolidationTrigger(store, guard, now);
+  syncConsolidationTrigger(store, guard, now, lang);
   return { firstRun };
 }
 
@@ -291,12 +444,14 @@ function deepAnchor(daily: Date): Date {
 }
 
 // 守卫的 consolidationAt 改了（用户或经条目），整理触发器的锚点跟着动；系统触发器的文案也跟仓库里的章程走
-export function syncConsolidationTrigger(store: Store, guard: Guard, now: Date): void {
+export function syncConsolidationTrigger(store: Store, guard: Guard, now: Date, lang: Lang = 'en'): void {
+  const dailyWhy = dailyConsolidationWhy(lang);
+  const deepWhy = deepConsolidationWhy(lang);
   const t = store.listTriggers().find((x) => x.id === CONSOLIDATION_TRIGGER_ID);
   if (!t) return;
-  if (t.why !== DAILY_CONSOLIDATION_WHY) store.updateTrigger(t.id, { why: DAILY_CONSOLIDATION_WHY });
+  if (t.why !== dailyWhy) store.updateTrigger(t.id, { why: dailyWhy });
   const deep = store.listTriggers().find((x) => x.id === DEEP_CONSOLIDATION_TRIGGER_ID);
-  if (deep && deep.why !== DEEP_CONSOLIDATION_WHY) store.updateTrigger(deep.id, { why: DEEP_CONSOLIDATION_WHY });
+  if (deep && deep.why !== deepWhy) store.updateTrigger(deep.id, { why: deepWhy });
   if (!('every' in t.when)) return;
   const want = nextLocalTime(guard.values().consolidationAt, now);
   const have = t.when.anchor ? new Date(t.when.anchor) : null;

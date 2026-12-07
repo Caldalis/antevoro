@@ -9,6 +9,8 @@ import type { Store } from '../store/repo.ts';
 import { readOnlyThread } from './worktree.ts';
 import { obj, str, num, arr, enumOf } from './tools/types.ts';
 import type { Events } from './events.ts';
+import { readLanguage } from '../shared/locale.ts';
+import { DESKTOP_CHARTER_SOURCE, charterSource, languageDirective } from './init.ts';
 
 // GUI 执行器（agent 配方，architecture §1 desktop-helper）：一条临时的只读线程，带六个 gui_* 工具，
 // 工具由 daemon 转给感知助手的 --desktop <bundle> 子进程（要辅助功能权限）。助手只伺候那一个应用：
@@ -171,9 +173,11 @@ export class GuiAgent {
     const model = this.d.config.models.hand;
     let threadId: string;
     try {
+      const lang = readLanguage(this.d.config.home);
+      const path = this.d.charterPath === DESKTOP_CHARTER_SOURCE ? charterSource('desktop', lang) : this.d.charterPath;
       const t = await this.d.appServer.threadStart({
         model: model.model, modelProvider: model.provider, approvalPolicy: 'never', ephemeral: true, ...readOnlyThread('desktop', this.d.repos()),
-        developerInstructions: readFileSync(this.d.charterPath, 'utf8'), dynamicTools: GUI_TOOLS,
+        developerInstructions: readFileSync(path, 'utf8') + languageDirective(lang), dynamicTools: GUI_TOOLS,
       });
       threadId = t.thread.id;
     } catch (e) { this.runs.delete(placeholder); helper.close(); return { ok: false, why: `GUI 线程起不来：${e instanceof Error ? e.message : String(e)}` }; }
