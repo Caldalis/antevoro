@@ -3,7 +3,9 @@ import { basename, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { Store } from '../../store/repo.ts';
 import { loadConfig, type AntevoroConfig } from '../../shared/config.ts';
-import { DEFAULT_GUARD, type InboxItem, type Trigger } from '../../shared/types.ts';
+import { DEFAULT_GUARD, type Goal, type InboxItem, type Trigger } from '../../shared/types.ts';
+import { readLanguage, type Lang } from '../../shared/locale.ts';
+import { DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID, defaultGoalStatement, defaultGoalNote, bootstrapWhy, dailyConsolidationWhy, deepConsolidationWhy } from '../../daemon/init.ts';
 import { Guard } from '../../daemon/guard.ts';
 import { deriveAttention } from '../../daemon/attention.ts';
 import { readHalt } from '../../daemon/halt.ts';
@@ -18,40 +20,67 @@ import { listReplays, renderReplay } from '../../daemon/replay/index.ts';
 import { listSecrets } from '../../daemon/secrets.ts';
 import * as launchd from '../../daemon/launchd.ts';
 import { readPerception, describePerception } from '../../cli/status.ts';
-import { readPlugins, describePlugin, describePlugins, anyFocused } from '../../daemon/plugins/state.ts';
+import { readPlugins, describePlugin, describePlugins, anyFocused, pluginDisplayLabel } from '../../daemon/plugins/state.ts';
 import { nextWake, cruiseOf } from '../../cli/overview.ts';
 import { collectChecks } from '../../cli/doctor.ts';
 import { renderWebCall } from '../../cli/web.ts';
 import type { WebData, WebCallView, PluginsData } from '../api.ts';
 import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, RunningApp, SecretRow, ServiceData, TriggerView, WakeDetail } from '../api.ts';
 
-// 桌面端的读：和 CLI 一样只读地开库，把库里的东西整理成界面要的形状。不写库、不调模型。
-
 const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'];
-// 状态描述复用 CLI 的那几句；界面上不说 daemon，也不让人去敲命令（授权在界面上有按钮）
 const plain = (s: string): string => s.replace(/daemon/g, 'antevoro');
 const DIFF_LIMIT = 400_000;
 
-// 不可撤销的动作确认前要看的全貌：和 antevoro confirm 打印的是同一份内容，按段给界面
-function confirmParts(r: Recipe): Array<{ label: string; text: string }> {
-  const parts = [{ label: '它会原样执行', text: describeRecipe(r) }];
-  if (r.kind === 'git.push') parts.push({ label: '要推的提交', text: pushPreview(r) });
-  if (r.kind === 'shell') parts.push({ label: '命令', text: `目录：${r.cwd}\n$ ${r.cmd}\n${r.undoCmd ? `撤销：$ ${r.undoCmd}` : '没有撤销命令'}` });
-  if (r.kind === 'http') parts.push({ label: '请求', text: `${r.method} ${r.url}\n${r.body ?? '（无请求体）'}` });
-  if (r.kind === 'lark.send') parts.push({ label: '消息', text: `收件人：${r.toName}（${r.to}）\n${r.text}` });
-  if (r.kind === 'agent') parts.push({ label: '桌面操作', text: `应用：${r.appName}（${r.app}）\n任务：${r.task}\n做成的标志：界面上出现含「${r.expect}」的${r.expectRole ?? '元素'}\n上限：${r.maxSteps} 步、${r.timeoutSec} 秒` });
+function localizeGoal(g: Goal, lang: Lang): Goal {
+  if (g.id !== DEFAULT_GOAL_ID) return g;
+  const statement = g.statement === '帮助我' || g.statement === 'Help me' ? defaultGoalStatement(lang) : g.statement;
+  const note = g.note === defaultGoalNote('zh') || g.note === defaultGoalNote('en') ? defaultGoalNote(lang) : g.note;
+  return statement === g.statement && note === g.note ? g : { ...g, statement, note };
+}
+
+function localizeTrigger(t: Trigger, lang: Lang): Trigger {
+  if (t.id === BOOTSTRAP_TRIGGER_ID && (t.why === bootstrapWhy('zh') || t.why === bootstrapWhy('en'))) return { ...t, why: bootstrapWhy(lang) };
+  if (t.id === CONSOLIDATION_TRIGGER_ID && (t.why === dailyConsolidationWhy('zh') || t.why === dailyConsolidationWhy('en'))) return { ...t, why: dailyConsolidationWhy(lang) };
+  if (t.id === DEEP_CONSOLIDATION_TRIGGER_ID && (t.why === deepConsolidationWhy('zh') || t.why === deepConsolidationWhy('en'))) return { ...t, why: deepConsolidationWhy(lang) };
+  return t;
+}
+
+function confirmParts(r: Recipe, lang: Lang): Array<{ label: string; text: string }> {
+  const zh = lang === 'zh';
+  const parts = [{ label: zh ? '它会原样执行' : 'Exact action', text: describeRecipe(r, lang) }];
+  if (r.kind === 'git.push') parts.push({ label: zh ? '要推的提交' : 'Commits to push', text: pushPreview(r) });
+  if (r.kind === 'shell') {
+    parts.push({
+      label: zh ? '命令' : 'Command',
+      text: zh
+        ? `目录：${r.cwd}\n$ ${r.cmd}\n${r.undoCmd ? `撤销：$ ${r.undoCmd}` : '没有撤销命令'}`
+        : `Directory: ${r.cwd}\n$ ${r.cmd}\n${r.undoCmd ? `Undo: $ ${r.undoCmd}` : 'No undo command'}`,
+    });
+  }
+  if (r.kind === 'http') parts.push({ label: zh ? '请求' : 'Request', text: `${r.method} ${r.url}\n${r.body ?? (zh ? '（无请求体）' : '(no body)')}` });
+  if (r.kind === 'lark.send') parts.push({ label: zh ? '消息' : 'Message', text: zh ? `收件人：${r.toName}（${r.to}）\n${r.text}` : `Recipient: ${r.toName} (${r.to})\n${r.text}` });
+  if (r.kind === 'agent') {
+    parts.push({
+      label: zh ? '桌面操作' : 'Desktop action',
+      text: zh
+        ? `应用：${r.appName}（${r.app}）\n任务：${r.task}\n做成的标志：界面上出现含「${r.expect}」的${r.expectRole ?? '元素'}\n上限：${r.maxSteps} 步、${r.timeoutSec} 秒`
+        : `App: ${r.appName} (${r.app})\nTask: ${r.task}\nPostcondition: ${r.expectRole ?? 'element'} containing "${r.expect}"\nLimits: ${r.maxSteps} steps, ${r.timeoutSec}s`,
+    });
+  }
   return parts;
 }
 
 export class Queries {
   private workspace: { key: string; ws: Workspace } | null = null;
   private readonly home: string;
-  constructor(home: string) { this.home = home; }
+  private readonly getLang: () => Lang;
+  constructor(home: string, getLang: () => Lang = () => readLanguage(home)) { this.home = home; this.getLang = getLang; }
+
+  private lang(): Lang { return this.getLang(); }
 
   get dbPath(): string { return join(this.home, 'store.sqlite'); }
   get hasData(): boolean { return existsSync(this.dbPath); }
 
-  // config.toml 写坏了也要能开界面：读不了就按默认值走，配置页会把错误显示出来
   config(): AntevoroConfig {
     try { return loadConfig(this.home); } catch { return loadConfig(join(this.home, '.unreadable-config')); }
   }
@@ -69,6 +98,7 @@ export class Queries {
   }
 
   overview(daemon: { up: boolean; pid: number | null }): Overview {
+    const lang = this.lang();
     const cfg = this.config();
     const now = new Date();
     const perception = readPerception(this.home);
@@ -83,7 +113,7 @@ export class Queries {
       nextWake: null,
       week: { wakes: 0, wakesWithoutDecision: 0, wakesPerUsefulDecision: null, published: 0, reacted: 0, landed: 0, undone: 0, streakDays: 0, tokensChief: 0, tokensHands: 0 },
       goals: { top: 0, small: 0, trial: 0 },
-      perception: plain(describePerception(perception)), plugins: describePlugins(plugins, false).map((l) => plain(l)), repos: [],
+      perception: plain(describePerception(perception, lang)), plugins: describePlugins(plugins, false, lang).map((l) => plain(l)), repos: [],
     };
     return this.read((store) => {
       const guard = new Guard(store, cfg.guard);
@@ -96,7 +126,7 @@ export class Queries {
       const published = open.filter((i) => i.status === 'published');
       const byType: Overview['inbox']['byType'] = {};
       for (const i of published) byType[i.type] = (byType[i.type] ?? 0) + 1;
-      const next = nextWake(store, now, halt ? null : cruiseOf(v, attention.state));
+      const next = nextWake(store, now, halt ? null : cruiseOf(v, attention.state), lang);
       const m = computeMetrics(store, new Date(now.getTime() - 7 * 86_400_000).toISOString(), now.toISOString());
       const goals = store.listGoals().filter((g) => g.state !== 'archived' && g.state !== 'done');
       return {
@@ -124,7 +154,7 @@ export class Queries {
     }, empty);
   }
 
-  private itemView(i: InboxItem, goals: Map<string, string>, ceiling: CeilingView | null): ItemView {
+  private itemView(i: InboxItem, goals: Map<string, string>, ceiling: CeilingView | null, lang: Lang): ItemView {
     const recipe = i.type === 'decide' ? parseRecipe(i.landing ?? null) : null;
     const open = i.status === 'published' || i.status === 'held';
     const gated = recipe && i.capability && i.rLevel && ceiling && levelRank(ceiling.level) < levelRank(levelNeeded(i.rLevel));
@@ -132,30 +162,31 @@ export class Queries {
       id: i.id, type: i.type, status: i.status, title: i.title, whyNow: i.whyNow, detail: i.detail, badges: i.badges, rLevel: i.rLevel, capability: i.capability, options: i.options,
       goalId: i.goalId, goal: i.goalId ? goals.get(i.goalId) ?? null : null,
       publishedAt: i.publishedAt, heldUntil: i.heldUntil ?? null, reaction: i.reaction, reactedAt: i.reactedAt, undoneAt: i.undoneAt ?? null,
-      recipe: recipe ? { kind: recipe.kind, describe: describeRecipe(recipe), canDiff: recipe.kind === 'git.merge' || recipe.kind === 'fs.apply', desktop: recipe.kind === 'agent' } : null,
+      recipe: recipe ? { kind: recipe.kind, describe: describeRecipe(recipe, lang), canDiff: recipe.kind === 'git.merge' || recipe.kind === 'fs.apply', desktop: recipe.kind === 'agent' } : null,
       gatedBy: open && gated ? ceiling.level : null,
       adversary: i.adversary ?? null,
-      confirm: open && recipe && i.rLevel === 'R3' ? confirmParts(recipe) : null,
+      confirm: open && recipe && i.rLevel === 'R3' ? confirmParts(recipe, lang) : null,
       canUndo: i.status === 'reacted' && ['Y', 'auto'].includes(i.reaction ?? '') && !!i.undo && !i.undoneAt,
     };
   }
 
   inbox(): InboxData {
+    const lang = this.lang();
     const cfg = this.config();
     return this.read((store) => {
       const ceiling = new Guard(store, cfg.guard).ceiling(new Date());
-      const goals = new Map(store.listGoals().map((g) => [g.id, g.statement]));
-      // 等着的在前、压后的在后；各自按类型排，要你决定的最前
+      const goals = new Map(store.listGoals().map((g) => [g.id, localizeGoal(g, lang).statement]));
       const open = store.listItems({ status: ['published', 'held'] }).sort((a, b) => Number(a.status === 'held') - Number(b.status === 'held') || TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type) || a.createdAt.localeCompare(b.createdAt));
       const recent = store.listItems({ status: ['reacted'] }).filter((i) => i.reactedAt && i.reaction !== 'seen').sort((a, b) => (b.reactedAt ?? '').localeCompare(a.reactedAt ?? '')).slice(0, 40);
-      return { open: open.map((i) => this.itemView(i, goals, ceiling)), recent: recent.map((i) => this.itemView(i, goals, ceiling)) };
+      return { open: open.map((i) => this.itemView(i, goals, ceiling, lang)), recent: recent.map((i) => this.itemView(i, goals, ceiling, lang)) };
     }, { open: [], recent: [] });
   }
 
-  // 一条"要你决定"的全部改动：手的分支相对目标分支；普通目录的手是副本相对原目录
   diff(itemId: string): DiffData {
+    const lang = this.lang();
+    const zh = lang === 'zh';
     const item = this.read((store) => store.getItem(itemId), null);
-    if (!item) throw new Error('这条已经不存在');
+    if (!item) throw new Error(zh ? '这条已经不存在' : 'This item no longer exists');
     const recipe = parseRecipe(item.landing ?? null);
     const git = (args: string[]) => spawnSync('git', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 30_000 }).stdout ?? '';
     let summary = '', text = '';
@@ -165,29 +196,38 @@ export class Queries {
     } else if (recipe?.kind === 'fs.apply') {
       summary = git(['diff', '--no-index', '--stat', '--', recipe.to, recipe.from]);
       text = git(['diff', '--no-index', '--', recipe.to, recipe.from]);
-    } else throw new Error(recipe ? `这条不是文件改动。点头后：${describeRecipe(recipe)}` : '这条没有可看的改动');
+    } else {
+      throw new Error(recipe
+        ? (zh ? `这条不是文件改动。点头后：${describeRecipe(recipe, 'zh')}` : `This item is not a file change. On approval: ${describeRecipe(recipe, 'en')}`)
+        : (zh ? '这条没有可看的改动' : 'No diff available for this item'));
+    }
     return { title: item.title, summary: summary.trimEnd(), text: text.slice(0, DIFF_LIMIT), truncated: text.length > DIFF_LIMIT };
   }
 
   goals(): GoalsData {
+    const lang = this.lang();
     const cfg = this.config();
-    return this.read((store) => ({ goals: store.listGoals(), ceiling: new Guard(store, cfg.guard).ceiling(new Date()) }), { goals: [], ceiling: null });
+    return this.read((store) => ({ goals: store.listGoals().map((g) => localizeGoal(g, lang)), ceiling: new Guard(store, cfg.guard).ceiling(new Date()) }), { goals: [], ceiling: null });
   }
 
-  private triggerView(t: Trigger, nowMs: number): TriggerView {
-    const live = isLive(t, nowMs);
-    const w = t.when;
-    const kind = 'at' in w ? '一次' : 'every' in w ? '周期' : 'signal' in w ? '信号' : 'state' in w ? '状态' : 'script' in w ? '脚本' : 'cron';
+  private triggerView(t: Trigger, nowMs: number, lang: Lang): TriggerView {
+    const zh = lang === 'zh';
+    const localized = localizeTrigger(t, lang);
+    const live = isLive(localized, nowMs);
+    const w = localized.when;
+    const kind = 'at' in w ? (zh ? '一次' : 'once') : 'every' in w ? (zh ? '周期' : 'periodic') : 'signal' in w ? (zh ? '信号' : 'signal') : 'state' in w ? (zh ? '状态' : 'state') : 'script' in w ? (zh ? '脚本' : 'script') : 'cron';
     let nextAt: number | null = null;
     if (live && 'at' in w) nextAt = new Date(w.at).getTime();
-    else if (live && 'every' in w) { const every = parseDuration(w.every); if (every) nextAt = nextDue(every, w.anchor, t.lastFiredAt, t.createdAt); }
-    return { trigger: t, live, kind, spent: t.state !== 'active' ? 'disabled' : live ? 'active' : t.maxFires !== null && t.fires >= t.maxFires ? '用完' : '过期', nextAt: nextAt !== null && nextAt > nowMs ? new Date(nextAt).toISOString() : null };
+    else if (live && 'every' in w) { const every = parseDuration(w.every); if (every) nextAt = nextDue(every, w.anchor, localized.lastFiredAt, localized.createdAt); }
+    const spent: TriggerView['spent'] = localized.state !== 'active' ? 'disabled' : live ? 'active' : localized.maxFires !== null && localized.fires >= localized.maxFires ? (zh ? '用完' : 'exhausted') : (zh ? '过期' : 'expired');
+    return { trigger: localized, live, kind, spent, nextAt: nextAt !== null && nextAt > nowMs ? new Date(nextAt).toISOString() : null };
   }
 
   activity(): ActivityData {
+    const lang = this.lang();
     return this.read((store) => {
       const nowMs = Date.now();
-      return { wakes: store.listWakes(80), hands: store.listHands({ limit: 60 }), triggers: store.listTriggers().map((t) => this.triggerView(t, nowMs)), toolCalls: store.listRecentToolCalls(80) };
+      return { wakes: store.listWakes(80), hands: store.listHands({ limit: 60 }), triggers: store.listTriggers().map((t) => this.triggerView(t, nowMs, lang)), toolCalls: store.listRecentToolCalls(80) };
     }, { wakes: [], hands: [], triggers: [], toolCalls: [] });
   }
 
@@ -249,18 +289,23 @@ export class Queries {
   }
 
   async doctor(): Promise<CheckView[]> {
-    if (!this.hasData) return [{ ok: false, name: '数据', note: '还没有数据：antevoro 还没启动过', fix: '在"服务"里安装常驻服务' }];
+    const lang = this.lang();
+    if (!this.hasData) {
+      return [lang === 'zh'
+        ? { ok: false, name: '数据', note: '还没有数据：antevoro 还没启动过', fix: '在"运行"里安装常驻服务' }
+        : { ok: false, name: 'Data', note: 'No data yet: Antevoro has not started yet', fix: 'Install and start the background service above' }];
+    }
     const store = new Store(this.dbPath, { readonly: true });
-    try { return (await collectChecks(store, this.config())).map((c) => ({ ok: c.ok, name: c.name, note: c.note, fix: c.fix ?? null })); } finally { store.close(); }
+    try { return (await collectChecks(store, this.config(), lang)).map((c) => ({ ok: c.ok, name: c.name, note: c.note, fix: c.fix ?? null })); } finally { store.close(); }
   }
 
   perception(): PerceptionData {
+    const lang = this.lang();
     const p = readPerception(this.home);
     const browsers = p?.browsers ?? {};
-    return { describe: plain(describePerception(p)), alive: !!p?.alive, browsers, accessibility: p?.accessibility ?? null, needsBrowserGrant: !!p?.alive && Object.values(browsers).some((s) => s === 'denied' || s === 'would-prompt') };
+    return { describe: plain(describePerception(p, lang)), alive: !!p?.alive, browsers, accessibility: p?.accessibility ?? null, needsBrowserGrant: !!p?.alive && Object.values(browsers).some((s) => s === 'denied' || s === 'would-prompt') };
   }
 
-  // 联网的账：daemon 还是旧版本时库里没有这张表，当作还没有记录
   web(): WebData {
     const cfg = this.config();
     const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
@@ -277,33 +322,39 @@ export class Queries {
   }
 
   webCall(id: string): { text: string } | null {
-    return this.read((store) => { try { const r = store.getWebCall(id); return r ? { text: renderWebCall(r, { chief: '思考', hand: '干活' }) } : null; } catch { return null; } }, null);
+    const lang = this.lang();
+    const names = lang === 'zh' ? { chief: '思考', hand: '干活' } : { chief: 'Chief', hand: 'Worker' };
+    return this.read((store) => { try { const r = store.getWebCall(id); return r ? { text: renderWebCall(r, names, lang) } : null; } catch { return null; } }, null);
   }
 
-  // 执行范围设置页的挑选器：跑感知助手的一次性模式列正在运行的普通应用。读不到就把原因说清楚，不抛
   runningApps(): { apps: RunningApp[]; error: string | null } {
+    const zh = this.lang() === 'zh';
     const bin = join(this.home, 'bin', 'antevoro-perception');
-    if (!existsSync(bin)) return { apps: [], error: '感知助手还没编译：先启动一次 antevoro，之后再试' };
+    if (!existsSync(bin)) return { apps: [], error: zh ? '感知助手还没编译：先启动一次 antevoro，之后再试' : 'Perception helper is not built yet: start Antevoro once, then try again' };
     const r = spawnSync(bin, ['--running-apps'], { encoding: 'utf8', timeout: 10_000 });
     if (r.error) {
       const old = (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT';
-      return { apps: [], error: old ? '感知助手是旧版本：重启 antevoro 后它会重新编译，再试' : `跑不起来：${r.error.message}` };
+      return { apps: [], error: old ? (zh ? '感知助手是旧版本：重启 antevoro 后它会重新编译，再试' : 'Perception helper is outdated: restart Antevoro to rebuild it, then try again') : (zh ? `跑不起来：${r.error.message}` : `Failed to run: ${r.error.message}`) };
     }
-    if (r.status !== 0) return { apps: [], error: `助手退出了：${String(r.stderr || '').slice(0, 200) || `状态码 ${r.status}`}` };
-    try { return { apps: JSON.parse(r.stdout || '[]') as RunningApp[], error: null }; } catch { return { apps: [], error: '助手给的列表不是 JSON' }; }
+    if (r.status !== 0) return { apps: [], error: zh ? `助手退出了：${String(r.stderr || '').slice(0, 200) || `状态码 ${r.status}`}` : `Helper exited: ${String(r.stderr || '').slice(0, 200) || `code ${r.status}`}` };
+    try { return { apps: JSON.parse(r.stdout || '[]') as RunningApp[], error: null }; } catch { return { apps: [], error: zh ? '助手给的列表不是 JSON' : 'Helper returned invalid JSON' }; }
   }
 
   plugins(): PluginsData {
+    const lang = this.lang();
     const list = readPlugins(this.home);
     return {
-      lines: describePlugins(list, true),
-      plugins: (list ?? []).map((p) => ({ name: p.name, label: p.label, health: p.health, line: p.line, enabled: p.enabled, queries: p.queries.map((q) => q.op), actions: p.actions.map((a) => a.op) })),
+      lines: describePlugins(list, true, lang),
+      plugins: (list ?? []).map((p) => ({ name: p.name, label: pluginDisplayLabel(p, lang), health: p.health, line: p.line, enabled: p.enabled, queries: p.queries.map((q) => q.op), actions: p.actions.map((a) => a.op) })),
     };
   }
 
   lark(): LarkData {
+    const lang = this.lang();
     const p = readPlugins(this.home)?.find((x) => x.name === 'lark');
-    const lines = p ? describePlugin(p, true).map((l) => plain(l)) : ['飞书插件没在跑（daemon 没起来过，或在设置里关了）'];
+    const lines = p
+      ? describePlugin(p, true, lang).map((l) => plain(l))
+      : [lang === 'zh' ? '飞书插件没在跑（antevoro 没起来过，或在设置里关了）' : 'Lark plugin is not running (service has not started or plugin is disabled)'];
     return { lines, missingScopes: p?.health === 'needs_auth' ? [p.detail] : [] };
   }
 }

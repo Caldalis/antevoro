@@ -73,7 +73,7 @@ export interface GoalsData { goals: Goal[]; ceiling: CeilingView | null }
 
 export interface WakeDetail { wake: WakeRecord; digest: string | null; toolCalls: ToolCallRecord[]; replays: Array<{ ts: string; verdict: string; model: string; calls: number; originalCalls: number; tokens: number; endedWith: string; text: string }> }
 
-export interface TriggerView { trigger: Trigger; live: boolean; spent: 'active' | 'disabled' | '用完' | '过期'; kind: string; nextAt: string | null }
+export interface TriggerView { trigger: Trigger; live: boolean; spent: 'active' | 'disabled' | 'exhausted' | 'expired' | '用完' | '过期'; kind: string; nextAt: string | null }
 
 export interface ActivityData { wakes: WakeRecord[]; hands: Hand[]; triggers: TriggerView[]; toolCalls: ToolCallRecord[] }
 
@@ -199,6 +199,7 @@ export interface Methods {
   'lark.get': { params: null; result: LarkData };
   'plugins.get': { params: null; result: PluginsData };
   'lark.grant': { params: null; result: ActionResult };
+  'language.set': { params: { language: 'en' | 'zh' }; result: { language: 'en' | 'zh' } };
 }
 
 export type MethodName = keyof Methods;

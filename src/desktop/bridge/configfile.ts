@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseToml, stripComment, type TomlValue } from '../../shared/toml.ts';
 import { loadConfig } from '../../shared/config.ts';
+import type { Lang } from '../../shared/lang.ts';
 import { writeAtomic } from '../../daemon/sources/spool.ts';
 import type { ConfigChange, ConfigData, ConfigValue, ModelRoleView } from '../api.ts';
 
@@ -32,16 +33,17 @@ export const FIELDS: Record<string, Record<string, Field>> = {
   },
 };
 
-export function validateChange(c: ConfigChange): string | null {
+export function validateChange(c: ConfigChange, lang: Lang = 'en'): string | null {
+  const zh = lang === 'zh';
   const f = FIELDS[c.section]?.[c.key];
-  if (!f) return `[${c.section}] ${c.key} 不是界面能改的配置项`;
+  if (!f) return zh ? `[${c.section}] ${c.key} 不是界面能改的配置项` : `[${c.section}] ${c.key} is not editable from Settings`;
   const v = c.value;
-  if (v === null) return f.optional ? null : `[${c.section}] ${c.key} 不能留空`;
-  if (f.kind === 'string') return typeof v === 'string' && v.trim() && !/[\n\r]/.test(v) ? null : `${c.key} 要是一行非空文字`;
-  if (f.kind === 'bool') return typeof v === 'boolean' ? null : `${c.key} 要是开或关`;
-  if (f.kind === 'int') return typeof v === 'number' && Number.isInteger(v) && v >= (f.min ?? -Infinity) && v <= (f.max ?? Infinity) ? null : `${c.key} 要是 ${f.min ?? ''} 到 ${f.max ?? ''} 之间的整数`;
-  if (f.kind === 'strings') return Array.isArray(v) && v.every((s) => typeof s === 'string' && s.trim() && !/[\n\r]/.test(s)) ? null : `${c.key} 要是一组非空文字`;
-  return typeof v === 'string' && f.kind.oneOf.includes(v) ? null : `${c.key} 只能是 ${f.kind.oneOf.join('、')}`;
+  if (v === null) return f.optional ? null : (zh ? `[${c.section}] ${c.key} 不能留空` : `[${c.section}] ${c.key} cannot be empty`);
+  if (f.kind === 'string') return typeof v === 'string' && v.trim() && !/[\n\r]/.test(v) ? null : (zh ? `${c.key} 要是一行非空文字` : `${c.key} must be a non-empty single-line string`);
+  if (f.kind === 'bool') return typeof v === 'boolean' ? null : (zh ? `${c.key} 要是开或关` : `${c.key} must be true or false`);
+  if (f.kind === 'int') return typeof v === 'number' && Number.isInteger(v) && v >= (f.min ?? -Infinity) && v <= (f.max ?? Infinity) ? null : (zh ? `${c.key} 要是 ${f.min ?? ''} 到 ${f.max ?? ''} 之间的整数` : `${c.key} must be an integer between ${f.min ?? ''} and ${f.max ?? ''}`);
+  if (f.kind === 'strings') return Array.isArray(v) && v.every((s) => typeof s === 'string' && s.trim() && !/[\n\r]/.test(s)) ? null : (zh ? `${c.key} 要是一组非空文字` : `${c.key} must be a list of non-empty strings`);
+  return typeof v === 'string' && f.kind.oneOf.includes(v) ? null : (zh ? `${c.key} 只能是 ${f.kind.oneOf.join('、')}` : `${c.key} must be one of: ${f.kind.oneOf.join(', ')}`);
 }
 
 export function formatValue(v: ConfigValue): string {
@@ -114,13 +116,15 @@ const lookup = (root: Record<string, TomlValue>, section: string, key: string): 
 };
 
 // 改完重新解析：每一处都确实变成了想要的值才算数
-export function editConfig(text: string, changes: ConfigChange[]): string {
-  for (const c of changes) { const bad = validateChange(c); if (bad) throw new Error(bad); }
+export function editConfig(text: string, changes: ConfigChange[], lang: Lang = 'en'): string {
+  for (const c of changes) { const bad = validateChange(c, lang); if (bad) throw new Error(bad); }
   const next = applyChanges(text, changes);
   const parsed = parseToml(next);
   for (const c of changes) {
     const got = lookup(parsed, c.section, c.key);
-    if (c.value === null ? got !== undefined : JSON.stringify(got) !== JSON.stringify(c.value)) throw new Error(`[${c.section}] ${c.key} 没有改成功，配置文件没有动`);
+    if (c.value === null ? got !== undefined : JSON.stringify(got) !== JSON.stringify(c.value)) {
+      throw new Error(lang === 'zh' ? `[${c.section}] ${c.key} 没有改成功，配置文件没有动` : `Failed to update [${c.section}] ${c.key}; config file left untouched`);
+    }
   }
   return next;
 }
@@ -172,10 +176,10 @@ export function readConfig(home: string): ConfigData {
   };
 }
 
-export function writeConfig(home: string, changes: ConfigChange[]): void {
+export function writeConfig(home: string, changes: ConfigChange[], lang: Lang = 'en'): void {
   const path = configPath(home);
-  if (!existsSync(path)) throw new Error(`${path} 不存在：先启动一次 antevoro`);
-  const next = editConfig(readFileSync(path, 'utf8'), changes);
+  if (!existsSync(path)) throw new Error(lang === 'zh' ? `${path} 不存在：先启动一次 antevoro` : `${path} does not exist: start Antevoro once first`);
+  const next = editConfig(readFileSync(path, 'utf8'), changes, lang);
   copyFileSync(path, `${path}.bak`);
   writeAtomic(path, next);
 }

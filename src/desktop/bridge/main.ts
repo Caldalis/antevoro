@@ -20,7 +20,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   try { msg = JSON.parse(line) as typeof msg; } catch { return; }
   const { id, method } = msg;
   const fn = typeof method === 'string' ? (handlers as Record<string, Handlers[keyof Handlers] | undefined>)[method] : undefined;
-  if (!fn) { out({ id, ok: false, error: `没有这个方法：${String(method)}` }); return; }
+  if (!fn) { out({ id, ok: false, error: `Unknown method: ${String(method)}` }); return; }
   Promise.resolve().then(() => (fn as (p: unknown) => unknown)(msg.params ?? null))
     .then((result) => out({ id, ok: true, result }), (e: unknown) => out({ id, ok: false, error: e instanceof Error ? e.message : String(e) }));
 }).on('close', () => process.exit(0));   // 壳退出了

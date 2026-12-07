@@ -34,7 +34,9 @@ let pendingRoute = parseRouteArg(process.argv);
 /** @type {{ stop(): void } | null} */
 let control = null;
 
-const bridge = startBridge({ onEvent: (e) => { if (win && !win.isDestroyed()) win.webContents.send('antevoro:event', e); } });
+/** @type {{ call(m: string, p: unknown): Promise<unknown>, stop(): void } | null} */
+let bridge = null;
+const isZh = () => prefs?.language === 'zh';
 
 const paper = () => prefsFile.paperColor(prefs?.palette, nativeTheme.shouldUseDarkColors);
 
@@ -122,32 +124,39 @@ function focusAndNavigate(route) {
 }
 
 ipcMain.handle('antevoro:call', async (_e, method, params) => {
-  try { return { ok: true, result: await bridge.call(String(method), params ?? null) }; }
-  catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
+  try {
+    if (!bridge) throw new Error(isZh() ? '后台进程还没起来' : 'Background process is not ready yet');
+    return { ok: true, result: await bridge.call(String(method), params ?? null) };
+  } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
 });
 
 // 界面一加载就要偏好（画第一帧之前），所以这一个是同步的
 ipcMain.on('antevoro:prefs:get', (e) => { e.returnValue = { prefs, dark: nativeTheme.shouldUseDarkColors }; });
 
-ipcMain.handle('antevoro:prefs:set', (_e, patch) => {
+ipcMain.handle('antevoro:prefs:set', async (_e, patch) => {
+  const prevLang = prefs?.language;
   prefs = prefsFile.save({ ...prefs, ...(patch && typeof patch === 'object' ? patch : {}) });
   nativeTheme.themeSource = prefs.theme;
   if (win && !win.isDestroyed()) win.setBackgroundColor(paper());
+  if (bridge && prefs.language !== prevLang) {
+    try { await bridge.call('language.set', { language: prefs.language }); } catch { /* ignore if bridge restarting */ }
+  }
   return { prefs, dark: nativeTheme.shouldUseDarkColors };
 });
 
 // 只开三个固定的位置，路径由桥接进程给，界面传不了任意路径
 ipcMain.handle('antevoro:open', async (_e, what) => {
+  if (!bridge) return isZh() ? '后台进程还没起来' : 'Background process is not ready yet';
   /** @type {any} */
   const from = what === 'config' ? await bridge.call('config.get', null) : what === 'log' ? await bridge.call('service.get', null) : await bridge.call('overview', null);
   const target = what === 'config' ? from.path : what === 'log' ? from.log : from.home;
-  if (typeof target !== 'string' || !existsSync(target)) return `${target} 不存在`;
+  if (typeof target !== 'string' || !existsSync(target)) return isZh() ? `${target} 不存在` : `${target} does not exist`;
   return shell.openPath(target);
 });
 
 // 原生目录选择器：用来选工作区目录，不必手敲路径
 ipcMain.handle('antevoro:pickDir', async () => {
-  const opts = /** @type {import('electron').OpenDialogOptions} */ ({ title: '选择工作区目录', properties: ['openDirectory', 'createDirectory'] });
+  const opts = /** @type {import('electron').OpenDialogOptions} */ ({ title: isZh() ? '选择工作区目录' : 'Choose Workspace Folder', properties: ['openDirectory', 'createDirectory'] });
   const res = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts);
   const picked = !res.canceled ? res.filePaths[0] : null;
   if (!picked) return null;
@@ -157,9 +166,14 @@ ipcMain.handle('antevoro:pickDir', async () => {
 
 app.on('second-instance', (_e, argv) => focusAndNavigate(parseRouteArg(argv)));
 app.whenReady().then(() => {
-  if (!existsSync(UI)) { console.error(`界面还没构建：先运行 pnpm desktop:build（找不到 ${UI}）`); app.exit(1); return; }
+  if (!existsSync(UI)) { console.error(`UI build missing: run pnpm desktop:build first (${UI} not found)`); app.exit(1); return; }
   prefs = prefsFile.load();
   nativeTheme.themeSource = prefs.theme;
+  bridge = startBridge({
+    getLang: () => prefs?.language || 'en',
+    onEvent: (e) => { if (win && !win.isDestroyed()) win.webContents.send('antevoro:event', e); },
+  });
+  void bridge.call('language.set', { language: prefs.language }).catch(() => {});
   nativeTheme.on('updated', () => { if (win && !win.isDestroyed()) win.setBackgroundColor(paper()); });
   // 没打包成 .app，Dock 里默认是 Electron 的图标，换成自己的
   if (app.dock && existsSync(ICON)) app.dock.setIcon(ICON);
@@ -168,4 +182,4 @@ app.whenReady().then(() => {
   app.on('activate', () => focusAndNavigate(''));
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { quitting = true; control?.stop(); bridge.stop(); });
+app.on('before-quit', () => { quitting = true; control?.stop(); bridge?.stop(); });

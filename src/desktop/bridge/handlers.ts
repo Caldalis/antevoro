@@ -1,22 +1,23 @@
+import { existsSync } from 'node:fs';
 import { ping, signal } from '../../cli/client.ts';
 import { Queries } from './queries.ts';
 import { Actions } from './actions.ts';
 import { ensureInitialized } from '../../daemon/init.ts';
 import { readConfig, writeConfig } from './configfile.ts';
+import { languageFile, normalizeLang, readLanguage, writeLanguage, type Lang } from '../../shared/locale.ts';
 import type { Methods, MethodName } from '../api.ts';
-
-// 方法表：界面能调的就是这些。类型按 api.ts 的约定核对，少一个、形状不对都编译不过。
 
 export type Handlers = { [M in MethodName]: (params: Methods[M]['params']) => Promise<Methods[M]['result']> | Methods[M]['result'] };
 
-export function createHandlers(home: string): Handlers {
-  const q = new Queries(home);
-  const a = new Actions(home);
+export function createHandlers(home: string, initialLang?: Lang): Handlers {
+  let lang: Lang = initialLang ?? readLanguage(home);
+  const getLang = () => lang;
+  const q = new Queries(home, getLang);
+  const a = new Actions(home, getLang);
   return {
     'overview': async () => { const p = await ping(home); return q.overview({ up: !!p, pid: p?.pid ?? null }); },
     'inbox.list': () => q.inbox(),
-    // 用户确实看到了这几条：记给投递的账（和 antevoro inbox 一样）
-    'inbox.seen': async ({ ids }) => { if (ids.length) await signal(home, { source: 'user', type: 'inbox.read', key: `ids:${ids.join(',')}`, summary: `用户在桌面端看到了 ${ids.length} 条`, salience: 0 }); return null; },
+    'inbox.seen': async ({ ids }) => { if (ids.length) await signal(home, { source: 'user', type: 'inbox.read', key: `ids:${ids.join(',')}`, summary: lang === 'zh' ? `用户在桌面端看到了 ${ids.length} 条` : `User viewed ${ids.length} inbox items in desktop app`, salience: 0 }); return null; },
     'inbox.diff': ({ itemId }) => q.diff(itemId),
     'inbox.react': (p) => a.react(p),
     'inbox.confirm': ({ itemId, now }) => a.confirm(itemId, now),
@@ -36,8 +37,12 @@ export function createHandlers(home: string): Handlers {
     'halt': ({ why }) => a.halt(why),
     'resume': () => a.resume(),
     'config.get': () => readConfig(home),
-    // 第一次用还没有配置文件：和 CLI 一样先把数据目录和默认配置建出来，再改
-    'config.set': ({ changes }) => { ensureInitialized(home); writeConfig(home, changes); return readConfig(home); },
+    'config.set': ({ changes }) => {
+      ensureInitialized(home);
+      if (!existsSync(languageFile(home))) writeLanguage(home, lang);
+      writeConfig(home, changes, lang);
+      return readConfig(home);
+    },
     'secrets.list': () => q.secrets(),
     'secrets.set': ({ name, value }) => { a.secretSet(name, value); return q.secrets(); },
     'service.get': () => q.service(),
@@ -51,5 +56,10 @@ export function createHandlers(home: string): Handlers {
     'apps.running': () => q.runningApps(),
     'web.show': ({ id }) => q.webCall(id),
     'lark.grant': () => a.larkGrant(),
+    'language.set': ({ language }) => {
+      lang = normalizeLang(language);
+      if (existsSync(home)) writeLanguage(home, lang);
+      return { language: lang };
+    },
   };
 }

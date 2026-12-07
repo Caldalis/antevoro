@@ -3,14 +3,17 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 // 界面能碰到的全部能力：调桥接进程的方法、听它转来的事件、读写外观偏好、让系统打开三个固定位置。没有文件系统，没有 node。
 
-/** @type {{ prefs: { motion: boolean }, dark: boolean }} */
+/** @type {{ prefs: { language?: 'en' | 'zh', motion: boolean }, dark: boolean }} */
 const appearance = ipcRenderer.sendSync('antevoro:prefs:get');
 
-// 启动画面在页面脚本加载之前就画出来了：关了动效的话，得赶在第一帧之前告诉页面
-if (appearance.prefs.motion === false) {
-  const mark = () => { if (!document.documentElement) return false; document.documentElement.dataset.motion = 'off'; return true; };
-  if (!mark()) { const watch = new MutationObserver(() => { if (mark()) watch.disconnect(); }); watch.observe(document, { childList: true }); }
-}
+// 启动画面在页面脚本加载之前就画出来了：关了动效或切了语言，赶在第一帧前告诉页面
+const applyEarly = () => {
+  if (!document.documentElement) return false;
+  if (appearance.prefs.motion === false) document.documentElement.dataset.motion = 'off';
+  document.documentElement.lang = appearance.prefs.language === 'zh' ? 'zh-CN' : 'en';
+  return true;
+};
+if (!applyEarly()) { const watch = new MutationObserver(() => { if (applyEarly()) watch.disconnect(); }); watch.observe(document, { childList: true }); }
 
 contextBridge.exposeInMainWorld('antevoro', {
   call: (/** @type {string} */ method, /** @type {unknown} */ params) => ipcRenderer.invoke('antevoro:call', method, params ?? null),

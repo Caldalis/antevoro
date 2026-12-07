@@ -10,8 +10,8 @@ const path = require('node:path');
 const ROOT = process.env.ANTEVORO_ROOT ? path.resolve(process.env.ANTEVORO_ROOT) : path.resolve(__dirname, '../../..');
 const ENTRY = path.join(ROOT, 'src', 'desktop', 'bridge', 'main.ts');
 
-/** @param {{ onEvent: (e: unknown) => void }} opts */
-function startBridge({ onEvent }) {
+/** @param {{ onEvent: (e: unknown) => void, getLang?: () => 'en' | 'zh' }} opts */
+function startBridge({ onEvent, getLang }) {
   /** @type {Map<number, { resolve: (v: unknown) => void, reject: (e: Error) => void }>} */
   const pending = new Map();
   /** @type {import('node:child_process').ChildProcess | null} */
@@ -19,6 +19,7 @@ function startBridge({ onEvent }) {
   let nextId = 1;
   let stopped = false;
   let lastError = '';
+  const isZh = () => (getLang ? getLang() === 'zh' : false);
 
   const failAll = (/** @type {string} */ why) => {
     lastError = why;
@@ -28,8 +29,9 @@ function startBridge({ onEvent }) {
 
   const start = () => {
     const node = process.env.ANTEVORO_NODE || 'node';
+    const lang = getLang ? getLang() : 'en';
     // 打包后 node 就是应用自己的可执行文件：Node 模式靠这个环境变量（对真正的 node 无影响）
-    const proc = spawn(node, ['--experimental-strip-types', ENTRY], { cwd: ROOT, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
+    const proc = spawn(node, ['--experimental-strip-types', ENTRY], { cwd: ROOT, env: { ...process.env, ANTEVORO_LANG: lang, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
     child = proc;
     if (proc.stdout) {
       createInterface({ input: proc.stdout }).on('line', (line) => {
@@ -42,10 +44,13 @@ function startBridge({ onEvent }) {
         if (m.ok) p.resolve(m.result); else p.reject(new Error(String(m.error)));
       });
     }
-    proc.on('error', (e) => { if (child === proc) child = null; failAll(`启动不了后台进程（${e.message}）。需要 PATH 里有 Node 24 或更新的版本`); });
+    proc.on('error', (e) => {
+      if (child === proc) child = null;
+      failAll(isZh() ? `启动不了后台进程（${e.message}）。需要 PATH 里有 Node 24 或更新的版本` : `Failed to start background process (${e.message}). Node.js 24 or later is required in PATH.`);
+    });
     proc.on('exit', (code) => {
       if (child === proc) child = null;
-      failAll(`后台进程退出了（退出码 ${code}）`);
+      failAll(isZh() ? `后台进程退出了（退出码 ${code}）` : `Background process exited (code ${code})`);
       if (!stopped) setTimeout(start, 1500);
     });
   };
@@ -56,7 +61,7 @@ function startBridge({ onEvent }) {
     call(method, params) {
       return new Promise((resolve, reject) => {
         const proc = child;
-        if (!proc || !proc.stdin || !proc.stdin.writable) { reject(new Error(lastError || '后台进程还没起来')); return; }
+        if (!proc || !proc.stdin || !proc.stdin.writable) { reject(new Error(lastError || (isZh() ? '后台进程还没起来' : 'Background process is not ready yet'))); return; }
         const id = nextId++;
         pending.set(id, { resolve, reject });
         proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`);

@@ -6,13 +6,14 @@ const path = require('node:path');
 // 放在壳这边是因为开窗口之前就要知道主题，否则深色用户每次启动先看到一下白底。
 // 可选的值在界面那边（ui/appearance.ts）也有一份，带着给人看的名字；两边要一致。
 
-/** @typedef {{ theme: 'system' | 'light' | 'dark', palette: string, accent: string, fontSize: number, font: string, motion: boolean }} Prefs */
+/** @typedef {{ language: 'en' | 'zh', theme: 'system' | 'light' | 'dark', palette: string, accent: string, fontSize: number, font: string, motion: boolean }} Prefs */
 
 /** @type {Prefs} */
-const DEFAULTS = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+const DEFAULTS = { language: 'en', theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
 
 /** @type {Record<keyof Prefs, unknown[]>} */
 const ALLOWED = {
+  language: ['en', 'zh'],
   theme: ['system', 'light', 'dark'],
   palette: ['classic', 'paper', 'slate', 'sage', 'ink'],
   accent: ['graphite', 'amber', 'blue', 'green', 'violet', 'rose'],
