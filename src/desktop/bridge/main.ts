@@ -22,7 +22,12 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const fn = typeof method === 'string' ? (handlers as Record<string, Handlers[keyof Handlers] | undefined>)[method] : undefined;
   if (!fn) { out({ id, ok: false, error: `Unknown method: ${String(method)}` }); return; }
   Promise.resolve().then(() => (fn as (p: unknown) => unknown)(msg.params ?? null))
-    .then((result) => out({ id, ok: true, result }), (e: unknown) => out({ id, ok: false, error: e instanceof Error ? e.message : String(e) }));
+    .then((result) => {
+      if (method === 'language.set' && result && typeof (result as { language?: unknown }).language === 'string') {
+        process.env.ANTEVORO_LANG = (result as { language: string }).language;
+      }
+      out({ id, ok: true, result });
+    }, (e: unknown) => out({ id, ok: false, error: e instanceof Error ? e.message : String(e) }));
 }).on('close', () => process.exit(0));   // 壳退出了
 
 // 订阅 daemon 的推送；它没在跑或断了就隔几秒再连，连接状态的变化也告诉界面

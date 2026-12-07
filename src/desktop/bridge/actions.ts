@@ -26,8 +26,9 @@ export class Actions {
   private zh(): boolean { return this.getLang() === 'zh'; }
 
   private initHome(): void {
-    ensureInitialized(this.home);
-    if (!existsSync(languageFile(this.home))) writeLanguage(this.home, this.getLang());
+    const lang = this.getLang();
+    ensureInitialized(this.home, lang);
+    if (!existsSync(languageFile(this.home))) writeLanguage(this.home, lang);
   }
 
   private async send<T>(req: Req, timeoutMs: number, queue: boolean): Promise<{ reply: T } | { reply: null; queued: boolean; why: string }> {

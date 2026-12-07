@@ -38,7 +38,7 @@ export function createHandlers(home: string, initialLang?: Lang): Handlers {
     'resume': () => a.resume(),
     'config.get': () => readConfig(home),
     'config.set': ({ changes }) => {
-      ensureInitialized(home);
+      ensureInitialized(home, lang);
       if (!existsSync(languageFile(home))) writeLanguage(home, lang);
       writeConfig(home, changes, lang);
       return readConfig(home);
