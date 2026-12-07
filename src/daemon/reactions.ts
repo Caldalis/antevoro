@@ -4,7 +4,7 @@ import type { SignalBus } from './bus.ts';
 import type { Guard } from './guard.ts';
 import type { InboxItem, ItemStatus, Goal, HandGrant } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
-import { splitOption, toPick, SKIP_OPTION, RECOMMEND_MARK } from '../shared/options.ts';
+import { splitOption, toPick, isSkipOption, stripRecommendMark } from '../shared/options.ts';
 import { parseRecipe, parseUndo, executeRecipe, executeUndo, discardWorktree, describeRecipe, type Executors } from './landing/index.ts';
 import { defaultAuthority } from './tools/goals.ts';
 import { bumpRecord, downgrade, propagateAuthority, grantOnNod, ceilingBlocks, describeCeiling, levelFor, levelNeeded, levelRank, DOWNGRADE_MEANS } from './record.ts';
@@ -227,8 +227,8 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
   // question：=k 选第 k 项，=0 自己说
   const k = Number(p.reaction.slice(1));
   const remark = k === 0 ? '' : (p.text ?? '').trim().slice(0, 500);
-  const picked = k === 0 ? (p.text ?? '').trim() : splitOption(item.options?.[k - 1] ?? '').label.replace(RECOMMEND_MARK, '');
-  const answer = picked === SKIP_OPTION ? '暂时不用，这次不做这个决定' : picked === '都不对' ? '都不对，上面的方案都不合适' : picked;
+  const picked = k === 0 ? (p.text ?? '').trim() : stripRecommendMark(splitOption(item.options?.[k - 1] ?? '').label);
+  const answer = isSkipOption(picked) ? '暂时不用，这次不做这个决定' : picked === '都不对' ? '都不对，上面的方案都不合适' : picked;
   if (!answer) return { ok: false, detail: '=0 后面要跟你的答案' };
   const said = remark ? `答：${answer}（备注：${remark}）` : `答：${answer}`;
   close(k === 0 ? `=0:${answer.slice(0, 200)}` : p.reaction, { detail: `${item.detail ?? ''}\n\n${said}`.trim() });
