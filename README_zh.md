@@ -11,6 +11,8 @@
   <p>
     <a href="https://github.com/Caldalis/antevoro/releases/latest"><img src="https://img.shields.io/github/v/release/Caldalis/antevoro?style=flat&logo=github&label=release&color=2563EB" alt="Release"></a>
     <a href="https://github.com/Caldalis/antevoro/stargazers"><img src="https://img.shields.io/github/stars/Caldalis/antevoro?style=flat&logo=github&color=D97706" alt="Stars"></a>
+    <a href="https://github.com/Caldalis/antevoro/issues"><img src="https://img.shields.io/github/issues/Caldalis/antevoro?style=flat&logo=github&color=6366F1" alt="Issues"></a>
+    <a href="https://github.com/Caldalis/antevoro/pulls"><img src="https://img.shields.io/badge/PRs-welcome-0D9488" alt="PRs Welcome"></a>
     <img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E4%B8%AD%E6%96%87-64748B" alt="EN / 中文">
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-16A34A" alt="License"></a>
   </p>
