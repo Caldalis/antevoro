@@ -38,7 +38,7 @@ No prompt engineering, no constant supervision. It runs quietly in the backgroun
 
 ## Installation
 
-Download `Antevoro-0.0.2-arm64.dmg` from [Releases](https://github.com/Caldalis/antevoro/releases/latest), mount the disk image, and drag Antevoro into Applications. Current builds are ad-hoc signed prior to notarization—on first launch, right-click the app and select **Open**. The bundle includes its own runtime, the Codex CLI, and a precompiled perception helper, with no additional dependencies required.
+Download `Antevoro-0.0.3-arm64.dmg` from [Releases](https://github.com/Caldalis/antevoro/releases/latest), mount the disk image, and drag Antevoro into Applications. Current builds are ad-hoc signed prior to notarization—on first launch, right-click the app and select **Open**. The bundle includes its own runtime, the Codex CLI, and a precompiled perception helper, with no additional dependencies required.
 
 To run from source (requires macOS, Node.js 24+, pnpm, and [Codex CLI](https://github.com/openai/codex)):
 

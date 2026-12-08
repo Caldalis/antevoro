@@ -38,7 +38,7 @@
 
 ## 安装
 
-前往 [Releases](https://github.com/Caldalis/antevoro/releases/latest) 下载 `Antevoro-0.0.2-arm64.dmg`，打开镜像并将 Antevoro 拖入「应用程序」。当前构建采用 ad-hoc 签名（尚未完成公证），首次启动时请右键点击应用并选择「打开」。安装包已内置运行时环境、Codex CLI 与预编译的感知助手，无需安装其他依赖。
+前往 [Releases](https://github.com/Caldalis/antevoro/releases/latest) 下载 `Antevoro-0.0.3-arm64.dmg`，打开镜像并将 Antevoro 拖入「应用程序」。当前构建采用 ad-hoc 签名（尚未完成公证），首次启动时请右键点击应用并选择「打开」。安装包已内置运行时环境、Codex CLI 与预编译的感知助手，无需安装其他依赖。
 
 如需从源码运行，请准备 macOS、Node.js 24+、pnpm 与 [Codex CLI](https://github.com/openai/codex)：
 
