@@ -16,6 +16,8 @@ import { ActivityView } from './views/ActivityView.tsx';
 import { MemoryView } from './views/MemoryView.tsx';
 import { MetricsView } from './views/MetricsView.tsx';
 import { SettingsView } from './views/SettingsView.tsx';
+import { UpdateBanner } from './UpdateBanner.tsx';
+import { useUpdate } from './update.ts';
 import type { Overview, TellResult } from '../api.ts';
 
 type PageId = 'inbox' | 'overview' | 'goals' | 'activity' | 'memory' | 'metrics';
@@ -39,6 +41,8 @@ function Shell() {
   const lang = useLang();
   const t = useT();
   const overview = useQuery('overview', null, ['inbox', 'wake', 'hands', 'attention', 'halt']);
+  const update = useUpdate();
+  const [restartingDaemon, setRestartingDaemon] = useState(false);
   const [tellOpen, setTellOpen] = useState(false);
   const [haltOpen, setHaltOpen] = useState(false);
   const [draft, setDraft] = useState('');
@@ -128,7 +132,25 @@ function Shell() {
     overview.reload();
   };
 
+  const restartDaemon = async () => {
+    setRestartingDaemon(true);
+    try {
+      const svc = await call('service.get', null);
+      if (!svc.installed) { go('settings/service'); return; }
+      const r = await call('service.do', { action: 'restart' });
+      toast({ tone: r.ok ? 'ok' : 'bad', title: r.ok ? t.update.restartDaemonOk : t.update.restartDaemonFail, detail: r.detail });
+      setTimeout(overview.reload, 1500);
+    } catch (e) {
+      toast({ tone: 'bad', title: t.update.restartDaemonFail, detail: (e as Error).message });
+    } finally {
+      setRestartingDaemon(false);
+    }
+  };
+
   const ready = !!o?.hasData;
+  const daemonMismatch = !!o && o.daemon.up && o.daemon.version !== o.appVersion;
+  const showUpdateBanner = !!update?.bannerVisible;
+  const showBanners = (!!o && (!!o.halt || (!o.daemon.up && o.hasData) || daemonMismatch)) || showUpdateBanner;
 
   return (
     <div className="flex h-full">
@@ -174,10 +196,16 @@ function Shell() {
       </aside>
 
       <main className="flex min-w-0 flex-1 flex-col bg-paper">
-        {o && (o.halt || (!o.daemon.up && o.hasData)) && (
+        {showBanners && (
           <div className="shrink-0 space-y-2 px-6 pt-3">
-            {o.halt && <Notice tone="bad" title={t.shell.haltedBannerTitle} action={<Button small onClick={() => void resume()}>{t.shell.resumeBtn}</Button>}>{t.shell.haltedSince(clock(o.halt.at, lang), o.halt.why)}</Notice>}
-            {!o.daemon.up && o.hasData && <Notice tone="warn" title={t.shell.downBannerTitle} action={<Button small onClick={() => go('settings/service')}>{t.shell.goStart}</Button>}>{t.shell.downBannerBody}</Notice>}
+            {o?.halt && <Notice tone="bad" title={t.shell.haltedBannerTitle} action={<Button small onClick={() => void resume()}>{t.shell.resumeBtn}</Button>}>{t.shell.haltedSince(clock(o.halt.at, lang), o.halt.why)}</Notice>}
+            {o && !o.daemon.up && o.hasData && <Notice tone="warn" title={t.shell.downBannerTitle} action={<Button small onClick={() => go('settings/service')}>{t.shell.goStart}</Button>}>{t.shell.downBannerBody}</Notice>}
+            {daemonMismatch && o && (
+              <Notice tone="warn" title={t.update.daemonMismatchTitle(o.appVersion, o.daemon.version)} action={<Button small variant="primary" busy={restartingDaemon} onClick={() => void restartDaemon()}>{t.update.restartDaemonBtn}</Button>}>
+                {t.update.daemonMismatchBody}
+              </Notice>
+            )}
+            <UpdateBanner go={go} />
           </div>
         )}
         <div className="min-h-0 flex-1">

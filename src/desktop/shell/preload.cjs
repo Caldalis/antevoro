@@ -31,4 +31,21 @@ contextBridge.exposeInMainWorld('antevoro', {
   setPrefs: (/** @type {unknown} */ patch) => ipcRenderer.invoke('antevoro:prefs:set', patch),
   open: (/** @type {string} */ what) => ipcRenderer.invoke('antevoro:open', what),
   pickDir: () => ipcRenderer.invoke('antevoro:pickDir'),
+  update: {
+    get: () => ipcRenderer.invoke('antevoro:update:get'),
+    check: () => ipcRenderer.invoke('antevoro:update:check'),
+    download: () => ipcRenderer.invoke('antevoro:update:download'),
+    cancel: () => ipcRenderer.invoke('antevoro:update:cancel'),
+    open: () => ipcRenderer.invoke('antevoro:update:open'),
+    reveal: () => ipcRenderer.invoke('antevoro:update:reveal'),
+    openRelease: () => ipcRenderer.invoke('antevoro:update:openRelease'),
+    setAutoCheck: (/** @type {boolean} */ enabled) => ipcRenderer.invoke('antevoro:update:setAutoCheck', enabled),
+    skip: (/** @type {string | null | undefined} */ version) => ipcRenderer.invoke('antevoro:update:skip', version),
+    dismiss: () => ipcRenderer.invoke('antevoro:update:dismiss'),
+    onChange: (/** @type {(s: unknown) => void} */ fn) => {
+      const handler = (/** @type {unknown} */ _e, /** @type {unknown} */ state) => fn(state);
+      ipcRenderer.on('antevoro:update', handler);
+      return () => { ipcRenderer.removeListener('antevoro:update', handler); };
+    },
+  },
 });

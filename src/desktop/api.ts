@@ -13,7 +13,8 @@ export interface ActionResult { ok: boolean; detail: string; queued?: boolean }
 export interface Overview {
   home: string;
   hasData: boolean;
-  daemon: { up: boolean; pid: number | null };
+  appVersion: string;
+  daemon: { up: boolean; pid: number | null; version: string | null };
   halt: { at: string; why: string } | null;
   ceiling: CeilingView | null;
   attention: { state: Attention; idleMinutes: number | null };
@@ -161,6 +162,42 @@ export interface DiffData { title: string; summary: string; text: string; trunca
 
 // 桥接进程推给界面的事件：daemon 的八类推送原样转发，外加连接状态
 export interface BridgeEvent { kind: 'inbox' | 'wake' | 'hands' | 'attention' | 'signal' | 'halt' | 'gui' | 'perception' | 'daemon'; ts: string; data: Record<string, unknown> }
+
+export type UpdateStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'verifying' | 'downloaded' | 'error';
+export type UpdateErrorCode = 'network' | 'rate_limited' | 'no_release' | 'no_asset' | 'invalid_url' | 'sha_fetch' | 'sha_mismatch' | 'download_incomplete' | 'open_failed' | 'unknown';
+
+export interface UpdateRelease {
+  version: string;
+  tag: string;
+  name: string;
+  notes: string;
+  publishedAt: string | null;
+  releaseUrl: string;
+  assetName: string;
+  assetUrl: string;
+  assetSize: number | null;
+  sha256Url: string | null;
+}
+
+export interface UpdateState {
+  packaged: boolean;
+  currentVersion: string;
+  autoCheck: boolean;
+  skippedVersion: string | null;
+  dismissedVersion: string | null;
+  status: UpdateStatus;
+  checkedAt: string | null;
+  release: UpdateRelease | null;
+  downloadedBytes: number;
+  totalBytes: number | null;
+  installerPath: string | null;
+  verified: boolean;
+  errorCode: UpdateErrorCode | null;
+  errorDetail: string | null;
+  errorPhase: 'check' | 'download' | null;
+  releasesPageUrl: string;
+  bannerVisible: boolean;
+}
 
 export interface Methods {
   'overview': { params: null; result: Overview };

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { SpoolRequest, SpoolSignal } from './sources/spool.ts';
 import { isEventKind, EVENT_KINDS, type Events, type EventKind } from './events.ts';
+import { APP_VERSION } from '../shared/version.ts';
 
 // unix socket 接口（architecture-v3 §1.2、阶段 IV 的前置）：daemon 唯一的进程间接口。CLI 与将来的桌面壳都是它的无逻辑客户端。
 // 一行一条 JSON-RPC 2.0（{id, method, params} → {id, result} | {id, error}）。方法：request（和 spool 同一套请求，同步拿回执）、signal（投一条信号）、ping、
@@ -79,7 +80,7 @@ export class SocketServer {
     try { msg = JSON.parse(line) as typeof msg; } catch { this.reply(sock, null, undefined, { code: -32700, message: '不是 JSON' }); return; }
     const id = msg.id ?? null;
     try {
-      if (msg.method === 'ping') return this.reply(sock, id, { ok: true, pid: process.pid });
+      if (msg.method === 'ping') return this.reply(sock, id, { ok: true, pid: process.pid, version: APP_VERSION });
       if (msg.method === 'status') return this.reply(sock, id, this.d.status ? this.d.status() : { ok: false, detail: '这个 daemon 没有状态快照' });
       if (msg.method === 'subscribe') {
         const raw = msg.params && typeof msg.params === 'object' ? (msg.params as { kinds?: unknown }).kinds : undefined;

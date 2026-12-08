@@ -62,3 +62,9 @@ test('plist：带上 Node 模式标记，打包后同一份可执行文件也能
   assert.ok(p.includes('/Applications/Antevoro.app/Contents/MacOS/Antevoro'));
   assert.ok(p.includes('--experimental-strip-types'));
 });
+
+test('打包脚本：装入更新器壳文件并顺手生成 DMG 的 sha256 校验文件', () => {
+  const script = readFileSync(join(repoRoot, 'scripts', 'package-app.mjs'), 'utf8');
+  assert.match(script, /'updater\.cjs'/);
+  assert.match(script, /\.sha256/);
+});

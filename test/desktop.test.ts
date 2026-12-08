@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
 import { Guard } from '../src/daemon/guard.ts';
@@ -126,7 +128,9 @@ test('桌面端写：每一种请求都过 daemon 自己的校验；daemon 不�
   srv.start();
   await new Promise((r) => setTimeout(r, 150));
   try {
-    assert.equal((await h.overview(null)).daemon.pid, process.pid);
+    const live = await h.overview(null);
+    assert.equal(live.daemon.pid, process.pid);
+    assert.equal(live.daemon.version, live.appVersion);
     assert.deepEqual(await h['inbox.react']({ itemId: 'item-q', reaction: '=0', text: '都不是，用丙' }), { reaction: '=0', title: '条目', ok: true, detail: '已落地' });
     assert.equal((await h['inbox.confirm']({ itemId: 'item-r3', now: true })).detail, '收到 confirm');
     assert.equal((await h['inbox.undo']({ itemId: 'item-landed', note: '改主意了' })).ok, true);
@@ -150,6 +154,26 @@ test('桌面端写：每一种请求都过 daemon 自己的校验；daemon 不�
     assert.deepEqual((seen[7]!.values as Record<string, unknown>).quietHours, [{ from: '23:00', to: '07:00' }]);
     assert.deepEqual(await h['inbox.undo']({ itemId: 'item-landed', note: '炸' }), { ok: false, detail: 'daemon 出错：库锁住了' }, 'daemon 自己出错时回的是数组，错误原因不能丢');
   } finally { srv.stop(); }
+
+  // 兼容旧版 daemon（ping 不带 version 字段）与版本落后 daemon：overview 能识别出版本不一致
+  for (const pingReply of [{ ok: true, pid: 42424 }, { ok: true, pid: 42424, version: '0.0.1' }]) {
+    const legacy = createServer((sock) => {
+      createInterface({ input: sock }).on('line', (line) => {
+        const m = JSON.parse(line) as { id?: unknown; method?: unknown };
+        if (m.method === 'ping') sock.write(`${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: pingReply })}\n`);
+      });
+    });
+    await new Promise<void>((resolve) => legacy.listen(join(home, 'antevoro.sock'), () => resolve()));
+    try {
+      const ov = await h.overview(null);
+      assert.equal(ov.daemon.up, true);
+      assert.equal(ov.daemon.pid, 42424);
+      assert.equal(ov.daemon.version, 'version' in pingReply ? pingReply.version : null);
+      assert.notEqual(ov.daemon.version, ov.appVersion);
+    } finally {
+      await new Promise<void>((resolve) => legacy.close(() => resolve()));
+    }
+  }
 });
 
 test('桌面端改配置：只换被改的值，注释和别的键原样；类型不对、不认识的键被拒；密钥 0600 且不回显', async () => {

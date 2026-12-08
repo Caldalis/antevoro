@@ -5,6 +5,7 @@ import { Button, Dot, Loading, Notice, Row, Section, TextInput } from '../../com
 import { useLang, useT } from '../../i18n/index.ts';
 import { Dialog, useToast } from '../../overlays.tsx';
 import { RestartHint, markRestartNeeded } from './common.tsx';
+import { UpdateSection } from '../../UpdateBanner.tsx';
 import type { CheckView } from '../../../api.ts';
 
 const CHECK_NAME_ZH: Record<string, string> = { 'CLI 通道': '和后台的连接', 'spool 积压': '排队没处理的请求', 常驻: '常驻服务', 钩子挂载: '终端钩子', 菜单栏的读者: '菜单栏' };
@@ -56,6 +57,8 @@ export function ServiceSettings({ go }: { go: (to: string) => void }) {
           <Row label={ts.homeLabel} hint={o.data?.home}><Button onClick={() => void window.antevoro.open('home')}>{ts.revealFinder}</Button></Row>
         </div>
       </Section>
+
+      <UpdateSection />
 
       <Section title={ts.doctorTitle} hint={d.loading && !d.data ? ts.doctorChecking : broken ? ts.doctorBroken(broken) : ts.doctorAllGood} actions={<Button small onClick={d.reload}>{ts.recheck}</Button>} flush>
         {d.loading && !d.data ? <Loading /> : checks.map((c) => <CheckRow key={c.name} check={c} go={go} />)}

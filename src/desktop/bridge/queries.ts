@@ -5,6 +5,7 @@ import { Store } from '../../store/repo.ts';
 import { loadConfig, type AntevoroConfig } from '../../shared/config.ts';
 import { DEFAULT_GUARD, type Goal, type InboxItem, type Trigger } from '../../shared/types.ts';
 import { readLanguage, type Lang } from '../../shared/locale.ts';
+import { APP_VERSION } from '../../shared/version.ts';
 import { DEFAULT_GOAL_ID, BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID, defaultGoalStatement, defaultGoalNote, bootstrapWhy, dailyConsolidationWhy, deepConsolidationWhy } from '../../daemon/init.ts';
 import { Guard } from '../../daemon/guard.ts';
 import { deriveAttention } from '../../daemon/attention.ts';
@@ -97,14 +98,14 @@ export class Queries {
     return roots.length ? this.workspace.ws.repos().map((r) => r.name) : [];
   }
 
-  overview(daemon: { up: boolean; pid: number | null }): Overview {
+  overview(daemon: { up: boolean; pid: number | null; version: string | null }): Overview {
     const lang = this.lang();
     const cfg = this.config();
     const now = new Date();
     const perception = readPerception(this.home);
     const plugins = readPlugins(this.home);
     const empty: Overview = {
-      home: this.home, hasData: false, daemon, halt: null, ceiling: null,
+      home: this.home, hasData: false, appVersion: APP_VERSION, daemon, halt: null, ceiling: null,
       attention: { state: 'away', idleMinutes: null },
       chief: { thread: null, rotations: 0, awake: false, lastWake: null },
       pending: [], hands: { running: [], undisposed: 0 },

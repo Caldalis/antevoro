@@ -34,6 +34,7 @@ No prompt engineering, no constant supervision. It runs quietly in the backgroun
 - **Unobtrusive autonomous pacing**: runs periodic checks and background preparation while you are away, and wakes after idle intervals, on direct @mentions, or ahead of upcoming meetings—never stealing focus or input. Unseen findings wait for a natural break and arrive as a single digest.
 - **Configurable guardrails**: fine-grained controls over wake cadence, daily token budget, workspaces, execution scope, and authority ceilings—paired with a three-mode trust system (Auto / Open / Bypass) and an instant emergency stop.
 - **English & Simplified Chinese**: defaults to English across the desktop app, CLI, menubar, notifications, and assistant charters, with instant language switching in Settings.
+- **Approval-first app updates**: quietly checks GitHub Releases for newer versions and notifies you without downloading automatically; downloads only after you confirm, verifies the DMG against its SHA-256 checksum, and alerts you if the background service needs a restart after upgrading.
 
 ## Installation
 

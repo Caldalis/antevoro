@@ -1,5 +1,6 @@
 import type { BridgeEvent, MethodName, Methods } from '../api.ts';
 import type { Appearance, Prefs } from './appearance.ts';
+import type { UpdateState } from './update.ts';
 
 // 界面眼里的全部外部世界：壳在 preload 里挂上来的这几样
 
@@ -15,6 +16,19 @@ declare global {
       setPrefs(patch: Partial<Prefs>): Promise<Appearance>;
       open(what: 'config' | 'log' | 'home'): Promise<string>;
       pickDir?(): Promise<string | null>;
+      update?: {
+        get(): Promise<UpdateState | null>;
+        check(): Promise<UpdateState | null>;
+        download(): Promise<UpdateState | null>;
+        cancel(): Promise<UpdateState | null>;
+        open(): Promise<{ ok: boolean; error: string }>;
+        reveal(): Promise<boolean>;
+        openRelease(): Promise<boolean>;
+        setAutoCheck(enabled: boolean): Promise<UpdateState | null>;
+        skip(version?: string | null): Promise<UpdateState | null>;
+        dismiss(): Promise<UpdateState | null>;
+        onChange(fn: (state: UpdateState) => void): () => void;
+      };
     };
   }
 }

@@ -64,9 +64,9 @@ export async function signal(home: string, s: SpoolSignal): Promise<'socket' | '
   return 'spool';
 }
 
-export async function ping(home: string): Promise<{ pid: number } | null> {
+export async function ping(home: string): Promise<{ pid: number; version?: string } | null> {
   const r = await call(home, 'ping', {}, 2_000);
-  return r.ok ? (r.result as { pid: number }) : null;
+  return r.ok ? (r.result as { pid: number; version?: string }) : null;
 }
 
 export async function status(home: string): Promise<Record<string, unknown> | null> {

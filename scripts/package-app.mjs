@@ -94,7 +94,7 @@ copy('perception');
 copy('assets');
 copy('dist', join(appDir, 'dist'));
 mkdirSync(join(appDir, 'shell'));
-for (const f of ['main.cjs', 'bridge.cjs', 'control.cjs', 'prefs.cjs', 'preload.cjs']) cpSync(join(root, 'src', 'desktop', 'shell', f), join(appDir, 'shell', f));
+for (const f of ['main.cjs', 'bridge.cjs', 'control.cjs', 'prefs.cjs', 'preload.cjs', 'updater.cjs']) cpSync(join(root, 'src', 'desktop', 'shell', f), join(appDir, 'shell', f));
 mkdirSync(join(appDir, 'bin'));
 cpSync(join(root, 'bin', 'antevoro'), join(appDir, 'bin', 'antevoro'));
 execFileSync('chmod', ['755', join(appDir, 'bin', 'antevoro')]);
@@ -166,11 +166,15 @@ rmSync(stage, { recursive: true, force: true });
 mkdirSync(stage);
 renameSync(app, join(stage, 'Antevoro.app'));
 symlinkSync('/Applications', join(stage, 'Applications'));
-const dmg = join(build, `Antevoro-${version}-arm64.dmg`);
+const dmgName = `Antevoro-${version}-arm64.dmg`;
+const dmg = join(build, dmgName);
 run('hdiutil', ['create', '-volname', `Antevoro ${version}`, '-srcfolder', stage, '-ov', '-format', 'UDZO', dmg]);
 renameSync(join(stage, 'Antevoro.app'), app);
 rmSync(stage, { recursive: true, force: true });
+const dmgSha = execFileSync('shasum', ['-a', '256', dmgName], { cwd: build, encoding: 'utf8' });
+writeFileSync(`${dmg}.sha256`, dmgSha);
 console.log(dmg);
+console.log(`${dmg}.sha256`);
 
 if (zip) {
   const out = join(build, `Antevoro-${version}-arm64.zip`);

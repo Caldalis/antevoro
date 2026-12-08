@@ -15,7 +15,7 @@ export function createHandlers(home: string, initialLang?: Lang): Handlers {
   const q = new Queries(home, getLang);
   const a = new Actions(home, getLang);
   return {
-    'overview': async () => { const p = await ping(home); return q.overview({ up: !!p, pid: p?.pid ?? null }); },
+    'overview': async () => { const p = await ping(home); return q.overview({ up: !!p, pid: p?.pid ?? null, version: typeof p?.version === 'string' ? p.version : null }); },
     'inbox.list': () => q.inbox(),
     'inbox.seen': async ({ ids }) => { if (ids.length) await signal(home, { source: 'user', type: 'inbox.read', key: `ids:${ids.join(',')}`, summary: lang === 'zh' ? `用户在桌面端看到了 ${ids.length} 条` : `User viewed ${ids.length} inbox items in desktop app`, salience: 0 }); return null; },
     'inbox.diff': ({ itemId }) => q.diff(itemId),

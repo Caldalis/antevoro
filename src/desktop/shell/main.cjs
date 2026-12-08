@@ -1,6 +1,6 @@
 // @ts-check
 const { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } = require('electron');
-const { existsSync } = require('node:fs');
+const { existsSync, readFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 // 打包后的应用：根目录在 Resources/app（壳的上一级），跑 TypeScript 的 node 就是应用自己的可执行文件
@@ -11,6 +11,7 @@ if (app.isPackaged) {
 const { startBridge, ROOT } = require('./bridge.cjs');
 const { desktopSocketPath, parseRouteArg, startControlServer } = require('./control.cjs');
 const prefsFile = require('./prefs.cjs');
+const { createUpdater } = require('./updater.cjs');
 
 // Antevoro 的桌面壳：单实例窗口加桥接进程。界面是 dist/desktop 里构建好的静态页面；
 // 所有数据经桥接进程（bridge/main.ts）来，壳只转发，另开一个控制 socket 供菜单栏和 CLI 唤起跳转。
@@ -36,7 +37,17 @@ let control = null;
 
 /** @type {{ call(m: string, p: unknown): Promise<unknown>, stop(): void } | null} */
 let bridge = null;
+/** @type {ReturnType<typeof createUpdater> | null} */
+let updater = null;
 const isZh = () => prefs?.language === 'zh';
+
+function readAppVersion() {
+  try {
+    const v = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  } catch { /* fallback to Electron app version */ }
+  return app.getVersion();
+}
 
 const paper = () => prefsFile.paperColor(prefs?.palette, nativeTheme.shouldUseDarkColors);
 
@@ -164,6 +175,17 @@ ipcMain.handle('antevoro:pickDir', async () => {
   return picked === home ? '~' : picked.startsWith(`${home}${path.sep}`) ? `~/${picked.slice(home.length + 1)}` : picked;
 });
 
+ipcMain.handle('antevoro:update:get', () => updater?.getState() ?? null);
+ipcMain.handle('antevoro:update:check', () => updater ? updater.check({ manual: true }) : null);
+ipcMain.handle('antevoro:update:download', () => updater ? updater.download() : null);
+ipcMain.handle('antevoro:update:cancel', () => updater?.cancelDownload() ?? null);
+ipcMain.handle('antevoro:update:open', () => updater ? updater.openInstaller() : { ok: false, error: 'Updater not ready' });
+ipcMain.handle('antevoro:update:reveal', () => updater ? updater.revealInstaller() : false);
+ipcMain.handle('antevoro:update:openRelease', () => updater ? updater.openReleasePage() : false);
+ipcMain.handle('antevoro:update:setAutoCheck', (_e, enabled) => updater ? updater.setAutoCheck(!!enabled) : null);
+ipcMain.handle('antevoro:update:skip', (_e, version) => updater ? updater.skipVersion(version) : null);
+ipcMain.handle('antevoro:update:dismiss', () => updater?.dismiss() ?? null);
+
 app.on('second-instance', (_e, argv) => focusAndNavigate(parseRouteArg(argv)));
 app.whenReady().then(() => {
   if (!existsSync(UI)) { console.error(`UI build missing: run pnpm desktop:build first (${UI} not found)`); app.exit(1); return; }
@@ -178,8 +200,22 @@ app.whenReady().then(() => {
   // 没打包成 .app，Dock 里默认是 Electron 的图标，换成自己的
   if (app.dock && existsSync(ICON)) app.dock.setIcon(ICON);
   control = startControlServer(desktopSocketPath(), (route) => focusAndNavigate(route));
+  let downloadsDir;
+  try { downloadsDir = app.getPath('downloads'); } catch { downloadsDir = app.getPath('temp'); }
+  updater = createUpdater({
+    currentVersion: readAppVersion(),
+    packaged: app.isPackaged,
+    userDataDir: app.getPath('userData'),
+    downloadsDir,
+    apiUrl: process.env.ANTEVORO_UPDATE_URL || undefined,
+    openPath: (p) => shell.openPath(p),
+    revealPath: (p) => shell.showItemInFolder(p),
+    openExternal: (url) => shell.openExternal(url),
+    onChange: (next) => { if (win && !win.isDestroyed()) win.webContents.send('antevoro:update', next); },
+  });
+  updater.start();
   createWindow(pendingRoute);
   app.on('activate', () => focusAndNavigate(''));
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { quitting = true; control?.stop(); bridge?.stop(); });
+app.on('before-quit', () => { quitting = true; updater?.stop(); control?.stop(); bridge?.stop(); });
