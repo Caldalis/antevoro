@@ -10,19 +10,19 @@
   </p>
   <p>
     <a href="https://github.com/Caldalis/antevoro/releases/latest"><img src="https://img.shields.io/github/v/release/Caldalis/antevoro?style=flat&logo=github&label=release&color=2563EB" alt="Release"></a>
+    <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
     <a href="https://github.com/Caldalis/antevoro/stargazers"><img src="https://img.shields.io/github/stars/Caldalis/antevoro?style=flat&logo=github&color=D97706" alt="Stars"></a>
     <a href="https://github.com/Caldalis/antevoro/issues"><img src="https://img.shields.io/github/issues/Caldalis/antevoro?style=flat&logo=github&color=6366F1" alt="Issues"></a>
     <a href="https://github.com/Caldalis/antevoro/pulls"><img src="https://img.shields.io/badge/PRs-welcome-0D9488" alt="PRs Welcome"></a>
-    <img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E4%B8%AD%E6%96%87-64748B" alt="EN / 中文">
     <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-16A34A" alt="License"></a>
   </p>
   <p>
-    <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white" alt="macOS Apple Silicon">
     <img src="https://img.shields.io/badge/node-24%2B-339933?logo=nodedotjs&logoColor=white" alt="Node.js 24+">
     <img src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" alt="TypeScript">
     <img src="https://img.shields.io/badge/Electron-47848F?logo=electron&logoColor=white" alt="Electron">
     <img src="https://img.shields.io/badge/SQLite-local--first-003B57?logo=sqlite&logoColor=white" alt="SQLite">
     <a href="https://github.com/openai/codex"><img src="https://img.shields.io/badge/brain-Codex%20CLI-10A37F" alt="Codex CLI"></a>
+    <img src="https://img.shields.io/badge/i18n-EN%20%C2%B7%20%E4%B8%AD%E6%96%87-64748B" alt="EN / 中文">
   </p>
 </div>
 
