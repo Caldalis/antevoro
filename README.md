@@ -18,59 +18,59 @@
 
 # Antevoro
 
-A resident proactive assistant for macOS. It watches your projects and your machine, prepares useful work ahead of time, and puts it in an inbox—nothing lands until you approve, and what lands can be undone.
+A resident proactive assistant for macOS. It observes your projects and local context, prepares actionable work in the background, and queues results in an inbox—nothing takes effect without your approval, and applied changes remain reversible.
 
-You don't write prompts for it, and you don't babysit it. It stays quietly in the background and surfaces when there is a decision worth your attention.
+No prompt engineering, no constant supervision. It runs quietly in the background and surfaces only when a decision genuinely warrants your attention.
 
-## What it does
+## Capabilities
 
-- **Prepares work ahead**: repository changes, scheduled times, or a word from you wake it up to think. It sends sandboxed "hands" into isolated copies to edit code, run tests, or research; script-only jobs run in a temp directory, and generated files move into place only after you approve. Your working tree is never touched.
-- **Waits for your nod**: prepared changes, findings, and questions go into the inbox. Merging, pushing, sending, and other real-world effects wait for your approval; irreversible actions need separate confirmation, after a review by an adversary model.
-- **Asks instead of guessing**: when several approaches are viable it lays out 2–4 labeled options with trade-offs and flags a recommendation; your pick and note come back into its next wake.
-- **Sees your machine**: it samples the frontmost app and browser page, emits app/browser signals, and keeps an app/site timeline. On proactive wakes it reads the page you are on; on demand it can list running apps, windows, and every browser tab, and read on-screen text from the window categories you enable. Excluded apps such as password managers are never read, and reading categories are off by default.
-- **Pluggable perception**: Lark/Feishu (calendar, meetings, mentions) and Gmail (read, draft, send) ship as plugins; more sources plug in under `~/.antevoro/plugins/<name>/`, each with its own settings tab.
-- **Memory with sources**: facts about you and your projects, each tied to its evidence and inspectable anytime. Consolidation checks notes against the original records, and pages that drift are re-verified.
-- **Looks things up and reads your documents**: web search and fetch (with sources) for anything newer than the model's knowledge; reads spreadsheets, documents, slides, and PDFs inside your workspaces and points out issues.
-- **Cruises on its own**: it checks in while you are away, wakes after idle stretches, on direct @mentions, or before a meeting—without stealing focus. Findings wait for a natural break and arrive as one summary of everything unseen.
-- **You set the guardrails**: wake pace, daily budget, workspaces, execution scope, a three-mode permission system (Auto / Open / Bypass), and an emergency stop.
+- **Proactive background preparation**: triggered by repository changes, scheduled wakes, or direct instructions, it dispatches sandboxed workers into isolated copies to edit code, run tests, or conduct research. Script-only tasks execute in a temporary directory, and generated artifacts move into place only upon approval—leaving your working tree untouched.
+- **Approval & adversarial review**: prepared diffs, findings, and open questions are routed to the inbox. Operations with external side effects—such as merging, pushing, or sending messages—require your sign-off; irreversible actions undergo an independent adversarial model review followed by explicit confirmation.
+- **Structured decision options**: when multiple approaches are viable, it presents 2–4 labeled options with clear trade-offs and a highlighted recommendation instead of guessing. Your selection and notes feed directly into its next wake.
+- **Local context perception**: periodically samples the frontmost application and active browser page to emit app/site signals and maintain an activity timeline. During proactive wakes, it reads context from your current page; on demand, it can list running apps, windows, and open browser tabs, and extract on-screen text strictly from window categories you enable. Excluded apps (such as password managers) are never read, and all screen-reading categories are disabled by default.
+- **Extensible perception plugins**: ships with built-in plugins for Lark/Feishu (calendar, meetings, mentions) and Gmail (read, draft, send). Additional messaging or signal sources plug in under `~/.antevoro/plugins/<name>/`, each automatically surfacing its own configuration tab in Settings.
+- **Evidence-backed memory**: retains facts and proven practices about you and your projects, each linked to its source evidence and inspectable at any time. Periodic consolidation reconciles notes against original records and re-verifies entries prone to drift.
+- **Web research & document inspection**: supports cited web search and page fetching during both reasoning and execution for information beyond model knowledge cutoffs; inspects spreadsheets, documents, slide decks, and PDFs inside your workspaces to flag issues.
+- **Unobtrusive autonomous pacing**: runs periodic checks and background preparation while you are away, and wakes after idle intervals, on direct @mentions, or ahead of upcoming meetings—never stealing focus or input. Unseen findings wait for a natural break and arrive as a single digest.
+- **Configurable guardrails**: fine-grained controls over wake cadence, daily token budget, workspaces, execution scope, and authority ceilings—paired with a three-mode trust system (Auto / Open / Bypass) and an instant emergency stop.
 - **English & Simplified Chinese**: defaults to English across the desktop app, CLI, menubar, notifications, and assistant charters, with instant language switching in Settings.
 
-## Install
+## Installation
 
-Download `Antevoro-0.0.2-arm64.dmg` from [Releases](https://github.com/Caldalis/antevoro/releases/latest), open it, and drag Antevoro into Applications. On first launch, right-click the app and choose Open — builds are ad-hoc signed until they are notarized. The app bundles its own runtime, the Codex CLI, and a precompiled perception helper, so nothing else needs to be installed.
+Download `Antevoro-0.0.2-arm64.dmg` from [Releases](https://github.com/Caldalis/antevoro/releases/latest), mount the disk image, and drag Antevoro into Applications. Current builds are ad-hoc signed prior to notarization—on first launch, right-click the app and select **Open**. The bundle includes its own runtime, the Codex CLI, and a precompiled perception helper, with no additional dependencies required.
 
-From source (macOS, Node.js 24+, pnpm, and [Codex CLI](https://github.com/openai/codex)):
+To run from source (requires macOS, Node.js 24+, pnpm, and [Codex CLI](https://github.com/openai/codex)):
 
 ```bash
 pnpm install
 ```
 
-To use `antevoro` from any directory, symlink `bin/antevoro` into your PATH.
+To invoke `antevoro` from any directory, symlink `bin/antevoro` into a directory on your `PATH`.
 
-## Getting started
+## Quick Start
 
-Open Antevoro and follow the three setup steps: enter your model API key (it stays on this machine), choose the workspaces it may observe and work in, and install the background service. Then add a goal—or just tell it something.
+Launch Antevoro and complete the three-step setup: enter your model API key (stored strictly locally), select the workspace directories it may observe and operate within, and install the background service. From there, define a goal or issue a direct instruction.
 
 ## Desktop & CLI
 
-The desktop app has six views—Inbox, Overview, Goals, Activity, Memory, and Metrics—plus Settings; `⌘K` talks to it from any view, `⌘1–6` switches views. Everything is scriptable:
+The desktop app provides six core views—Inbox, Overview, Goals, Activity, Memory, and Metrics—alongside Settings. Press `⌘K` from any view to issue an instruction, and `⌘1–6` to switch views. Every capability is scriptable via the CLI:
 
 ```bash
-antevoro tell "check for outdated dependencies"   # tell it something and wait for the result
-antevoro inbox                                    # review what it prepared
+antevoro tell "check for outdated dependencies"   # issue an instruction and await the result
+antevoro inbox                                    # review prepared items awaiting approval
 antevoro react "1Y 2N"                            # approve item 1, reject item 2
-antevoro status                                   # current status
+antevoro status                                   # inspect current daemon status
 ```
 
-Run `antevoro` with no arguments to list all commands.
+Run `antevoro` with no arguments to display all available commands.
 
-## Data & security
+## Data & Security
 
-- Everything lives in `~/.antevoro/` on this machine: database, memory, configuration, logs.
-- Model API keys are readable only by you and never reach dispatched workers.
-- Workers run sandboxed: no SSH keys or credentials, no writes outside their isolated copy or a temp directory. Unrestricted user tasks are the deliberate exception, and only for tasks you explicitly request.
-- Screen and document reading is limited to what you enable and stays inside your workspaces; excluded apps are never read, and extracted text is scrubbed for secret-like strings.
-- Web searches and fetches are logged, can be disabled entirely, and support a domain blocklist.
+- **Local-first storage**: all state—including the database, memory, configuration, and logs—resides locally under `~/.antevoro/`.
+- **Credential isolation**: model API keys are readable exclusively by your user account and are never exposed to dispatched workers.
+- **Sandboxed execution**: workers run in an isolated sandbox with no access to SSH keys or local credentials, and writes are strictly confined to their isolated copy or a temporary directory. "Unrestricted user tasks" is an explicit opt-in exception solely for tasks you initiate directly.
+- **Scoped ingestion & redaction**: screen and document reading is strictly bounded to enabled window categories and configured workspaces; excluded apps are never read, and extracted text is scrubbed for secret-like strings.
+- **Auditable web access**: all web searches and page fetches are logged, can be disabled globally, and support a domain blocklist.
 
 ## License
 
