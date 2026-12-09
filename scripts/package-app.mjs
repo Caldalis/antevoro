@@ -5,10 +5,11 @@
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildDmg } from './dmg.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
@@ -94,7 +95,7 @@ copy('perception');
 copy('assets');
 copy('dist', join(appDir, 'dist'));
 mkdirSync(join(appDir, 'shell'));
-for (const f of ['main.cjs', 'bridge.cjs', 'control.cjs', 'prefs.cjs', 'preload.cjs', 'updater.cjs']) cpSync(join(root, 'src', 'desktop', 'shell', f), join(appDir, 'shell', f));
+for (const f of ['main.cjs', 'bridge.cjs', 'control.cjs', 'menu.cjs', 'prefs.cjs', 'preload.cjs', 'tray.cjs', 'updater.cjs']) cpSync(join(root, 'src', 'desktop', 'shell', f), join(appDir, 'shell', f));
 mkdirSync(join(appDir, 'bin'));
 cpSync(join(root, 'bin', 'antevoro'), join(appDir, 'bin', 'antevoro'));
 execFileSync('chmod', ['755', join(appDir, 'bin', 'antevoro')]);
@@ -160,17 +161,19 @@ writeFileSync(join(licDir, 'THIRD_PARTY_NOTICES.md'), [
 console.log('签名…');
 run('codesign', ['--force', '--deep', '--sign', '-', app]);
 
-// 6. 安装包：DMG 里把应用和「应用程序」快捷方式放在一起，拖进去就装好
-const stage = join(build, 'dmg-stage');
-rmSync(stage, { recursive: true, force: true });
-mkdirSync(stage);
-renameSync(app, join(stage, 'Antevoro.app'));
-symlinkSync('/Applications', join(stage, 'Applications'));
+// 6. 安装包：定制拖拽安装界面（HiDPI 背景 + 卷图标 + Finder 窗口布局），再压成只读 DMG
+console.log('制作安装包（DMG）…');
 const dmgName = `Antevoro-${version}-arm64.dmg`;
 const dmg = join(build, dmgName);
-run('hdiutil', ['create', '-volname', `Antevoro ${version}`, '-srcfolder', stage, '-ov', '-format', 'UDZO', dmg]);
-renameSync(join(stage, 'Antevoro.app'), app);
-rmSync(stage, { recursive: true, force: true });
+buildDmg({
+  appPath: app,
+  dmgPath: dmg,
+  volumeName: `Antevoro ${version}`,
+  workDir: build,
+  backgroundSvg: join(root, 'assets', 'dmg-background.svg'),
+  volumeIconIcns: join(resources, 'AppIcon.icns'),
+  electronBin: join(root, 'node_modules', '.bin', 'electron'),
+});
 const dmgSha = execFileSync('shasum', ['-a', '256', dmgName], { cwd: build, encoding: 'utf8' });
 writeFileSync(`${dmg}.sha256`, dmgSha);
 console.log(dmg);

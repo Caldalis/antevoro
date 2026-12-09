@@ -63,8 +63,31 @@ test('plist：带上 Node 模式标记，打包后同一份可执行文件也能
   assert.ok(p.includes('--experimental-strip-types'));
 });
 
-test('打包脚本：装入更新器壳文件并顺手生成 DMG 的 sha256 校验文件', () => {
+test('打包脚本：装入更新器、原生菜单栏与应用菜单壳文件，并顺手生成 DMG 的 sha256 校验文件', () => {
   const script = readFileSync(join(repoRoot, 'scripts', 'package-app.mjs'), 'utf8');
   assert.match(script, /'updater\.cjs'/);
+  assert.match(script, /'tray\.cjs'/);
+  assert.match(script, /'menu\.cjs'/);
+  assert.match(script, /buildDmg/);
   assert.match(script, /\.sha256/);
+});
+
+test('DMG 布局脚本：生成正确的 Finder 窗口尺寸、背景图路径、图标坐标与矢量背景文件', async () => {
+  const dmgMod = await import(new URL('../scripts/dmg.mjs', import.meta.url).href) as {
+    DMG_LAYOUT: { width: number; height: number; appPos: [number, number]; appsPos: [number, number] };
+    buildFinderAppleScript(opts: { mountPoint: string }): string;
+  };
+  const { DMG_LAYOUT, buildFinderAppleScript } = dmgMod;
+  const svgPath = join(repoRoot, 'assets', 'dmg-background.svg');
+  assert.ok(existsSync(svgPath));
+  const svg = readFileSync(svgPath, 'utf8');
+  assert.match(svg, new RegExp(`viewBox="0 0 ${DMG_LAYOUT.width} ${DMG_LAYOUT.height}"`));
+  const script = buildFinderAppleScript({ mountPoint: '/Volumes/Antevoro 0.0.3' });
+  assert.match(script, /set current view of win to icon view/);
+  assert.match(script, /set toolbar visible of win to false/);
+  assert.match(script, /set pathbar visible of win to false/);
+  assert.match(script, /set sidebar width of win to 0/);
+  assert.match(script, /set background picture of viewOptions to file "\.background:background\.tiff"/);
+  assert.match(script, new RegExp(`set position of item "Antevoro\\.app" of win to \\{${DMG_LAYOUT.appPos[0]}, ${DMG_LAYOUT.appPos[1]}\\}`));
+  assert.match(script, new RegExp(`set position of item "Applications" of win to \\{${DMG_LAYOUT.appsPos[0]}, ${DMG_LAYOUT.appsPos[1]}\\}`));
 });
