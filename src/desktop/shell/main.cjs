@@ -12,6 +12,7 @@ if (app.isPackaged) {
 const { startBridge, ROOT } = require('./bridge.cjs');
 const { desktopSocketPath, parseRouteArg, startControlServer } = require('./control.cjs');
 const { installAppMenu } = require('./menu.cjs');
+const { createNotifier, dockBadgeText, notifySocketPath, startNotifyServer } = require('./notify.cjs');
 const prefsFile = require('./prefs.cjs');
 const { createTray } = require('./tray.cjs');
 const { createUpdater } = require('./updater.cjs');
@@ -42,6 +43,11 @@ let quitInFlight = false;
 let pendingRoute = parseRouteArg(process.argv);
 /** @type {{ stop(): void } | null} */
 let control = null;
+/** @type {{ stop(): void } | null} */
+let notifyServer = null;
+/** @type {ReturnType<typeof createNotifier> | null} */
+let notifier = null;
+let lastDockBadge = '';
 
 /** @type {{ call(m: string, p: unknown): Promise<unknown>, stop(): void } | null} */
 let bridge = null;
@@ -264,14 +270,23 @@ function focusAndNavigate(route) {
   }
 }
 
-const TRAY_MUTATING_METHODS = new Set(['inbox.react', 'inbox.confirm', 'inbox.undo', 'halt', 'resume', 'guard.set', 'service.do']);
+const TRAY_MUTATING_METHODS = new Set(['inbox.react', 'inbox.confirm', 'inbox.undo', 'inbox.seen', 'halt', 'resume', 'guard.set', 'service.do']);
+
+/** @param {import('./tray.cjs').TrayState | null} state */
+function syncDockBadge(state) {
+  if (!app.dock || typeof app.dock.setBadge !== 'function') return;
+  const next = dockBadgeText(state);
+  if (next === lastDockBadge) return;
+  lastDockBadge = next;
+  app.dock.setBadge(next);
+}
 
 ipcMain.handle('antevoro:call', async (_e, method, params) => {
   try {
     if (!bridge) throw new Error(isZh() ? '后台进程还没起来' : 'Background process is not ready yet');
     const m = String(method);
     const result = await bridge.call(m, params ?? null);
-    if (TRAY_MUTATING_METHODS.has(m)) tray?.scheduleRefresh(m === 'service.do' ? 1200 : 200);
+    if (TRAY_MUTATING_METHODS.has(m)) tray?.scheduleRefresh(m === 'service.do' ? 1200 : m === 'inbox.seen' ? 350 : 200);
     return { ok: true, result };
   } catch (e) { return { ok: false, error: e instanceof Error ? e.message : String(e) }; }
 });
@@ -344,7 +359,7 @@ if (hasSingleInstanceLock) {
       if (win && !win.isDestroyed()) win.webContents.send('antevoro:event', e);
       const ev = /** @type {{ kind?: string, data?: Record<string, unknown> } | null} */ (e && typeof e === 'object' ? e : null);
       if (!ev) return;
-      if (ev.kind === 'inbox' || ev.kind === 'halt' || ev.kind === 'daemon' || (ev.kind === 'wake' && ev.data?.phase === 'ended') || (ev.kind === 'signal' && ev.data?.type === 'user.configured')) {
+      if (ev.kind === 'inbox' || ev.kind === 'halt' || ev.kind === 'daemon' || (ev.kind === 'wake' && (ev.data?.phase === 'finished' || ev.data?.phase === 'ended')) || (ev.kind === 'signal' && ev.data?.type === 'user.configured')) {
         tray?.scheduleRefresh(200);
       }
     },
@@ -354,6 +369,13 @@ if (hasSingleInstanceLock) {
   // 没打包成 .app，Dock 里默认是 Electron 的图标，换成自己的
   if (app.dock && existsSync(ICON)) app.dock.setIcon(ICON);
   control = startControlServer(desktopSocketPath(), (route) => focusAndNavigate(route));
+  notifier = createNotifier({
+    onClick: (route) => focusAndNavigate(route || 'inbox'),
+  });
+  notifyServer = startNotifyServer(notifySocketPath(), (payload) => {
+    tray?.scheduleRefresh(100);
+    return notifier ? notifier.show(payload) : false;
+  });
   tray = createTray({
     iconPath: TRAY_ICON,
     getLang: () => prefs?.language || 'en',
@@ -366,6 +388,8 @@ if (hasSingleInstanceLock) {
     onRestartService: async () => /** @type {any} */ (bridge ? await bridge.call('service.do', { action: 'restart' }) : { ok: false, detail: isZh() ? '后台进程还没起来' : 'Background process is not ready yet' }),
     onQuitUi: () => { void performQuit('ui'); },
     onQuitAll: () => { void performQuit('all'); },
+    onStateChange: syncDockBadge,
+    onNotify: (payload) => (notifier ? notifier.show(payload) : false),
   });
   let downloadsDir;
   try { downloadsDir = app.getPath('downloads'); } catch { downloadsDir = app.getPath('temp'); }
@@ -392,8 +416,11 @@ if (hasSingleInstanceLock) {
       return;
     }
     quitting = true;
+    if (app.dock && typeof app.dock.setBadge === 'function') app.dock.setBadge('');
     tray?.destroy();
     updater?.stop();
+    notifyServer?.stop();
+    notifier?.clear();
     control?.stop();
     bridge?.stop();
   });

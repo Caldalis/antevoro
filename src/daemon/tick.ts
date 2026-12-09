@@ -44,6 +44,7 @@ import { Workspace } from './workspace.ts';
 import { reloadWorkspaceRoots } from './workspace-reload.ts';
 import { addWorkspaceDir } from './workspace-add.ts';
 import { NudgeDeliverer } from './nudge.ts';
+import { seenSinceAsk } from './delivery.ts';
 import { Refresher } from './refresh.ts';
 import { Waker } from './waker.ts';
 import type { TellReply } from './tell.ts';
@@ -158,7 +159,7 @@ export class Daemon {
       sleptAt: () => this.lastWakeFromSleep, context: (flags, now) => this.wakeContext(flags, now), inboxChanged: () => this.inbox.renderBadge(), soon: (ms) => this.scheduleTick(ms),
       framing: (triggers, now, heartbeat) => this.framing(triggers, now, heartbeat), lang: getLang,
     });
-    const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log, lang: getLang });
+    const nudger = new NudgeDeliverer({ store: this.store, config: this.cfg.nudge, log: this.log, lang: getLang, home: this.home });
     this.executors = { shell: codexShellRunner(join(this.home, 'codex'), () => this.workspace.repos().map((r) => r.path)), lark: larkCliRunner(), plugin: (n, o, p) => this.plugins.invoke(n, o, p) };
     this.inbox = new Inbox({
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, deniedHosts: this.cfg.landing.deniedHosts, log: this.log,
@@ -247,7 +248,7 @@ export class Daemon {
   // 收件箱变了才推（renderBadge 每拍都会调）
   private pushInbox(): void {
     const items = this.store.listItems({ status: ['published', 'held'] });
-    const key = items.map((i) => `${i.id}:${i.status}:${i.badges.join(',')}:${i.delivered ?? 0}:${i.seenAt ? 1 : 0}`).join('|');
+    const key = items.map((i) => `${i.id}:${i.status}:${i.badges.join(',')}:${i.delivered ?? 0}:${seenSinceAsk(i) ? 1 : 0}`).join('|');
     if (key === this.lastInboxPush) return;
     this.lastInboxPush = key;
     this.events.emit('inbox', { badge: this.readBadge(), items: items.slice(0, 50).map((i) => ({ id: i.id, type: i.type, status: i.status, title: i.title, badges: i.badges, rLevel: i.rLevel, nudge: i.nudge, delivered: i.delivered ?? 0, seenAt: i.seenAt ?? null, goalId: i.goalId, whyNow: i.whyNow, publishedAt: i.publishedAt })) });
@@ -349,7 +350,7 @@ export class Daemon {
   private acceptSignal(s: SpoolSignal): { ok: boolean; id: string } {
     const id = `sock-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     this.bus.emit({ id, ts: new Date().toISOString(), source: s.source, type: s.type, ...(s.key ? { key: s.key } : {}), summary: s.summary.slice(0, 2000), salience: s.salience });
-    if (s.salience >= 2) this.scheduleTick(200);
+    if (s.salience >= 2 || s.type === 'inbox.read') this.scheduleTick(200);
     return { ok: true, id };
   }
 

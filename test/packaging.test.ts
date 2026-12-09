@@ -68,6 +68,7 @@ test('打包脚本：装入更新器、原生菜单栏与应用菜单壳文件�
   assert.match(script, /'updater\.cjs'/);
   assert.match(script, /'tray\.cjs'/);
   assert.match(script, /'menu\.cjs'/);
+  assert.match(script, /'notify\.cjs'/);
   assert.match(script, /buildDmg/);
   assert.match(script, /\.sha256/);
 });

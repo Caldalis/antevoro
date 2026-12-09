@@ -12,7 +12,7 @@ import type { ItemView } from '../../api.ts';
 import { splitOption, optionLetter, isFixedOption, isSkipOption, hasRecommendMark, stripRecommendMark } from '../../../shared/options.ts';
 
 type Tab = 'open' | 'recent';
-const reported = new Set<string>();
+const reported = new Map<string, string>();
 const NEEDS_YOU = new Set(['decide', 'question']);
 
 export function InboxView({ selected, action, onSelect, daemonUp, halted }: { selected: string | null; action?: string | null; onSelect: (id: string | null) => void; daemonUp: boolean; halted: boolean }) {
@@ -39,13 +39,32 @@ export function InboxView({ selected, action, onSelect, daemonUp, halted }: { se
 
   const pickTab = (tb: Tab) => { setManual(tb); const first = (tb === 'open' ? open : recent)[0]; if (first) onSelect(first.id); };
 
-  useEffect(() => {
-    if (tab !== 'open' || !document.hasFocus()) return;
-    const fresh = open.map((i) => i.id).filter((id) => !reported.has(id));
+  const markVisible = useCallback(() => {
+    if (tab !== 'open' || !document.hasFocus() || document.hidden) return;
+    const fresh: string[] = [];
+    for (const item of open) {
+      if (item.status !== 'published') continue;
+      if (item.unseen === false) { reported.delete(item.id); continue; }
+      const token = item.nudgedAt ?? item.publishedAt ?? '';
+      if (reported.get(item.id) === token) continue;
+      reported.set(item.id, token);
+      fresh.push(item.id);
+    }
     if (!fresh.length) return;
-    fresh.forEach((id) => reported.add(id));
-    void call('inbox.seen', { ids: fresh }).catch(() => {});
+    void call('inbox.seen', { ids: fresh }).catch(() => {
+      for (const id of fresh) reported.delete(id);
+    });
   }, [tab, open]);
+
+  useEffect(() => {
+    markVisible();
+    window.addEventListener('focus', markVisible);
+    document.addEventListener('visibilitychange', markVisible);
+    return () => {
+      window.removeEventListener('focus', markVisible);
+      document.removeEventListener('visibilitychange', markVisible);
+    };
+  }, [markVisible]);
 
   useKeys((e) => {
     if (dialogOpen() || typing(e) || e.metaKey || e.ctrlKey || e.altKey || !list.length) return;

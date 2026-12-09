@@ -36,6 +36,7 @@ const RECOMMEND_EN = ' (Recommended)';
  *   trust: 'auto' | 'open' | 'bypass',
  *   ceiling: { level: string, until: string | null } | null,
  *   ambient: number,
+ *   unread?: number,
  *   items: TrayItem[],
  *   more: number,
  *   held: TrayItem[],
@@ -309,6 +310,8 @@ function toElectronTemplate(entries, dispatch) {
  *   onRestartService: () => Promise<{ ok: boolean, detail?: string }>,
  *   onQuitUi: () => void,
  *   onQuitAll: () => void,
+ *   onStateChange?: (state: TrayState | null) => void,
+ *   onNotify?: (payload: { title: string, body: string, route?: string, silent?: boolean }) => boolean,
  * }} opts
  */
 function createTray(opts) {
@@ -331,8 +334,12 @@ function createTray(opts) {
 
   /** @param {string} title @param {string} body */
   const notify = (title, body) => {
+    if (opts.onNotify) {
+      opts.onNotify({ title, body, route: 'inbox', silent: true });
+      return;
+    }
     try {
-      if (Notification.isSupported()) new Notification({ title, body }).show();
+      if (Notification.isSupported()) new Notification({ title, body, silent: true }).show();
     } catch { /* ignore notification errors */ }
   };
 
@@ -394,9 +401,10 @@ function createTray(opts) {
         lastOpenedAt = now;
         opts.onOpen();
       }
-      scheduleRefresh(150);
+      scheduleRefresh(350);
     });
     tray.setContextMenu(menu);
+    opts.onStateChange?.(state);
   };
 
   const refresh = async () => {

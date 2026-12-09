@@ -95,7 +95,7 @@ copy('perception');
 copy('assets');
 copy('dist', join(appDir, 'dist'));
 mkdirSync(join(appDir, 'shell'));
-for (const f of ['main.cjs', 'bridge.cjs', 'control.cjs', 'menu.cjs', 'prefs.cjs', 'preload.cjs', 'tray.cjs', 'updater.cjs']) cpSync(join(root, 'src', 'desktop', 'shell', f), join(appDir, 'shell', f));
+for (const f of ['main.cjs', 'bridge.cjs', 'control.cjs', 'menu.cjs', 'notify.cjs', 'prefs.cjs', 'preload.cjs', 'tray.cjs', 'updater.cjs']) cpSync(join(root, 'src', 'desktop', 'shell', f), join(appDir, 'shell', f));
 mkdirSync(join(appDir, 'bin'));
 cpSync(join(root, 'bin', 'antevoro'), join(appDir, 'bin', 'antevoro'));
 execFileSync('chmod', ['755', join(appDir, 'bin', 'antevoro')]);

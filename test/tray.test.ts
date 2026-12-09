@@ -61,6 +61,7 @@ const baseState = (p: Partial<TrayState> = {}): TrayState => ({
   trust: 'auto',
   ceiling: null,
   ambient: 0,
+  unread: 0,
   items: [],
   more: 0,
   held: [],

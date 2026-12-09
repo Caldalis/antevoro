@@ -45,6 +45,8 @@ export interface ItemView {
   goalId: string | null;
   goal: string | null;
   publishedAt: string | null;
+  nudgedAt?: string | null;
+  unseen?: boolean;
   heldUntil: string | null;
   reaction: string | null;
   reactedAt: string | null;
@@ -223,6 +225,7 @@ export interface TrayState {
   trust: TrustMode;
   ceiling: CeilingView | null;
   ambient: number;
+  unread: number;
   items: TrayItem[];
   more: number;
   held: TrayItem[];

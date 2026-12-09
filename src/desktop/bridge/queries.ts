@@ -16,7 +16,7 @@ import { reviewMemory } from '../../daemon/memory-review.ts';
 import { isLive, nextDue, parseDuration } from '../../daemon/triggers.ts';
 import { Workspace } from '../../daemon/workspace.ts';
 import { parseRecipe, describeRecipe, pushPreview, type Recipe } from '../../daemon/landing/index.ts';
-import { byUrgency } from '../../daemon/delivery.ts';
+import { byUrgency, seenSinceAsk } from '../../daemon/delivery.ts';
 import { levelNeeded, levelRank } from '../../daemon/record.ts';
 import { listReplays, renderReplay } from '../../daemon/replay/index.ts';
 import { listSecrets } from '../../daemon/secrets.ts';
@@ -163,7 +163,7 @@ export class Queries {
     return {
       id: i.id, type: i.type, status: i.status, title: i.title, whyNow: i.whyNow, detail: i.detail, badges: i.badges, rLevel: i.rLevel, capability: i.capability, options: i.options,
       goalId: i.goalId, goal: i.goalId ? goals.get(i.goalId) ?? null : null,
-      publishedAt: i.publishedAt, heldUntil: i.heldUntil ?? null, reaction: i.reaction, reactedAt: i.reactedAt, undoneAt: i.undoneAt ?? null,
+      publishedAt: i.publishedAt, nudgedAt: i.nudgedAt ?? null, unseen: i.status === 'published' && !seenSinceAsk(i), heldUntil: i.heldUntil ?? null, reaction: i.reaction, reactedAt: i.reactedAt, undoneAt: i.undoneAt ?? null,
       recipe: recipe ? { kind: recipe.kind, describe: describeRecipe(recipe, lang), canDiff: recipe.kind === 'git.merge' || recipe.kind === 'fs.apply', desktop: recipe.kind === 'agent' } : null,
       gatedBy: open && gated ? ceiling.level : null,
       adversary: i.adversary ?? null,
@@ -301,6 +301,7 @@ export class Queries {
       trust: 'auto',
       ceiling: null,
       ambient: 0,
+      unread: 0,
       items: [],
       more: 0,
       held: [],
@@ -314,6 +315,7 @@ export class Queries {
       const open = store.listItems({ status: ['published'] }).sort(byUrgency);
       const heldAll = store.listItems({ status: ['held'] }).sort(byUrgency);
       const ambient = open.filter((i) => (i.delivered ?? 0) >= 1).length;
+      const unread = open.filter((i) => (i.delivered ?? 0) >= 1 && !seenSinceAsk(i)).length;
       const toTrayItem = (i: InboxItem): TrayItem => {
         const recipe = i.type === 'decide' ? parseRecipe(i.landing ?? null) : null;
         const gated = !!(recipe && i.capability && i.rLevel && ceiling && levelRank(ceiling.level) < levelRank(levelNeeded(i.rLevel)));
@@ -340,6 +342,7 @@ export class Queries {
         trust: values.trustMode,
         ceiling,
         ambient,
+        unread,
         items: shown.map(toTrayItem),
         more: Math.max(0, open.length - shown.length),
         held: heldAll.slice(0, 8).map(toTrayItem),
