@@ -8,7 +8,7 @@ const path = require('node:path');
 
 const ROUTE_RE = /^[a-zA-Z0-9/_-]+$/;
 
-/** @param {string | undefined} home */
+/** @param {string} [home] */
 function desktopSocketPath(home) {
   const dir = home || process.env.ANTEVORO_HOME || path.join(os.homedir(), '.antevoro');
   return path.join(dir, 'desktop.sock');

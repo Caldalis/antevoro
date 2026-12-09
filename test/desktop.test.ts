@@ -246,13 +246,13 @@ test('桌面端改配置：只换被改的值，注释和别的键原样；类�
 
 test('桌面端外观偏好：不认识的键丢掉，不在可选范围里的值退回默认', () => {
   const { clean } = createRequire(import.meta.url)('../src/desktop/shell/prefs.cjs') as { clean(raw: unknown): Record<string, unknown> };
-  const defaults = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true, language: 'en' };
+  const defaults = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true, language: 'en', quitBehavior: 'ask' };
   assert.deepEqual(clean(null), defaults);
   assert.deepEqual(clean('dark'), defaults);
-  const all = { theme: 'dark', palette: 'paper', accent: 'blue', fontSize: 18, font: 'serif', motion: false, language: 'zh' };
+  const all = { theme: 'dark', palette: 'paper', accent: 'blue', fontSize: 18, font: 'serif', motion: false, language: 'zh', quitBehavior: 'all' };
   assert.deepEqual(clean(all), all, '可选范围里的值原样留下');
-  assert.deepEqual(clean({ theme: 'neon', palette: 'rainbow', accent: '#ff0000', fontSize: '18', font: 'Comic Sans', motion: 'yes', language: 'fr' }), defaults, '范围外的值、类型不对的值都退回默认');
-  assert.deepEqual(clean({ theme: 'light', path: '/etc/passwd', fontSize: 17 }), { ...defaults, theme: 'light' }, '不认识的键不进文件');
+  assert.deepEqual(clean({ theme: 'neon', palette: 'rainbow', accent: '#ff0000', fontSize: '18', font: 'Comic Sans', motion: 'yes', language: 'fr', quitBehavior: 'force' }), defaults, '范围外的值、类型不对的值都退回默认');
+  assert.deepEqual(clean({ theme: 'light', path: '/etc/passwd', fontSize: 17, quitBehavior: 'ui' }), { ...defaults, theme: 'light', quitBehavior: 'ui' }, '不认识的键不进文件');
 });
 
 test('桌面端控制通道与按需构建：路由校验、Unix Socket 唤起跳转、死 socket 不卡住、前端未改时不重编', async () => {

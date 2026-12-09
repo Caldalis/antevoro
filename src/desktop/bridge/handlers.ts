@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { ping, signal } from '../../cli/client.ts';
 import { Queries } from './queries.ts';
-import { Actions } from './actions.ts';
+import { Actions, type ActionDeps } from './actions.ts';
 import { ensureInitialized } from '../../daemon/init.ts';
 import { readConfig, writeConfig } from './configfile.ts';
 import { languageFile, normalizeLang, readLanguage, writeLanguage, type Lang } from '../../shared/locale.ts';
@@ -9,11 +9,11 @@ import type { Methods, MethodName } from '../api.ts';
 
 export type Handlers = { [M in MethodName]: (params: Methods[M]['params']) => Promise<Methods[M]['result']> | Methods[M]['result'] };
 
-export function createHandlers(home: string, initialLang?: Lang): Handlers {
+export function createHandlers(home: string, initialLang?: Lang, actionDeps?: ActionDeps): Handlers {
   let lang: Lang = initialLang ?? readLanguage(home);
   const getLang = () => lang;
   const q = new Queries(home, getLang);
-  const a = new Actions(home, getLang);
+  const a = new Actions(home, getLang, actionDeps);
   return {
     'overview': async () => { const p = await ping(home); return q.overview({ up: !!p, pid: p?.pid ?? null, version: typeof p?.version === 'string' ? p.version : null }); },
     'inbox.list': () => q.inbox(),
@@ -47,6 +47,14 @@ export function createHandlers(home: string, initialLang?: Lang): Handlers {
     'secrets.set': ({ name, value }) => { a.secretSet(name, value); return q.secrets(); },
     'service.get': () => q.service(),
     'service.do': ({ action }) => a.service(action, q.config().workspaces.roots),
+    'service.stopAll': () => a.stopAll(),
+    'tray.state': async () => { const p = await ping(home); return q.trayState(!!p); },
+    'tray.opened': async () => {
+      if (await ping(home)) {
+        await signal(home, { source: 'user', type: 'inbox.read', key: 'menubar', summary: 'User opened menubar', salience: 0 });
+      }
+      return null;
+    },
     'doctor': () => q.doctor(),
     'perception.get': () => q.perception(),
     'perception.grant': ({ what }) => a.perceptionGrant(what),

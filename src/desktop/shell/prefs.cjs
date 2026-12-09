@@ -6,10 +6,11 @@ const path = require('node:path');
 // 放在壳这边是因为开窗口之前就要知道主题，否则深色用户每次启动先看到一下白底。
 // 可选的值在界面那边（ui/appearance.ts）也有一份，带着给人看的名字；两边要一致。
 
-/** @typedef {{ language: 'en' | 'zh', theme: 'system' | 'light' | 'dark', palette: string, accent: string, fontSize: number, font: string, motion: boolean }} Prefs */
+/** @typedef {'ask' | 'ui' | 'all'} QuitBehavior */
+/** @typedef {{ language: 'en' | 'zh', theme: 'system' | 'light' | 'dark', palette: string, accent: string, fontSize: number, font: string, motion: boolean, quitBehavior: QuitBehavior }} Prefs */
 
 /** @type {Prefs} */
-const DEFAULTS = { language: 'en', theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+const DEFAULTS = { language: 'en', theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true, quitBehavior: 'ask' };
 
 /** @type {Record<keyof Prefs, unknown[]>} */
 const ALLOWED = {
@@ -20,6 +21,7 @@ const ALLOWED = {
   fontSize: [13, 14, 15, 16, 18],
   font: ['system', 'serif'],
   motion: [true, false],
+  quitBehavior: ['ask', 'ui', 'all'],
 };
 
 // 窗口底色要和对应配色风格的 --paper 一致：界面画出第一帧之前，窗口露出来的就是它

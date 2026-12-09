@@ -16,6 +16,7 @@ import { reviewMemory } from '../../daemon/memory-review.ts';
 import { isLive, nextDue, parseDuration } from '../../daemon/triggers.ts';
 import { Workspace } from '../../daemon/workspace.ts';
 import { parseRecipe, describeRecipe, pushPreview, type Recipe } from '../../daemon/landing/index.ts';
+import { byUrgency } from '../../daemon/delivery.ts';
 import { levelNeeded, levelRank } from '../../daemon/record.ts';
 import { listReplays, renderReplay } from '../../daemon/replay/index.ts';
 import { listSecrets } from '../../daemon/secrets.ts';
@@ -26,7 +27,7 @@ import { nextWake, cruiseOf } from '../../cli/overview.ts';
 import { collectChecks } from '../../cli/doctor.ts';
 import { renderWebCall } from '../../cli/web.ts';
 import type { WebData, WebCallView, PluginsData } from '../api.ts';
-import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, RunningApp, SecretRow, ServiceData, TriggerView, WakeDetail } from '../api.ts';
+import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, RunningApp, SecretRow, ServiceData, TrayItem, TrayState, TriggerView, WakeDetail } from '../api.ts';
 
 const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'];
 const plain = (s: string): string => s.replace(/daemon/g, 'antevoro');
@@ -287,6 +288,63 @@ export class Queries {
 
   service(): ServiceData {
     return { ...launchd.status(), plist: launchd.plistPath(), log: join(this.home, 'daemon.log') };
+  }
+
+  trayState(daemonUp: boolean): TrayState {
+    const lang = this.lang();
+    const cfg = this.config();
+    const serviceInstalled = existsSync(launchd.plistPath());
+    const empty: TrayState = {
+      daemonUp,
+      serviceInstalled,
+      halted: false,
+      trust: 'auto',
+      ceiling: null,
+      ambient: 0,
+      items: [],
+      more: 0,
+      held: [],
+    };
+    return this.read((store) => {
+      const now = new Date();
+      const guard = new Guard(store, cfg.guard);
+      const values = guard.values();
+      const ceiling = guard.ceiling(now);
+      const halted = !!readHalt(store);
+      const open = store.listItems({ status: ['published'] }).sort(byUrgency);
+      const heldAll = store.listItems({ status: ['held'] }).sort(byUrgency);
+      const ambient = open.filter((i) => (i.delivered ?? 0) >= 1).length;
+      const toTrayItem = (i: InboxItem): TrayItem => {
+        const recipe = i.type === 'decide' ? parseRecipe(i.landing ?? null) : null;
+        const gated = !!(recipe && i.capability && i.rLevel && ceiling && levelRank(ceiling.level) < levelRank(levelNeeded(i.rLevel)));
+        return {
+          id: i.id,
+          type: i.type,
+          title: i.title,
+          whyNow: i.whyNow,
+          badges: i.badges,
+          delivered: i.delivered ?? 0,
+          rLevel: i.rLevel,
+          recipeDescribe: recipe ? describeRecipe(recipe, lang) : null,
+          canDiff: !!(recipe && (recipe.kind === 'git.merge' || recipe.kind === 'fs.apply')),
+          gatedBy: gated ? ceiling!.level : null,
+          options: i.options,
+          heldUntil: i.heldUntil ?? null,
+        };
+      };
+      const shown = open.slice(0, 12);
+      return {
+        daemonUp,
+        serviceInstalled,
+        halted,
+        trust: values.trustMode,
+        ceiling,
+        ambient,
+        items: shown.map(toTrayItem),
+        more: Math.max(0, open.length - shown.length),
+        held: heldAll.slice(0, 8).map(toTrayItem),
+      };
+    }, empty);
   }
 
   async doctor(): Promise<CheckView[]> {

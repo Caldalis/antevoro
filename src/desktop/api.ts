@@ -1,9 +1,9 @@
-import type { AdversaryVerdict, Attention, Capability, Goal, GuardValues, Hand, ItemStatus, ItemType, Level, MemoryEntry, RLevel, ToolCallRecord, Trigger, WakeRecord } from '../shared/types.ts';
+import type { AdversaryVerdict, Attention, Capability, Goal, GuardValues, Hand, ItemStatus, ItemType, Level, MemoryEntry, RLevel, ToolCallRecord, Trigger, TrustMode, WakeRecord } from '../shared/types.ts';
 
 // 桌面端与桥接进程之间的约定：桥接进程（bridge/）按这里的形状应答，界面（ui/）按这里的形状画。
 // 只有类型，不带任何运行时依赖，所以界面可以直接引用。
 
-export type { AdversaryVerdict, Attention, Capability, Goal, GuardValues, Hand, ItemStatus, ItemType, Level, MemoryEntry, RLevel, ToolCallRecord, Trigger, WakeRecord };
+export type { AdversaryVerdict, Attention, Capability, Goal, GuardValues, Hand, ItemStatus, ItemType, Level, MemoryEntry, RLevel, ToolCallRecord, Trigger, TrustMode, WakeRecord };
 
 export interface CeilingView { level: Level; until: string | null }
 
@@ -199,6 +199,35 @@ export interface UpdateState {
   bannerVisible: boolean;
 }
 
+export type QuitBehavior = 'ask' | 'ui' | 'all';
+
+export interface TrayItem {
+  id: string;
+  type: ItemType;
+  title: string;
+  whyNow: string | null;
+  badges: string[];
+  delivered: number;
+  rLevel: RLevel | null;
+  recipeDescribe: string | null;
+  canDiff: boolean;
+  gatedBy: Level | null;
+  options: string[] | null;
+  heldUntil: string | null;
+}
+
+export interface TrayState {
+  daemonUp: boolean;
+  serviceInstalled: boolean;
+  halted: boolean;
+  trust: TrustMode;
+  ceiling: CeilingView | null;
+  ambient: number;
+  items: TrayItem[];
+  more: number;
+  held: TrayItem[];
+}
+
 export interface Methods {
   'overview': { params: null; result: Overview };
   'inbox.list': { params: null; result: InboxData };
@@ -230,6 +259,9 @@ export interface Methods {
   'secrets.set': { params: { name: string; value: string }; result: SecretRow[] };
   'service.get': { params: null; result: ServiceData };
   'service.do': { params: { action: 'install' | 'restart' | 'uninstall' }; result: ActionResult };
+  'service.stopAll': { params: null; result: { ok: boolean; stoppedLaunchd: boolean; stoppedPid: number | null } };
+  'tray.state': { params: null; result: TrayState };
+  'tray.opened': { params: null; result: null };
   'doctor': { params: null; result: CheckView[] };
   'perception.get': { params: null; result: PerceptionData };
   'perception.grant': { params: { what: 'browser' | 'accessibility' }; result: ActionResult };

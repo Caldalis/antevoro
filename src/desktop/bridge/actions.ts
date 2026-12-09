@@ -18,10 +18,22 @@ const TELL_WAIT_MS = 35 * 60_000;
 const CLI = fileURLToPath(new URL('../../../bin/antevoro', import.meta.url));
 const sh = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
+export interface ActionDeps {
+  uninstallLaunchd?: () => boolean;
+  killPid?: (pid: number) => boolean;
+}
+
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
 export class Actions {
   private readonly home: string;
   private readonly getLang: () => Lang;
-  constructor(home: string, getLang: () => Lang = () => readLanguage(home)) { this.home = home; this.getLang = getLang; }
+  private readonly deps: ActionDeps;
+  constructor(home: string, getLang: () => Lang = () => readLanguage(home), deps: ActionDeps = {}) {
+    this.home = home;
+    this.getLang = getLang;
+    this.deps = deps;
+  }
 
   private zh(): boolean { return this.getLang() === 'zh'; }
 
@@ -109,6 +121,33 @@ export class Actions {
     this.initHome();
     launchd.install({ home: this.home, node: process.execPath, path: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', cwd: roots[0]! });
     return { ok: true, detail: zh ? '已安装并启动：登录后自动运行，意外退出会被重新拉起' : 'Installed and started: runs automatically at login and restarts if interrupted' };
+  }
+
+  async stopAll(): Promise<{ ok: boolean; stoppedLaunchd: boolean; stoppedPid: number | null }> {
+    const uninstallFn = this.deps.uninstallLaunchd ?? (() => launchd.uninstall());
+    const killFn = this.deps.killPid ?? ((pid: number) => {
+      try { process.kill(pid, 'SIGTERM'); return true; } catch { return false; }
+    });
+    let stoppedLaunchd = false;
+    try { stoppedLaunchd = uninstallFn(); } catch { /* ignore */ }
+    const waitDown = async (limitMs: number): Promise<{ up: boolean; pid: number | null }> => {
+      const deadline = Date.now() + limitMs;
+      while (true) {
+        const p = await ping(this.home);
+        if (!p) return { up: false, pid: null };
+        if (Date.now() >= deadline) return { up: true, pid: p.pid };
+        await wait(120);
+      }
+    };
+    const afterLaunchd = await waitDown(stoppedLaunchd ? 1500 : 0);
+    let stoppedPid: number | null = null;
+    if (afterLaunchd.up && afterLaunchd.pid && afterLaunchd.pid > 1 && afterLaunchd.pid !== process.pid) {
+      if (killFn(afterLaunchd.pid)) {
+        stoppedPid = afterLaunchd.pid;
+        await waitDown(1500);
+      }
+    }
+    return { ok: true, stoppedLaunchd, stoppedPid };
   }
 
   larkGrant(): ActionResult {

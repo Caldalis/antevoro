@@ -29,6 +29,12 @@ contextBridge.exposeInMainWorld('antevoro', {
   },
   appearance,
   setPrefs: (/** @type {unknown} */ patch) => ipcRenderer.invoke('antevoro:prefs:set', patch),
+  onPrefsChange: (/** @type {(a: unknown) => void} */ fn) => {
+    const handler = (/** @type {unknown} */ _e, /** @type {unknown} */ next) => fn(next);
+    ipcRenderer.on('antevoro:prefs:changed', handler);
+    return () => { ipcRenderer.removeListener('antevoro:prefs:changed', handler); };
+  },
+  quit: (/** @type {'ui' | 'all'} */ mode) => ipcRenderer.invoke('antevoro:quit', mode),
   open: (/** @type {string} */ what) => ipcRenderer.invoke('antevoro:open', what),
   pickDir: () => ipcRenderer.invoke('antevoro:pickDir'),
   update: {
