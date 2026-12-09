@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { encode, parseLine, PROTOCOL_VERSION, type HostMsg, type Manifest, type PluginMsg } from './protocol.ts';
+import { withUserBin } from '../launchd.ts';
 
 // 守着一个插件进程：拉起、按行读它说的话、崩了退避重拉、替心智转发只读查询。和感知助手同一套路。
 
@@ -45,9 +46,18 @@ export class Runner {
     const cmd = isNode ? this.d.node : first!.startsWith('./') ? join(this.d.dir, first!) : first!;
     const args = isNode ? ['--experimental-strip-types', '--no-warnings', ...rest] : rest;
     const name = this.d.manifest.name;
+    const home = process.env.HOME ?? '';
     const proc = spawn(cmd, args, {
       cwd: this.d.dir, stdio: ['pipe', 'pipe', 'pipe'],
-      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '', LANG: process.env.LANG ?? 'en_US.UTF-8', NO_COLOR: '1', ANTEVORO_PLUGIN: name },
+      // 打包后 node 是 Electron 主可执行文件，须带 ELECTRON_RUN_AS_NODE=1 才以 Node 模式运行
+      env: {
+        PATH: withUserBin(process.env.PATH ?? '/usr/bin:/bin', home),
+        HOME: home,
+        LANG: process.env.LANG ?? 'en_US.UTF-8',
+        NO_COLOR: '1',
+        ANTEVORO_PLUGIN: name,
+        ...(isNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+      },
     });
     this.proc = proc;
     this.startedAt = Date.now();

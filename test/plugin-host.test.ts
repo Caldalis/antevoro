@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
 import { Store } from '../src/store/repo.ts';
@@ -27,12 +27,13 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   if (m.t === 'query' && m.op === 'burst') for (let i = 0; i < 5; i++) out({ t: 'signal', type: 'demo.burst', key: 'b' + i, summary: 'n' + i, salience: 1 });
   if (m.t === 'query' && m.op === 'auth') out({ t: 'health', status: 'needs_auth', detail: '缺授权 demo:read', hint: '跑一次 demo login' });
   if (m.t === 'query' && m.op === 'fix') out({ t: 'health', status: 'ok', detail: '', hint: null });
-  if (m.t === 'query') out({ t: 'result', id: m.id, ok: true, data: { echo: m.params } });
+  if (m.t === 'query' && m.op === 'env') out({ t: 'result', id: m.id, ok: true, data: { electronAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null, path: process.env.PATH ?? '', secretLeak: process.env.ANTEVORO_TEST_SECRET ?? null } });
+  if (m.t === 'query' && m.op !== 'env') out({ t: 'result', id: m.id, ok: true, data: { echo: m.params } });
   if (m.t === 'stop') process.exit(0);
 });
 `;
 
-const OPS = ['echo', 'burst', 'auth', 'fix'];
+const OPS = ['echo', 'burst', 'auth', 'fix', 'env'];
 const until = async (f: () => boolean, ms = 8000): Promise<void> => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('等超时了'); await new Promise((r) => setTimeout(r, 40)); } };
 
 function setup(settings: Record<string, PluginSetting> = {}, where: 'bundled' | 'user' = 'bundled', extra: Record<string, unknown> = {}) {
@@ -132,4 +133,62 @@ test('自带插件写 enabled_by_default = false：默认不跑，设置里打�
   const on = setup({ demo: { ...DEFAULT_PLUGIN_SETTING, enabled: true } }, 'bundled', { enabled_by_default: false });
   on.host.start();
   try { await ready(on.host); } finally { on.host.stop(); on.store.close(); }
+});
+
+test('Runner 环境：node 插件带 ELECTRON_RUN_AS_NODE=1 且补齐 ~/.local/bin；非 node 插件不乱设 ELECTRON_RUN_AS_NODE', async () => {
+  const prevSecret = process.env.ANTEVORO_TEST_SECRET;
+  const prevPath = process.env.PATH;
+  const prevHome = process.env.HOME;
+  process.env.ANTEVORO_TEST_SECRET = 'must-not-leak';
+  process.env.HOME = '/Users/plugin-test';
+  process.env.PATH = '/tmp/mock-bin:/usr/bin:/bin';
+  try {
+    const { store, host } = setup();
+    host.start();
+    try {
+      await ready(host);
+      const r = await host.query('demo', 'env', {});
+      assert.ok(r.ok);
+      const env = JSON.parse(r.text) as { electronAsNode: string | null; path: string; secretLeak: string | null };
+      assert.equal(env.electronAsNode, '1', '打包后 node 是 Electron 可执行文件，必须带 ELECTRON_RUN_AS_NODE=1');
+      assert.ok(env.path.startsWith('/tmp/mock-bin:'), '保留原有靠前 PATH');
+      assert.ok(env.path.split(':').includes('/Users/plugin-test/.local/bin'), '兜底补齐 ~/.local/bin');
+      assert.equal(env.secretLeak, null, '仍只透传白名单环境变量');
+    } finally { host.stop(); store.close(); }
+
+    const dir = tmp('plugins-non-node');
+    const bundled = join(dir, 'bundled');
+    const pdir = join(bundled, 'shdemo');
+    mkdirSync(pdir, { recursive: true });
+    const shScript = join(pdir, 'run.sh');
+    writeFileSync(shScript, `#!/bin/sh
+echo '{"t":"hello","protocol":1,"version":"0"}'
+while IFS= read -r line; do
+  case "$line" in
+    *'"t":"init"'*) echo '{"t":"health","status":"ok","detail":"","hint":null}' ;;
+    *'"t":"query"'*)
+      id=$(printf '%s' "$line" | sed -n 's/.*"id":"\\([^"]*\\)".*/\\1/p')
+      printf '{"t":"result","id":"%s","ok":true,"data":{"electron":"%s","path":"%s"}}\\n' "$id" "$ELECTRON_RUN_AS_NODE" "$PATH" ;;
+    *'"t":"stop"'*) exit 0 ;;
+  esac
+done
+`);
+    chmodSync(shScript, 0o755);
+    writeFileSync(join(pdir, 'plugin.json'), JSON.stringify({ name: 'shdemo', label: '脚本', about: '测试', protocol: 1, command: ['./run.sh'], queries: [{ op: 'env', about: 'env' }] }));
+    const store2 = new Store(join(dir, 's.sqlite'));
+    const host2 = new PluginHost({ home: dir, bundledDir: bundled, settings: {}, store: store2, bus: new SignalBus(), log: () => {}, onInbox: () => {} });
+    host2.start();
+    try {
+      await ready(host2);
+      const r2 = await host2.query('shdemo', 'env', {});
+      assert.ok(r2.ok);
+      const env2 = JSON.parse(r2.text) as { electron: string; path: string };
+      assert.equal(env2.electron, '', '非 node 插件不强加 ELECTRON_RUN_AS_NODE');
+      assert.ok(env2.path.split(':').includes('/Users/plugin-test/.local/bin'));
+    } finally { host2.stop(); store2.close(); }
+  } finally {
+    if (prevSecret === undefined) delete process.env.ANTEVORO_TEST_SECRET; else process.env.ANTEVORO_TEST_SECRET = prevSecret;
+    if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+  }
 });

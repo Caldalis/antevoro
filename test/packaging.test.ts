@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from './support/tmp.ts';
-import { renderPlist, servicePath } from '../src/daemon/launchd.ts';
+import { renderPlist, servicePath, withUserBin } from '../src/daemon/launchd.ts';
 import { codexBin } from '../src/shared/codex-bin.ts';
 import { useBundledHelper } from '../src/daemon/perception.ts';
 
@@ -25,10 +25,14 @@ test('桥接进程：有 ANTEVORO_ROOT 就用它（打包后在 Resources/app）
   assert.equal(rootOf({ ANTEVORO_ROOT: '/tmp/some-app-root' }), '/tmp/some-app-root');
 });
 
-test('常驻服务的 PATH：补上 homebrew 两个目录，已有的不重复', () => {
-  assert.equal(servicePath('/usr/bin:/bin'), '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin');
-  assert.equal(servicePath('/opt/homebrew/bin:/usr/bin'), '/opt/homebrew/bin:/usr/local/bin:/usr/bin');
-  assert.equal(servicePath(''), '/opt/homebrew/bin:/usr/local/bin');
+test('常驻服务的 PATH：补上 ~/.local/bin 和 homebrew 目录，已有的不重复；运行时兜底不覆盖靠前目录', () => {
+  assert.equal(servicePath('/usr/bin:/bin', '/Users/test'), '/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin');
+  assert.equal(servicePath('/opt/homebrew/bin:/usr/bin:/usr/bin', '/Users/test'), '/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin');
+  assert.equal(servicePath('', '/Users/test'), '/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin');
+  assert.equal(withUserBin('/tmp/fake:/usr/bin', '/Users/test'), '/tmp/fake:/usr/bin:/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin');
+  assert.equal(withUserBin('/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin', '/Users/test'), '/Users/test/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin');
+  const cliBin = readFileSync(join(repoRoot, 'bin', 'antevoro'), 'utf8');
+  assert.match(cliBin, /\$HOME\/\.local\/bin/);
 });
 
 test('codex 二进制的查找：ANTEVORO_CODEX 优先，其次包内自带的，都没有才用 PATH 里的', () => {

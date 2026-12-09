@@ -14,11 +14,29 @@ export function plistPath(): string { return join(homedir(), 'Library', 'LaunchA
 
 export interface PlistInput { home: string; node: string; path: string; cwd: string }
 
-// 从 Finder 打开的桌面端里安装常驻服务时，进程的 PATH 只有系统目录：codex、node 这些都在 homebrew 里，补上
-const STANDARD_DIRS = ['/opt/homebrew/bin', '/usr/local/bin'];
-export function servicePath(raw: string): string {
-  const rest = raw.split(':').filter((d) => d && !STANDARD_DIRS.includes(d));
-  return [...STANDARD_DIRS, ...rest].join(':');
+// 从 Finder 打开的桌面端里安装常驻服务时，进程的 PATH 只有系统目录：用户本地 CLI（如 lark-cli）和 homebrew 都补上
+function standardDirs(home: string): string[] {
+  return [...(home ? [join(home, '.local', 'bin')] : []), '/opt/homebrew/bin', '/usr/local/bin'];
+}
+export function servicePath(raw: string, home: string = homedir()): string {
+  const dirs = standardDirs(home);
+  const seen = new Set(dirs);
+  const rest = raw.split(':').filter((d) => {
+    if (!d || seen.has(d)) return false;
+    seen.add(d);
+    return true;
+  });
+  return [...dirs, ...rest].join(':');
+}
+export function withUserBin(raw: string, home: string = homedir()): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const d of [...raw.split(':'), ...standardDirs(home)]) {
+    if (!d || seen.has(d)) continue;
+    seen.add(d);
+    parts.push(d);
+  }
+  return parts.join(':');
 }
 
 export function renderPlist(i: PlistInput): string {
