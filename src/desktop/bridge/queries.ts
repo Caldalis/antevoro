@@ -30,7 +30,7 @@ import type { WebData, WebCallView, PluginsData } from '../api.ts';
 import type { ActivityData, CeilingView, CheckView, DiffData, GoalsData, GuardData, InboxData, ItemView, LarkData, MemoryDetail, MemoryEntry, MemoryReviewView, MetricsView, Overview, PerceptionData, RunningApp, SecretRow, ServiceData, TrayItem, TrayState, TriggerView, WakeDetail } from '../api.ts';
 
 const TYPE_ORDER = ['decide', 'question', 'finding', 'candidate', 'status'];
-const plain = (s: string): string => s.replace(/daemon/g, 'antevoro');
+const plain = (s: string): string => s.replace(/daemon(?!\.log\b)/g, 'antevoro');
 const DIFF_LIMIT = 400_000;
 
 function localizeGoal(g: Goal, lang: Lang): Goal {

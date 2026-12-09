@@ -100,6 +100,20 @@ test('i18n: desktop bridge language.set switches live between English (default) 
   await h['language.set']({ language: 'en' });
   assert.equal(readLanguage(home), 'en');
   assert.equal((await h['goals.list'](null)).goals.find((g) => g.id === DEFAULT_GOAL_ID)?.statement, 'Help me');
+
+  // lark.get plain() should replace standalone "daemon" without mangling "daemon.log"
+  await h['language.set']({ language: 'zh' });
+  mkdirSync(join(home, 'state'), { recursive: true });
+  writeFileSync(join(home, 'state', 'plugins.json'), JSON.stringify({
+    plugins: [{
+      name: 'lark', label: '飞书', about: '飞书说明', enabled: true, alive: false,
+      health: 'error', detail: 'daemon 里插件退出了', hint: '看 daemon.log 里 [plugin:lark] 的行',
+      line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: [], actions: [],
+    }],
+  }));
+  const larkOut = (await h['lark.get'](null)).lines.join('\n');
+  assert.match(larkOut, /antevoro 里插件退出了/);
+  assert.match(larkOut, /看 daemon\.log 里 \[plugin:lark\] 的行/);
 });
 
 test('i18n: desktop UI dictionaries have matching structure for en and zh', () => {
