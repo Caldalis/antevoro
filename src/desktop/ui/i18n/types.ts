@@ -923,6 +923,17 @@ export interface SettingsMessages {
     recheck: string;
     removeDialogTitle: string;
     removeDialogBody: string;
+    quitSectionTitle: string;
+    quitSectionHint: string;
+    quitBehaviorLabel: string;
+    quitBehaviorHint: string;
+    quitBehaviors: Record<'ask' | 'ui' | 'all', string>;
+    quitAllLabel: string;
+    quitAllHint: string;
+    quitAllBtn: string;
+    quitAllDialogTitle: string;
+    quitAllDialogBody: string;
+    uninstallTip: string;
     secretSavedTitle: string;
     secretSavedDetail: string;
     secretReadyTitle: string;

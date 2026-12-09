@@ -1,4 +1,4 @@
-import type { BridgeEvent, MethodName, Methods } from '../api.ts';
+import type { BridgeEvent, MethodName, Methods, QuitBehavior } from '../api.ts';
 import type { Appearance, Prefs } from './appearance.ts';
 import type { UpdateState } from './update.ts';
 
@@ -14,6 +14,8 @@ declare global {
       onNavigate(fn: (route: string) => void): () => void;
       appearance: Appearance;
       setPrefs(patch: Partial<Prefs>): Promise<Appearance>;
+      onPrefsChange?(fn: (a: Appearance) => void): () => void;
+      quit?(mode: 'ui' | 'all'): Promise<boolean>;
       open(what: 'config' | 'log' | 'home'): Promise<string>;
       pickDir?(): Promise<string | null>;
       update?: {
@@ -42,3 +44,4 @@ export async function call<M extends MethodName>(method: M, params: Methods[M]['
 export const onEvent = (fn: (e: BridgeEvent) => void): (() => void) => window.antevoro.onEvent(fn);
 export const onNavigate = (fn: (route: string) => void): (() => void) => window.antevoro.onNavigate(fn);
 export const pickDir = (): Promise<string | null> => window.antevoro.pickDir ? window.antevoro.pickDir() : Promise.resolve(null);
+export const quitApp = (mode: Exclude<QuitBehavior, 'ask'>): Promise<boolean> => window.antevoro.quit ? window.antevoro.quit(mode) : Promise.resolve(false);

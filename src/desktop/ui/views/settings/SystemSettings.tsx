@@ -1,25 +1,39 @@
 import { useState } from 'react';
-import { call } from '../../bridge.ts';
+import { call, quitApp } from '../../bridge.ts';
+import { QUIT_BEHAVIOR_VALUES, setPrefs, usePrefs } from '../../appearance.ts';
 import { useQuery } from '../../hooks.ts';
-import { Button, Dot, Loading, Notice, Row, Section, TextInput } from '../../components.tsx';
+import { Button, Dot, Loading, Notice, Row, Section, Segmented, TextInput } from '../../components.tsx';
 import { useLang, useT } from '../../i18n/index.ts';
 import { Dialog, useToast } from '../../overlays.tsx';
 import { RestartHint, markRestartNeeded } from './common.tsx';
 import { UpdateSection } from '../../UpdateBanner.tsx';
 import type { CheckView } from '../../../api.ts';
 
-const CHECK_NAME_ZH: Record<string, string> = { 'CLI 通道': '和后台的连接', 'spool 积压': '排队没处理的请求', 常驻: '常驻服务', 钩子挂载: '终端钩子', 菜单栏的读者: '菜单栏' };
-const CHECK_NAME_EN: Record<string, string> = { 'CLI channel': 'Daemon connection', 'Spool backlog': 'Queued requests', 'Background service': 'Background service', 'Shell hook mount': 'Terminal hook', 'Menu bar reader': 'Menu bar' };
+const CHECK_NAME_ZH: Record<string, string> = { 'CLI 通道': '和后台的连接', 'spool 积压': '排队没处理的请求', 常驻: '常驻服务', 钩子挂载: '终端钩子', 菜单栏: '菜单栏' };
+const CHECK_NAME_EN: Record<string, string> = { 'CLI channel': 'Daemon connection', 'Spool backlog': 'Queued requests', 'Background service': 'Background service', 'Shell hook mount': 'Terminal hook', 'Menu bar': 'Menu bar' };
 
 export function ServiceSettings({ go }: { go: (to: string) => void }) {
   const t = useT();
   const ts = t.system;
+  const prefs = usePrefs();
   const s = useQuery('service.get', null, ['halt']);
   const o = useQuery('overview', null, ['halt']);
   const d = useQuery('doctor', null);
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  const [quittingAll, setQuittingAll] = useState(false);
+  const [quitBusy, setQuitBusy] = useState(false);
+  const quitOptions = QUIT_BEHAVIOR_VALUES.map((value) => ({ value, label: ts.quitBehaviors[value] }));
+  const confirmQuitAll = async () => {
+    setQuitBusy(true);
+    try {
+      await quitApp('all');
+    } catch (e) {
+      setQuitBusy(false);
+      toast({ tone: 'bad', title: ts.actionFail, detail: (e as Error).message });
+    }
+  };
   const act = async (action: 'install' | 'restart' | 'uninstall') => {
     setBusy(action);
     try {
@@ -58,6 +72,16 @@ export function ServiceSettings({ go }: { go: (to: string) => void }) {
         </div>
       </Section>
 
+      <Section title={ts.quitSectionTitle} hint={ts.quitSectionHint}>
+        <Row label={ts.quitBehaviorLabel} hint={ts.quitBehaviorHint}>
+          <Segmented value={prefs.quitBehavior} onChange={(quitBehavior) => void setPrefs({ quitBehavior })} options={quitOptions} />
+        </Row>
+        <Row label={ts.quitAllLabel} hint={ts.quitAllHint}>
+          <Button variant="dangerSoft" onClick={() => setQuittingAll(true)}>{ts.quitAllBtn}</Button>
+        </Row>
+        <div className="pt-2.5 text-xs leading-relaxed text-mute">{ts.uninstallTip}</div>
+      </Section>
+
       <UpdateSection />
 
       <Section title={ts.doctorTitle} hint={d.loading && !d.data ? ts.doctorChecking : broken ? ts.doctorBroken(broken) : ts.doctorAllGood} actions={<Button small onClick={d.reload}>{ts.recheck}</Button>} flush>
@@ -67,6 +91,12 @@ export function ServiceSettings({ go }: { go: (to: string) => void }) {
       {removing && (
         <Dialog title={ts.removeDialogTitle} onClose={() => setRemoving(false)} footer={<><Button onClick={() => setRemoving(false)}>{t.common.cancel}</Button><Button variant="danger" busy={busy === 'uninstall'} onClick={() => void act('uninstall')}>{ts.stopRemove}</Button></>}>
           <p className="text-base leading-relaxed text-ink-soft">{ts.removeDialogBody}</p>
+        </Dialog>
+      )}
+
+      {quittingAll && (
+        <Dialog title={ts.quitAllDialogTitle} onClose={() => { if (!quitBusy) setQuittingAll(false); }} footer={<><Button disabled={quitBusy} onClick={() => setQuittingAll(false)}>{t.common.cancel}</Button><Button variant="danger" busy={quitBusy} onClick={() => void confirmQuitAll()}>{ts.quitAllBtn}</Button></>}>
+          <p className="text-base leading-relaxed text-ink-soft">{ts.quitAllDialogBody}</p>
         </Dialog>
       )}
     </>

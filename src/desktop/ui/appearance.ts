@@ -1,19 +1,21 @@
 import { useSyncExternalStore } from 'react';
 import type { Lang } from '../../shared/lang.ts';
+import type { QuitBehavior } from '../api.ts';
 
-// 偏好：语言与外观由壳启动时同步读好交过来，这里落到页面根属性上，改动即时生效并交回壳落盘。
+// 偏好：语言、退出行为与外观由壳启动时同步读好交过来，这里落到页面根属性上，改动即时生效并交回壳落盘。
 
-export type { Lang };
+export type { Lang, QuitBehavior };
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type Palette = 'classic' | 'paper' | 'slate' | 'sage' | 'ink';
 export type Accent = 'graphite' | 'amber' | 'blue' | 'green' | 'violet' | 'rose';
 export type FontSize = 13 | 14 | 15 | 16 | 18;
 export type FontFamily = 'system' | 'serif';
-export interface Prefs { language: Lang; theme: ThemeMode; palette: Palette; accent: Accent; fontSize: FontSize; font: FontFamily; motion: boolean }
+export interface Prefs { language: Lang; theme: ThemeMode; palette: Palette; accent: Accent; fontSize: FontSize; font: FontFamily; motion: boolean; quitBehavior: QuitBehavior }
 export interface Appearance { prefs: Prefs; dark: boolean }
 
-export const VISUAL_DEFAULTS: Omit<Prefs, 'language'> = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
-export const DEFAULT_PREFS: Prefs = { language: 'en', ...VISUAL_DEFAULTS };
+export const VISUAL_DEFAULTS: Omit<Prefs, 'language' | 'quitBehavior'> = { theme: 'system', palette: 'classic', accent: 'graphite', fontSize: 14, font: 'system', motion: true };
+export const DEFAULT_PREFS: Prefs = { language: 'en', quitBehavior: 'ask', ...VISUAL_DEFAULTS };
+export const QUIT_BEHAVIOR_VALUES: QuitBehavior[] = ['ask', 'ui', 'all'];
 
 export const THEME_VALUES: ThemeMode[] = ['system', 'light', 'dark'];
 export const PALETTE_VALUES: Palette[] = ['classic', 'paper', 'slate', 'sage', 'ink'];
@@ -43,6 +45,13 @@ function paint(): void {
 paint();
 
 media.addEventListener('change', () => { dark = media.matches; paint(); });
+window.antevoro.onPrefsChange?.((next) => {
+  if (!next || typeof next !== 'object') return;
+  dark = next.dark ?? dark;
+  prefs = { ...DEFAULT_PREFS, ...prefs, ...next.prefs };
+  paint();
+  for (const l of listeners) l();
+});
 
 export const getLang = (): Lang => prefs.language;
 export const motionOn = (): boolean => prefs.motion && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
