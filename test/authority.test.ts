@@ -22,7 +22,7 @@ const EXEC = { shell: async (cwd: string, cmd: string) => { const { execFileSync
 
 function fresh() {
   const dir = tmp('auth');
-  const store = new Store(join(dir, 's.sqlite'));
+  const store = new Store(join(dir, 'store.sqlite'));
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());
   return { dir, store, guard };
@@ -98,9 +98,14 @@ test('阶段门是唯一能拦住点头的等级：上限压着时 Y 不落地�
   assert.equal(store.getItem(id)!.status, 'published', '条目还开着');
   assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.authority.terminal, 'L2', '没落地就不升');
   inbox.renderBadge();
-  const menu = (await import('node:fs')).readFileSync(join(dir, 'state', 'menubar.txt'), 'utf8');
-  assert.match(menu, /Capped by authority ceiling L2/);
-  assert.ok(!/--Approve/.test(menu), '阶段门压着的动作，菜单里不给一个必然失败的按钮');
+  const { Queries } = await import('../src/desktop/bridge/queries.ts');
+  const { createRequire } = await import('node:module');
+  const { buildTraySpec } = createRequire(import.meta.url)('../src/desktop/shell/tray.cjs') as { buildTraySpec(s: unknown, o?: { lang?: 'en' | 'zh' }): { items: Array<{ label?: string; submenu?: Array<{ label?: string; action?: { type: string; reaction?: string } }> }> } };
+  const trayState = new Queries(dir, () => 'en').trayState(true);
+  assert.equal(trayState.items[0]?.gatedBy, 'L2');
+  const sub = buildTraySpec(trayState, { lang: 'en' }).items.find((x) => x.submenu)?.submenu ?? [];
+  assert.ok(sub.some((x) => /Capped by authority ceiling L2/.test(x.label ?? '')));
+  assert.ok(!sub.some((x) => x.action?.type === 'react' && x.action.reaction === 'Y'), '阶段门压着的动作，菜单里不给一个必然失败的按钮');
   applyGuardSet(deps, { kind: 'guard_set', id: 'g2', values: { authorityCeiling: '' }, note: '' });
   const ok = await applyReactions(deps, { kind: 'react', id: 'r2', note: '', picks: [{ itemId: id, reaction: 'Y' }] });
   assert.ok(ok[0]!.ok, ok[0]!.detail);

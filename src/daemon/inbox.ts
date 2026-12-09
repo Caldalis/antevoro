@@ -44,7 +44,6 @@ export interface InboxDeps {
   allowedApps?: string[];                                // agent 配方允许操作的应用（bundle id）
   accessibility?: () => boolean | null;                  // 感知助手有没有辅助功能权限（agent 配方要）
   onChange?: (badge: string, counts: Record<string, number>) => void;   // 徽章变了：推给订阅的壳
-  cli?: string;                                          // 菜单栏里的动作调哪个可执行文件
   lang?: () => Lang;
 }
 
@@ -58,7 +57,7 @@ export class Inbox implements InboxPort {
   readonly delivery: Delivery;
   constructor(deps: InboxDeps) {
     this.d = deps;
-    this.delivery = new Delivery({ store: deps.store, guard: deps.guard, attention: deps.attention, stateDir: deps.stateDir, nudger: deps.nudger ?? null, halted: deps.halted, cli: deps.cli, lang: deps.lang, onChange: deps.onChange });
+    this.delivery = new Delivery({ store: deps.store, guard: deps.guard, attention: deps.attention, stateDir: deps.stateDir, nudger: deps.nudger ?? null, halted: deps.halted, lang: deps.lang, onChange: deps.onChange });
   }
 
   async publish(input: Parameters<InboxPort['publish']>[0]) {

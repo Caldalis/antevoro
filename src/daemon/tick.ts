@@ -60,9 +60,6 @@ import { GuiAgent } from './desktop.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
 import type { Signal, Attention, InboxItem } from '../shared/types.ts';
 import { backupStore } from './backup.ts';
-import { fileURLToPath } from 'node:url';
-
-const CLI_BIN = fileURLToPath(new URL('../../bin/antevoro', import.meta.url));
 
 // 时钟（architecture-v3 §4）：身体。心跳、信号、守卫、工具执行、持久化、落地、恢复。永不调模型。
 
@@ -167,7 +164,7 @@ export class Daemon {
       store: this.store, guard: this.guard, attention: () => this.attentionCache.state, workspace: this.workspace, stateDir: join(this.home, 'state'), allowedHosts: this.cfg.landing.allowedHosts, deniedHosts: this.cfg.landing.deniedHosts, log: this.log,
       snapshotRoot: join(this.home, 'snapshots'), lark: larkCliRunner(), discardHand: (id, why) => this.hands?.discard(id, why), nudger, adversary: null, autoLand: (item, now, nod) => landItem(this.reactionDeps(), item, now, nod),
       halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, deniedApps: [...this.cfg.landing.deniedApps, ...this.cfg.perception.excludedApps], accessibility: () => this.perception.snapshot().accessibility,
-      onChange: () => this.pushInbox(), cli: CLI_BIN, lang: getLang, plugins: { actions: () => this.plugins.catalog() },
+      onChange: () => this.pushInbox(), lang: getLang, plugins: { actions: () => this.plugins.catalog() },
     });
     this.refresher = new Refresher({ store: this.store, bus: this.bus, log: this.log, reverify: (hand) => this.hands.reverify(hand), onChange: () => this.inbox.renderBadge() });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date(), this.home);

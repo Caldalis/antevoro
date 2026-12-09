@@ -6,8 +6,6 @@ import type { NudgeDeliverer } from './nudge.ts';
 import type { Attention, InboxItem, ItemType, Nudge } from '../shared/types.ts';
 import type { Lang } from '../shared/lang.ts';
 import { readLanguage } from '../shared/locale.ts';
-import { renderMenubar } from './menubar.ts';
-import { ceilingAt } from './record.ts';
 
 // 投递（architecture-v3 §8.4，D70）。心智定"想要第几档"，身体定"此刻能投到第几档"：专注时先投到允许的档，
 // 差的那一截留在队里，等下一个空档（回来、解锁、睡醒、开终端）补投；用户看过就不再投。
@@ -32,7 +30,6 @@ export interface DeliveryDeps {
   stateDir: string;
   nudger?: NudgeDeliverer | null;
   halted?: () => boolean;
-  cli?: string;                                                         // 菜单栏里的动作调哪个可执行文件
   lang?: () => Lang;
   onChange?: (badge: string, counts: Record<string, number>) => void;
 }
@@ -163,7 +160,6 @@ export class Delivery {
     const now = new Date();
     for (const i of this.d.store.listItems({ status: ['published'] })) if (!seenSinceAsk(i) && wantedTier(i, now) > (i.delivered ?? 0)) this.deliver(i, now, { loud: false });
     const open = this.d.store.listItems({ status: ['published'] }).sort(byUrgency);
-    const held = this.d.store.listItems({ status: ['held'] }).sort(byUrgency);
     const halted = !!this.d.halted?.();
     const lang: Lang = this.d.lang ? this.d.lang() : readLanguage(dirname(this.d.stateDir));
     const zh = lang === 'zh';
@@ -185,7 +181,6 @@ export class Delivery {
       mkdirSync(this.d.stateDir, { recursive: true });
       writeFileSync(join(this.d.stateDir, 'badge.txt'), badge + (badge ? '\n' : ''));
       writeFileSync(join(this.d.stateDir, 'line.txt'), line + (line ? '\n' : ''));
-      writeFileSync(join(this.d.stateDir, 'menubar.txt'), renderMenubar({ items: shown, more: open.length - shown.length, held, ambient: ambient.length, halted, cli: this.d.cli ?? 'antevoro', ceiling: ceilingAt(this.d.guard.values(), now), trust: this.d.guard.values().trustMode, lang }));
       writeFileSync(join(this.d.stateDir, 'alive'), `${now.toISOString()}\n`);
     } catch { /* 写不了就下一拍再写 */ }
     this.d.onChange?.(badge, counts);

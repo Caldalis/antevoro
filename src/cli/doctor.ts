@@ -8,7 +8,6 @@ import { listSecrets, secretsDir } from '../daemon/secrets.ts';
 import { ping } from './client.ts';
 import * as launchd from '../daemon/launchd.ts';
 import { readHalt } from '../daemon/halt.ts';
-import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { homedir } from 'node:os';
@@ -92,9 +91,14 @@ export async function collectChecks(store: Store, cfg: AntevoroConfig, lang: Lan
   const sourced = existsSync(zshrc) && /hook\.zsh/.test(readFileSync(zshrc, 'utf8'));
   add(sourced, zh ? '钩子挂载' : 'Shell hook mount', sourced ? (zh ? '~/.zshrc 里有 source' : 'Sourced in ~/.zshrc') : (zh ? '~/.zshrc 没 source 钩子；文件再好也不会跑' : 'Not sourced in ~/.zshrc yet'), `echo '[ -r "$HOME/.antevoro/hook.zsh" ] && source "$HOME/.antevoro/hook.zsh"' >> ~/.zshrc`);
 
-  let pluginDir: string | null = null;
-  try { pluginDir = execFileSync('defaults', ['read', 'com.ameba.SwiftBar', 'PluginDirectory'], { encoding: 'utf8' }).trim(); } catch { /* not installed */ }
-  add(pluginDir !== null, zh ? '菜单栏的读者' : 'Menu bar reader', pluginDir !== null ? (zh ? `SwiftBar 插件目录 ${pluginDir}` : `SwiftBar plugin dir: ${pluginDir}`) : (zh ? '没有程序在读 badge.txt：第 1 档对用户等于不存在' : 'No menu bar app reading badge.txt (optional SwiftBar integration)'), pluginDir === null ? 'brew install --cask swiftbar && defaults write com.ameba.SwiftBar PluginDirectory -string "$PWD/menubar"' : undefined);
+  const desktopAlive = await unixSocketAlive(join(cfg.home, 'desktop.sock'));
+  add(
+    desktopAlive ? true : null,
+    zh ? '菜单栏' : 'Menu bar',
+    desktopAlive
+      ? (zh ? '桌面端原生菜单栏已连接' : 'Native desktop menu bar active')
+      : (zh ? '桌面端未运行（打开 Antevoro 即可在顶部菜单栏显示状态与收件箱）' : 'Desktop app not running (open Antevoro to show status and inbox in the menu bar)'),
+  );
 
   const ws = new Workspace(cfg.workspaces.roots);
   const missingRoots = ws.roots.filter((r) => !existsSync(r));
@@ -125,6 +129,17 @@ async function tcp(host: string, port = 443): Promise<boolean> {
     const done = (v: boolean) => { s.destroy(); resolve(v); };
     s.once('connect', () => done(true));
     s.once('timeout', () => done(false));
+    s.once('error', () => done(false));
+  });
+}
+
+async function unixSocketAlive(sockPath: string): Promise<boolean> {
+  if (!existsSync(sockPath)) return false;
+  return new Promise((resolve) => {
+    const s = connect({ path: sockPath });
+    const timer = setTimeout(() => done(false), 1000);
+    const done = (v: boolean) => { clearTimeout(timer); s.destroy(); resolve(v); };
+    s.once('connect', () => done(true));
     s.once('error', () => done(false));
   });
 }

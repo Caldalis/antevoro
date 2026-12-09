@@ -110,7 +110,7 @@ export function channelStatus(store: Store, home: string | null, now: Date, wind
     const badge = join(home, 'state', 'badge.txt');
     if (existsSync(badge)) {
       const ageMin = Math.round((now.getTime() - statSync(badge).mtimeMs) / 60_000);
-      L.push({ tier: 1, name: '环境标记（菜单栏的数字，badge.txt）', ok: null, note: `在写，${ageMin} 分钟前更新；用户点开菜单栏 ${store.countSignalsSince('inbox.read', since, 'menubar')} 次（点开一次算看到了菜单里的条目；0 次且没装菜单栏程序时它只是一行文件）` });
+      L.push({ tier: 1, name: '环境标记（菜单栏的数字，badge.txt）', ok: null, note: `在写，${ageMin} 分钟前更新；用户点开菜单栏 ${store.countSignalsSince('inbox.read', since, 'menubar')} 次（点开一次算看到了菜单里的条目；0 次且桌面端未运行时它只是一行文件）` });
     } else L.push({ tier: 1, name: '环境标记（菜单栏的数字，badge.txt）', ok: false, note: '还没写过：收件箱一直空着，或者渲染没跑过' });
     // 第 2 档：zsh 钩子在不在、用户这几周开过几次 shell
     const hook = join(home, 'hook.zsh');

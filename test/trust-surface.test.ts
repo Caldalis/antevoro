@@ -1,27 +1,49 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderMenubar } from '../src/daemon/menubar.ts';
+import { createRequire } from 'node:module';
 import { TRUST_LABEL, BYPASS_RISKS, trustCopy } from '../src/shared/trust.ts';
+import type { TrayState } from '../src/desktop/api.ts';
 
-// 权限模式在菜单栏里的样子：落地不问常亮红字并给一键改回，全部放开只留一行灰字，自动档什么都不多出
+// 权限模式在原生菜单栏里的样子：落地不问常亮提醒并给一键改回，全部放开只留一行提示，自动档什么都不多出
 
-const base = { items: [], more: 0, held: [], ambient: 0, halted: false, cli: 'antevoro' };
+const { buildTraySpec } = createRequire(import.meta.url)('../src/desktop/shell/tray.cjs') as {
+  buildTraySpec(state: TrayState | null, opts?: { lang?: 'en' | 'zh' }): {
+    title: string;
+    tooltip: string;
+    items: Array<{ label?: string; enabled?: boolean; action?: { type: string; route?: string } }>;
+  };
+};
+
+const base: TrayState = {
+  daemonUp: true,
+  serviceInstalled: true,
+  halted: false,
+  trust: 'auto',
+  ceiling: null,
+  ambient: 0,
+  items: [],
+  more: 0,
+  held: [],
+};
 
 test('菜单栏：落地不问常亮提醒，并在顶层给「改回自动」', () => {
-  const text = renderMenubar({ ...base, trust: 'bypass' });
-  assert.match(text, /Auto-execute active: actions run without asking \(notified each time\) \| color=red/);
-  assert.match(text, /^Switch back to Automatic \| bash="antevoro" param1="desktop" param2="settings\/trust"/m);
-  const zhText = renderMenubar({ ...base, trust: 'bypass', lang: 'zh' });
-  assert.match(zhText, /落地不问中：动作不等你点头就落地，每次都会通知你 \| color=red/);
-  assert.match(zhText, /^改回自动 \| bash="antevoro" param1="desktop" param2="settings\/trust"/m);
+  const en = buildTraySpec({ ...base, trust: 'bypass' }, { lang: 'en' });
+  assert.ok(en.items.some((i) => i.enabled === false && /Auto-execute active: actions run without asking/.test(i.label ?? '')));
+  assert.ok(en.items.some((i) => i.label === 'Switch back to Automatic' && i.action?.type === 'navigate' && i.action.route === 'settings/trust'));
+
+  const zh = buildTraySpec({ ...base, trust: 'bypass' }, { lang: 'zh' });
+  assert.ok(zh.items.some((i) => i.enabled === false && /落地不问中：动作不等你点头就落地/.test(i.label ?? '')));
+  assert.ok(zh.items.some((i) => i.label === '改回自动' && i.action?.type === 'navigate' && i.action.route === 'settings/trust'));
 });
 
-test('菜单栏：全部放开只留一行灰字；自动档不多出任何一行', () => {
-  assert.match(renderMenubar({ ...base, trust: 'open' }), /Permission mode: Unrestricted \(still asks before executing\) \| color=gray/);
-  assert.match(renderMenubar({ ...base, trust: 'open', lang: 'zh' }), /权限模式：全部放开（落地仍每次问你） \| color=gray/);
-  const auto = renderMenubar({ ...base, trust: 'auto' });
-  assert.doesNotMatch(auto, /Permission mode|Auto-execute/);
-  assert.equal(renderMenubar(base), auto, '不传 trust 和自动档一样');
+test('菜单栏：全部放开只留一行提示；自动档不多出任何一行', () => {
+  const enOpen = buildTraySpec({ ...base, trust: 'open' }, { lang: 'en' });
+  assert.ok(enOpen.items.some((i) => i.enabled === false && /Permission mode: Unrestricted \(still asks before executing\)/.test(i.label ?? '')));
+  const zhOpen = buildTraySpec({ ...base, trust: 'open' }, { lang: 'zh' });
+  assert.ok(zhOpen.items.some((i) => i.enabled === false && /权限模式：全部放开（落地仍每次问你）/.test(i.label ?? '')));
+
+  const auto = buildTraySpec({ ...base, trust: 'auto' }, { lang: 'en' });
+  assert.ok(!auto.items.some((i) => /Permission mode|Auto-execute/.test(i.label ?? '')));
 });
 
 test('权限模式文案：三档都有名字，风险说明里写明哪些仍然管着它', () => {
