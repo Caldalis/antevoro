@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from './support/tmp.ts';
@@ -73,8 +73,89 @@ test('打包脚本：装入更新器、原生菜单栏与应用菜单壳文件�
   assert.match(script, /'tray\.cjs'/);
   assert.match(script, /'menu\.cjs'/);
   assert.match(script, /'notify\.cjs'/);
+  assert.match(script, /signAppBundle/);
+  assert.match(script, /activeLaunchAgentProgram/);
+  assert.match(script, /--out-dir/);
   assert.match(script, /buildDmg/);
   assert.match(script, /\.sha256/);
+});
+
+test('稳定代码签名：持久化本地证书复用同一指纹，跨内容不同的两次重打包 DR 一致且互相通过严格校验', async () => {
+  if (process.platform !== 'darwin') return;
+  const mod = await import(new URL('../scripts/codesign.mjs', import.meta.url).href) as {
+    buildDesignatedRequirement(id: string, sha1: string): string;
+    isAdHocRequirement(dr: string): boolean;
+    isMachOFile(p: string): boolean;
+    ensureLocalSigningIdentity(dir: string): { sha1: string; created: boolean; p12Path: string; passPath: string };
+    resolveSigningConfig(opts: { env: Record<string, string>; adHoc?: boolean; signDir?: string }): { mode: string; identity?: string };
+    signAppBundle(app: string, opts: { bundleId?: string; adHoc?: boolean; env?: Record<string, string>; signDir?: string }): { mode: string; dr: string; adhoc: boolean; certSha1: string | null; created: boolean };
+    inspectSignature(p: string): { dr: string; adhoc: boolean };
+  };
+
+  assert.equal(mod.isAdHocRequirement('# designated => cdhash H"abc"'), true);
+  assert.equal(mod.isAdHocRequirement('designated => identifier "co.antevoro.app" and certificate root = H"0123456789abcdef0123456789abcdef01234567"'), false);
+  assert.equal(mod.isMachOFile('/usr/bin/true'), true);
+  assert.equal(mod.isMachOFile(join(repoRoot, 'package.json')), false);
+
+  const dir = tmp('codesign-stable');
+  const signDir = join(dir, 'signing');
+
+  assert.equal(mod.resolveSigningConfig({ env: {}, adHoc: true, signDir }).mode, 'ad-hoc');
+  assert.equal(mod.resolveSigningConfig({ env: { ANTEVORO_SIGN_IDENTITY: '-' }, signDir }).mode, 'ad-hoc');
+  assert.equal(mod.resolveSigningConfig({ env: { ANTEVORO_SIGN_IDENTITY: 'Developer ID Application: Test' }, signDir }).mode, 'identity');
+
+  const first = mod.ensureLocalSigningIdentity(signDir);
+  assert.equal(first.created, true);
+  assert.match(first.sha1, /^[0-9a-f]{40}$/);
+  assert.equal(statSync(signDir).mode & 0o777, 0o700);
+  assert.equal(statSync(first.p12Path).mode & 0o777, 0o600);
+  assert.equal(statSync(first.passPath).mode & 0o777, 0o600);
+
+  const second = mod.ensureLocalSigningIdentity(signDir);
+  assert.equal(second.created, false);
+  assert.equal(second.sha1, first.sha1, '后续打包必须复用同一证书指纹');
+
+  const makeFakeApp = (name: string, ver: string, payload: string) => {
+    const app = join(dir, name);
+    mkdirSync(join(app, 'Contents', 'MacOS'), { recursive: true });
+    mkdirSync(join(app, 'Contents', 'Resources', 'app', 'bin'), { recursive: true });
+    copyFileSync('/usr/bin/true', join(app, 'Contents', 'MacOS', 'Antevoro'));
+    copyFileSync('/usr/bin/true', join(app, 'Contents', 'Resources', 'app', 'bin', 'antevoro-perception'));
+    writeFileSync(join(app, 'Contents', 'Resources', 'app', 'payload.txt'), payload);
+    writeFileSync(join(app, 'Contents', 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>Antevoro</string>
+<key>CFBundleIdentifier</key><string>co.antevoro.app</string>
+<key>CFBundleVersion</key><string>${ver}</string>
+</dict></plist>`);
+    return app;
+  };
+
+  const v1 = makeFakeApp('V1.app', '0.0.5', 'build-v1');
+  const v2 = makeFakeApp('V2.app', '0.0.6', 'build-v2-changed-content');
+  const res1 = mod.signAppBundle(v1, { env: {}, signDir });
+  const res2 = mod.signAppBundle(v2, { env: {}, signDir });
+
+  assert.equal(res1.mode, 'local-cert');
+  assert.equal(res1.adhoc, false);
+  assert.equal(res2.adhoc, false);
+  assert.equal(res1.dr, res2.dr, '不同内容与版本的两次构建必须产生完全一致的 DR');
+  assert.ok(!/\bcdhash\b/i.test(res1.dr), '稳定签名的 DR 不能包含易变的 cdhash');
+
+  const reqOnly = res1.dr.split('=>')[1]!.trim();
+  execFileSync('codesign', ['--verify', '--strict', `-R=${reqOnly}`, v2], { stdio: 'pipe' });
+
+  const helperSig = mod.inspectSignature(join(v2, 'Contents', 'Resources', 'app', 'bin', 'antevoro-perception'));
+  assert.equal(helperSig.adhoc, false, '包内感知助手同样具备稳定 DR');
+
+  // 对照：显式 --ad-hoc 时 DR 绑 cdhash 且跨构建变化
+  const ad1 = makeFakeApp('Ad1.app', '0.0.5', 'a');
+  const ad2 = makeFakeApp('Ad2.app', '0.0.6', 'b');
+  const adRes1 = mod.signAppBundle(ad1, { adHoc: true, env: {}, signDir });
+  const adRes2 = mod.signAppBundle(ad2, { adHoc: true, env: {}, signDir });
+  assert.equal(adRes1.adhoc, true);
+  assert.notEqual(adRes1.dr, adRes2.dr);
 });
 
 test('DMG 布局脚本：生成正确的 Finder 窗口尺寸、背景图路径、图标坐标与矢量背景文件', async () => {

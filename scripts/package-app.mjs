@@ -1,27 +1,46 @@
 #!/usr/bin/env node
-// 打安装包：把仓库运行时装进 Electron 应用壳，生成 build/Antevoro.app 和 Antevoro-<版本>-arm64.dmg（ad-hoc 签名，本机可跑）。
-// 打包后的 node 就是应用自己的可执行文件（ELECTRON_RUN_AS_NODE 模式）；codex 和感知助手也随包带上，装机的人不需要装别的。
-// 用法：node scripts/package-app.mjs [--zip]
+// 打安装包：把仓库运行时装进 Electron 应用壳，生成 build/Antevoro.app 和 Antevoro-<版本>-arm64.dmg。
+// 默认使用持久化的本地代码签名证书绑定稳定 Designated Requirement（升级不丢 macOS 辅助功能 / 自动化权限）；
+// 也支持通过 ANTEVORO_SIGN_IDENTITY / ANTEVORO_SIGN_P12 指定证书，或 --ad-hoc 显式退回 ad-hoc 签名。
+// 用法：node scripts/package-app.mjs [--zip] [--ad-hoc] [--out-dir <dir>] [--force]
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { signAppBundle } from './codesign.mjs';
 import { buildDmg } from './dmg.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 const electronApp = join(root, 'node_modules', 'electron', 'dist', 'Electron.app');
-const build = join(root, 'build');
+const argv = process.argv.slice(2);
+const outIdx = argv.indexOf('--out-dir');
+const build = outIdx >= 0 && argv[outIdx + 1] ? resolve(argv[outIdx + 1]) : join(root, 'build');
 const app = join(build, 'Antevoro.app');
 const contents = join(app, 'Contents');
 const resources = join(contents, 'Resources');
 const appDir = join(resources, 'app');
-const zip = process.argv.includes('--zip');
+const zip = argv.includes('--zip');
+const adHoc = argv.includes('--ad-hoc');
+const force = argv.includes('--force');
 
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: 'inherit', ...opts });
+
+function activeLaunchAgentProgram() {
+  const plist = join(homedir(), 'Library', 'LaunchAgents', 'co.antevoro.daemon.plist');
+  if (!existsSync(plist)) return null;
+  try {
+    const xml = readFileSync(plist, 'utf8');
+    const m = /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>/.exec(xml);
+    return m ? m[1] : null;
+  } catch {
+    return null;
+  }
+}
 
 // 跑模型用的 codex：从 PATH 上的 codex 找到它实际跑的平台二进制（npm 包里的 Rust 可执行文件）
 const TRIPLE = 'aarch64-apple-darwin';
@@ -41,6 +60,13 @@ function codexSource() {
 
 if (!existsSync(electronApp)) {
   console.error('找不到 node_modules 里的 Electron：先在仓库里 pnpm install');
+  process.exit(1);
+}
+
+const activeProgram = activeLaunchAgentProgram();
+if (!force && activeProgram && (activeProgram === app || activeProgram.startsWith(`${build}/`))) {
+  console.error(`当前常驻服务 LaunchAgent 正在使用 ${activeProgram}，直接清空 ${build} 会删掉运行中的应用。`);
+  console.error('建议先改从 /Applications/Antevoro.app 重装常驻服务，或改用 --out-dir <临时目录> / --force。');
   process.exit(1);
 }
 
@@ -157,9 +183,17 @@ writeFileSync(join(licDir, 'THIRD_PARTY_NOTICES.md'), [
   '- ajv (MIT) — ajv-LICENSE', '',
 ].join('\n'));
 
-// 5. 签名（本机 ad-hoc）：拷壳改名后原签名失效，重签一次
+// 5. 签名：从内到外签名并绑定稳定 DR（升级保留 TCC 权限）
 console.log('签名…');
-run('codesign', ['--force', '--deep', '--sign', '-', app]);
+const sig = signAppBundle(app, { bundleId: 'co.antevoro.app', adHoc });
+console.log(`签名完成：${sig.label}`);
+console.log(`DR：${sig.dr}`);
+if (sig.created && sig.signDir) {
+  console.log(`已生成本地代码签名证书：${sig.signDir}（请保留此目录，后续构建将复用同一证书以保留 macOS 权限）`);
+}
+if (sig.adhoc) {
+  console.warn('警告：当前使用 ad-hoc 签名，DR 绑定单次构建的 cdhash，每次重新打包都会丢失辅助功能与自动化权限');
+}
 
 // 6. 安装包：定制拖拽安装界面（HiDPI 背景 + 卷图标 + Finder 窗口布局），再压成只读 DMG
 console.log('制作安装包（DMG）…');
