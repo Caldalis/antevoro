@@ -1,7 +1,7 @@
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import type { Store } from '../store/repo.ts';
@@ -363,20 +363,51 @@ function sysctlWake(): { wake: number; sleep: number | null } | null {
   } catch { return null; }
 }
 
-// 打包时预编译的助手：源码哈希对得上就拷过去，写同样的哈希，之后不再重拷
-export function useBundledHelper(o: { bundled: string; bundledStamp: string; dest: string; destStamp: string; hash: string }): boolean {
-  try {
-    if (!existsSync(o.bundled) || !existsSync(o.bundledStamp)) return false;
-    if (readFileSync(o.bundledStamp, 'utf8').trim() !== o.hash) return false;
-    copyFileSync(o.bundled, o.dest);
-    chmodSync(o.dest, 0o755);
-    writeFileSync(o.destStamp, o.hash);
-    return true;
-  } catch { return false; }
+function fileSha256(path: string): string {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
 
-// 编译助手到 ~/.antevoro/bin/，按源码哈希缓存；没有 swiftc 就说清楚，感知退回键鼠空闲
-export function buildHelper(home: string, log: (l: string) => void): { ok: true; path: string } | { ok: false; why: string } {
+export type BundledHelperSyncResult = 'copied' | 'unchanged' | 'unavailable';
+
+// 打包时预编译的助手：源码哈希对得上时，若目标不存在或二进制内容（如代码签名）不同则原子替换，一致则跳过
+export function syncBundledHelper(o: { bundled: string; bundledStamp: string; dest: string; destStamp: string; hash: string }): BundledHelperSyncResult {
+  if (!existsSync(o.bundled) || !existsSync(o.bundledStamp)) return 'unavailable';
+  let tmpDest: string | null = null;
+  try {
+    if (readFileSync(o.bundledStamp, 'utf8').trim() !== o.hash) return 'unavailable';
+    if (
+      existsSync(o.dest)
+      && existsSync(o.destStamp)
+      && readFileSync(o.destStamp, 'utf8').trim() === o.hash
+      && (statSync(o.dest).mode & 0o111) !== 0
+      && fileSha256(o.dest) === fileSha256(o.bundled)
+    ) {
+      return 'unchanged';
+    }
+    mkdirSync(dirname(o.dest), { recursive: true });
+    tmpDest = join(dirname(o.dest), `.${basename(o.dest)}.tmp.${process.pid}.${Date.now()}`);
+    copyFileSync(o.bundled, tmpDest);
+    chmodSync(tmpDest, 0o755);
+    renameSync(tmpDest, o.dest);
+    tmpDest = null;
+    writeFileSync(o.destStamp, o.hash);
+    return 'copied';
+  } catch {
+    if (tmpDest) rmSync(tmpDest, { force: true });
+    return 'unavailable';
+  }
+}
+
+export function useBundledHelper(o: { bundled: string; bundledStamp: string; dest: string; destStamp: string; hash: string }): boolean {
+  return syncBundledHelper(o) !== 'unavailable';
+}
+
+// 编译助手到 ~/.antevoro/bin/，优先同步包内预编译版（感知签名/产物变更），源码模式按源码哈希缓存
+export function buildHelper(
+  home: string,
+  log: (l: string) => void,
+  bundledPath: string = fileURLToPath(new URL('../../bin/antevoro-perception', import.meta.url)),
+): { ok: true; path: string } | { ok: false; why: string } {
   if (process.platform !== 'darwin') return { ok: false, why: '只有 macOS 有感知助手' };
   if (!existsSync(HELPER_SOURCE)) return { ok: false, why: `找不到助手源码 ${HELPER_SOURCE}` };
   const dir = join(home, 'bin');
@@ -384,20 +415,24 @@ export function buildHelper(home: string, log: (l: string) => void): { ok: true;
   const bin = join(dir, 'antevoro-perception');
   const stamp = `${bin}.hash`;
   const hash = createHash('sha256').update(readFileSync(HELPER_SOURCE)).update(readFileSync(DESKTOP_SOURCE)).update(readFileSync(LOOK_SOURCE)).digest('hex');
-  if (existsSync(bin) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) return { ok: true, path: bin };
-  // 打包时预编译好的直接用：装机的人不用装 Xcode 命令行工具
-  const bundled = fileURLToPath(new URL('../../bin/antevoro-perception', import.meta.url));
-  if (useBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest: bin, destStamp: stamp, hash })) {
-    log('[perception] helper taken from the bundled build');
+  // 打包版先核对预编译助手：源码哈希不变但签名/二进制更新时原子同步，完全一致时静默复用
+  const synced = syncBundledHelper({ bundled: bundledPath, bundledStamp: `${bundledPath}.hash`, dest: bin, destStamp: stamp, hash });
+  if (synced !== 'unavailable') {
+    if (synced === 'copied') log('[perception] helper taken from the bundled build');
     return { ok: true, path: bin };
   }
+  if (existsSync(bin) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === hash) return { ok: true, path: bin };
   // launchd 下没有 shell 环境：工具链的 swiftc 直接调找不到标准库，要经 xcrun 并显式给 SDK（2026-10-31 实测 unable to load standard library）
   let sdk: string;
   try { sdk = execFileSync('xcrun', ['--sdk', 'macosx', '--show-sdk-path'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return { ok: false, why: '没有 Swift 工具链（装 Xcode 命令行工具：xcode-select --install）' }; }
   const t0 = Date.now();
+  const tmpBin = join(dir, `.antevoro-perception.tmp.${process.pid}.${Date.now()}`);
   try {
-    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-O', '-sdk', sdk, '-o', bin, HELPER_SOURCE, DESKTOP_SOURCE, LOOK_SOURCE], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
+    execFileSync('xcrun', ['--sdk', 'macosx', 'swiftc', '-O', '-sdk', sdk, '-o', tmpBin, HELPER_SOURCE, DESKTOP_SOURCE, LOOK_SOURCE], { stdio: ['ignore', 'pipe', 'pipe'], timeout: 180_000, env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
+    chmodSync(tmpBin, 0o755);
+    renameSync(tmpBin, bin);
   } catch (e) {
+    rmSync(tmpBin, { force: true });
     const err = e as { stderr?: Buffer | string; message?: string };
     return { ok: false, why: `编译失败：${String(err.stderr ?? err.message ?? e).slice(0, 300)}` };
   }

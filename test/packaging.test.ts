@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from './support/tmp.ts';
 import { renderPlist, servicePath, withUserBin } from '../src/daemon/launchd.ts';
 import { codexBin } from '../src/shared/codex-bin.ts';
-import { useBundledHelper } from '../src/daemon/perception.ts';
+import { buildHelper, DESKTOP_SOURCE, HELPER_SOURCE, LOOK_SOURCE, syncBundledHelper, useBundledHelper } from '../src/daemon/perception.ts';
 
 // 打包后的应用（Antevoro.app）：同一份可执行文件既是桌面壳，也是跑 TypeScript 的 node。
 // 这里锁住三件打包依赖的事实：桥接进程的根目录、常驻服务的 PATH、plist 里的 Node 模式标记。
@@ -44,19 +45,81 @@ test('codex 二进制的查找：ANTEVORO_CODEX 优先，其次包内自带的�
   assert.equal(codexBin({}, join(dir, 'nope')), 'codex');
 });
 
-test('打包时预编译的感知助手：哈希对得上就拷到 ~/.antevoro/bin，不再调 swiftc', () => {
+test('打包时预编译的感知助手：哈希对得上就拷到 ~/.antevoro/bin，源码未变但包内二进制/签名变更时原子更新', () => {
   const dir = tmp('helper-bundle');
   const bundled = join(dir, 'bundled-helper');
-  writeFileSync(bundled, 'binary');
+  writeFileSync(bundled, 'binary-v1-adhoc');
   writeFileSync(`${bundled}.hash`, 'abc123\n');
   const dest = join(dir, 'home', 'bin', 'antevoro-perception');
   mkdirSync(dirname(dest), { recursive: true });
+
   assert.equal(useBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest, destStamp: `${dest}.hash`, hash: 'abc123' }), true);
-  assert.equal(readFileSync(dest, 'utf8'), 'binary', '拷过来的就是那份二进制');
-  assert.equal(readFileSync(`${dest}.hash`, 'utf8').trim(), 'abc123', '哈希一并写上，之后不再重拷');
+  assert.equal(readFileSync(dest, 'utf8'), 'binary-v1-adhoc', '拷过来的就是那份二进制');
+  assert.equal(readFileSync(`${dest}.hash`, 'utf8').trim(), 'abc123', '哈希一并写上');
+  const ino1 = statSync(dest).ino;
+
+  // 同版本重启：源码哈希与二进制内容都相同，跳过拷贝（inode 不变）
+  assert.equal(syncBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest, destStamp: `${dest}.hash`, hash: 'abc123' }), 'unchanged');
+  assert.equal(statSync(dest).ino, ino1);
+
+  // 源码哈希不变，但包内二进制换了新签名：必须原子替换（新内容 + 新 inode）
+  writeFileSync(bundled, 'binary-v2-stable-signed');
+  assert.equal(syncBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest, destStamp: `${dest}.hash`, hash: 'abc123' }), 'copied');
+  assert.equal(readFileSync(dest, 'utf8'), 'binary-v2-stable-signed');
+  assert.notEqual(statSync(dest).ino, ino1, '通过 rename 原子替换生成新 inode，避免 macOS 代码签名页缓存冲突');
+
+  // 权限位意外丢失时也应自动补回
+  chmodSync(dest, 0o644);
+  assert.equal(syncBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest, destStamp: `${dest}.hash`, hash: 'abc123' }), 'copied');
+  assert.notEqual(statSync(dest).mode & 0o111, 0);
+
   assert.equal(useBundledHelper({ bundled, bundledStamp: `${bundled}.hash`, dest, destStamp: `${dest}.hash`, hash: 'other' }), false, '源码变过（哈希对不上）不用旧的');
   assert.equal(useBundledHelper({ bundled: join(dir, 'missing'), bundledStamp: join(dir, 'missing.hash'), dest, destStamp: `${dest}.hash`, hash: 'abc123' }), false, '没预编译就照旧走编译');
   assert.ok(existsSync(dest));
+});
+
+test('buildHelper：即使源码哈希已命中旧缓存，打包版内助手换签名后也会自动同步，源码模式照常复用缓存', () => {
+  if (process.platform !== 'darwin') return;
+  const dir = tmp('build-helper-sync');
+  const home = join(dir, 'home');
+  const binDir = join(home, 'bin');
+  mkdirSync(binDir, { recursive: true });
+
+  const realSourceHash = createHash('sha256')
+    .update(readFileSync(HELPER_SOURCE))
+    .update(readFileSync(DESKTOP_SOURCE))
+    .update(readFileSync(LOOK_SOURCE))
+    .digest('hex');
+
+  // 模拟老机器 ~/.antevoro/bin 里已有同源码哈希的旧 ad-hoc 助手
+  const dest = join(binDir, 'antevoro-perception');
+  writeFileSync(dest, 'old-adhoc-helper');
+  chmodSync(dest, 0o755);
+  writeFileSync(`${dest}.hash`, realSourceHash);
+
+  // 模拟新打包 App 里的同源码哈希、但换了稳定签名的预编译助手
+  const bundled = join(dir, 'bundled-antevoro-perception');
+  writeFileSync(bundled, 'new-signed-helper');
+  writeFileSync(`${bundled}.hash`, realSourceHash);
+
+  const logs: string[] = [];
+  const r1 = buildHelper(home, (l) => logs.push(l), bundled);
+  assert.equal(r1.ok, true);
+  assert.equal(readFileSync(dest, 'utf8'), 'new-signed-helper', '老机器缓存不应跳过新签名的包内助手');
+  assert.equal(logs.length, 1);
+
+  // 再次启动：内容已一致，静默复用不再拷贝也不刷日志
+  const inoAfterSync = statSync(dest).ino;
+  const r2 = buildHelper(home, (l) => logs.push(l), bundled);
+  assert.equal(r2.ok, true);
+  assert.equal(statSync(dest).ino, inoAfterSync);
+  assert.equal(logs.length, 1);
+
+  // 源码模式（无预编译包内助手）：命中源码哈希缓存直接复用，不触发 swiftc
+  const r3 = buildHelper(home, (l) => logs.push(l), join(dir, 'no-bundled'));
+  assert.equal(r3.ok, true);
+  assert.equal(readFileSync(dest, 'utf8'), 'new-signed-helper');
+  assert.equal(logs.length, 1);
 });
 
 test('plist：带上 Node 模式标记，打包后同一份可执行文件也能被 launchd 当 node 拉起', () => {
