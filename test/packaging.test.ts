@@ -6,9 +6,10 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync,
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmp } from './support/tmp.ts';
-import { renderPlist, servicePath, withUserBin } from '../src/daemon/launchd.ts';
+import { appBundleFromExec, isBuildDirApp, parsePlistProgram, renderPlist, servicePath, withUserBin } from '../src/daemon/launchd.ts';
+import { collectServiceDiagnostics } from '../src/cli/doctor.ts';
 import { codexBin } from '../src/shared/codex-bin.ts';
-import { buildHelper, DESKTOP_SOURCE, HELPER_SOURCE, LOOK_SOURCE, syncBundledHelper, useBundledHelper } from '../src/daemon/perception.ts';
+import { buildHelper, DESKTOP_SOURCE, HELPER_SOURCE, LOOK_SOURCE, syncBundledHelper, tccSubjectName, useBundledHelper } from '../src/daemon/perception.ts';
 
 // 打包后的应用（Antevoro.app）：同一份可执行文件既是桌面壳，也是跑 TypeScript 的 node。
 // 这里锁住三件打包依赖的事实：桥接进程的根目录、常驻服务的 PATH、plist 里的 Node 模式标记。
@@ -141,6 +142,41 @@ test('打包脚本：装入更新器、原生菜单栏与应用菜单壳文件�
   assert.match(script, /--out-dir/);
   assert.match(script, /buildDmg/);
   assert.match(script, /\.sha256/);
+});
+
+test('TCC 主体识别与常驻诊断：准确识别打包 App / node，并标出 build 目录路径与 ad-hoc 签名风险', () => {
+  assert.equal(tccSubjectName('/Applications/Antevoro.app/Contents/MacOS/Antevoro'), 'Antevoro');
+  assert.equal(tccSubjectName('/Users/a1/work/mad/antevoro/build/Antevoro.app/Contents/MacOS/Antevoro'), 'Antevoro');
+  assert.equal(tccSubjectName('/opt/homebrew/Cellar/node/26.9.0/bin/node'), 'node');
+
+  const plist = renderPlist({ home: '/h', node: '/Applications/Antevoro.app/Contents/MacOS/Antevoro', path: '/usr/bin', cwd: '/w' });
+  assert.equal(parsePlistProgram(plist), '/Applications/Antevoro.app/Contents/MacOS/Antevoro');
+  assert.equal(appBundleFromExec('/Applications/Antevoro.app/Contents/MacOS/Antevoro'), '/Applications/Antevoro.app');
+  assert.equal(appBundleFromExec('/opt/homebrew/bin/node'), null);
+  assert.equal(isBuildDirApp('/Users/a1/work/mad/antevoro/build/Antevoro.app/Contents/MacOS/Antevoro'), true);
+  assert.equal(isBuildDirApp('/Applications/Antevoro.app/Contents/MacOS/Antevoro'), false);
+
+  const badBoth = collectServiceDiagnostics(
+    '/Users/a1/work/mad/antevoro/build/Antevoro.app/Contents/MacOS/Antevoro',
+    () => ({ adhoc: true, dr: '# designated => cdhash H"deadbeef"' }),
+    'zh',
+  );
+  assert.deepEqual(badBoth.map((c) => c.name), ['常驻路径', '应用签名']);
+  assert.ok(badBoth.every((c) => c.ok === false));
+
+  const badSigEn = collectServiceDiagnostics(
+    '/Applications/Antevoro.app/Contents/MacOS/Antevoro',
+    () => ({ adhoc: true, dr: '# designated => cdhash H"deadbeef"' }),
+    'en',
+  );
+  assert.deepEqual(badSigEn.map((c) => c.name), ['App signature']);
+
+  const stable = collectServiceDiagnostics(
+    '/Applications/Antevoro.app/Contents/MacOS/Antevoro',
+    () => ({ adhoc: false, dr: 'designated => identifier "co.antevoro.app" and certificate root = H"0123456789abcdef0123456789abcdef01234567"' }),
+    'en',
+  );
+  assert.deepEqual(stable, []);
 });
 
 test('稳定代码签名：持久化本地证书复用同一指纹，跨内容不同的两次重打包 DR 一致且互相通过严格校验', async () => {

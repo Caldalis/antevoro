@@ -116,7 +116,7 @@ export const ZH_SETTINGS: SettingsMessages = {
     perceptionTitlesHint: '要辅助功能权限',
     perceptionRetentionLabel: '活动记录保留多少天',
     sysPermTitle: '系统授权',
-    sysPermHint: '这两项会弹出 macOS 的授权框。权限记在它的感知助手名下，要它在运行时才能请求。',
+    sysPermHint: '这两项会弹出 macOS 的授权框，权限归属当前运行的 Antevoro（需在常驻服务运行时请求；若更新或更换签名后已勾选仍无效，在系统设置里先点“-”移除旧项再重新添加）。',
     permBrowserLabel: '读浏览器当前标签',
     permBrowserNone: '还没有浏览器的状态',
     permAxLabel: '辅助功能',

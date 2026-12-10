@@ -436,7 +436,7 @@ async function perceptionCmd(sub: string | undefined): Promise<void> {
   if (sub === 'grant-accessibility') {
     ensureInitialized(ANTEVORO_HOME);
     const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'accessibility' }, 8_000);
-    console.log(r ? r.detail : (zh ? '没等到 daemon 的回执：daemon 在跑吗？权限记在助手名下，要由在跑的助手来请求' : 'No reply from daemon (is it running?). Accessibility permission must be requested by the running helper.'));
+    console.log(r ? r.detail : (zh ? '没等到 daemon 的回执：daemon 在跑吗？辅助功能权限归属当前运行的 Antevoro 常驻服务，需在它运行时请求' : 'No reply from daemon (is it running?). Accessibility permission is attributed to the running Antevoro service and must be requested while it is active.'));
     return;
   }
   if (sub === 'grant-browser') {
@@ -468,7 +468,7 @@ async function perceptionCmd(sub: string | undefined): Promise<void> {
     ? `主动看（look、screenshot）：${kinds.length ? kinds.map((k) => LOOK_LABEL[k]).join('、') : '一类都没打开'}${screenAllowed(cfg) ? '；整个屏幕能截' : ''}（config.toml [perception] look_*，或桌面端 设置 → 感知）`
     : `Active look / screenshot: ${kinds.length ? kinds.join(', ') : 'all off'}${screenAllowed(cfg) ? '; full-screen enabled' : ''} (config.toml [perception] look_* or Settings → Perception)`);
   if (p?.alive && Object.values(p.browsers).some((s) => s === 'denied' || s === 'would-prompt')) console.log(zh ? '浏览器标签还没授权：antevoro perception grant-browser（会弹一次系统授权框）' : 'Browser tab permission missing: run antevoro perception grant-browser');
-  if (p?.alive && p.accessibility === false) console.log(zh ? '窗口标题与 agent 配方要辅助功能权限：antevoro perception grant-accessibility（系统设置里勾一次）' : 'Window titles & GUI actions need Accessibility permission: run antevoro perception grant-accessibility');
+  if (p?.alive && p.accessibility === false) console.log(zh ? '窗口标题、主动读屏与桌面操作要辅助功能权限：antevoro perception grant-accessibility（系统设置里勾上 Antevoro）' : 'Window titles, active reading, and GUI actions need Accessibility permission: run antevoro perception grant-accessibility and enable Antevoro in System Settings');
 }
 
 function serviceCmd(sub: string | undefined, args: string[] = []): void {

@@ -116,7 +116,7 @@ export const EN_SETTINGS: SettingsMessages = {
     perceptionTitlesHint: 'Requires Accessibility permission',
     perceptionRetentionLabel: 'Activity log retention (days)',
     sysPermTitle: 'macOS permissions',
-    sysPermHint: 'Triggers a macOS permission prompt under the perception helper while Antevoro is running.',
+    sysPermHint: 'Triggers macOS permission prompts attributed to Antevoro while the background service is running (if a checkbox stays ineffective after changing signatures, remove the stale entry with "-" and re-add it).',
     permBrowserLabel: 'Read active browser tab',
     permBrowserNone: 'No browser status yet',
     permAxLabel: 'Accessibility',

@@ -6,7 +6,9 @@ import { channelStatus } from '../daemon/introspection.ts';
 import { gatewayFrom } from '../daemon/reachability.ts';
 import { listSecrets, secretsDir } from '../daemon/secrets.ts';
 import { ping } from './client.ts';
+import { readPerception } from './status.ts';
 import * as launchd from '../daemon/launchd.ts';
+import { tccSubjectName } from '../daemon/perception.ts';
 import { readHalt } from '../daemon/halt.ts';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -75,6 +77,23 @@ export async function collectChecks(store: Store, cfg: AntevoroConfig, lang: Lan
   else if (!svc.running) add(false, zh ? '常驻' : 'Background service', zh ? `装了但没在跑${svc.lastExit ? `（上次退出 ${svc.lastExit}）` : ''}` : `Installed but not running${svc.lastExit ? ` (last exit ${svc.lastExit})` : ''}`, zh ? 'antevoro service restart；反复退出看 ~/.antevoro/daemon.log 尾部' : 'antevoro service restart; check ~/.antevoro/daemon.log if it keeps exiting');
   else add(true, zh ? '常驻' : 'Background service', `pid ${svc.pid}`);
 
+  const program = svc.installed ? launchd.installedProgram() : null;
+  for (const c of collectServiceDiagnostics(program, launchd.inspectAppSignature, lang)) checks.push(c);
+
+  if (cfg.perception.enabled) {
+    const perc = readPerception(cfg.home);
+    if (perc?.alive && perc.accessibility === false) {
+      const subject = tccSubjectName(program ?? process.execPath);
+      const lookOn = Object.entries(cfg.perception.look).some(([k, v]) => k !== 'screen' && v);
+      add(
+        lookOn ? false : null,
+        zh ? '辅助功能' : 'Accessibility',
+        zh ? `未授权（窗口标题、主动读屏和桌面操作需要给 ${subject} 授权）` : `Not granted (window titles, active reading, and GUI actions require permission for ${subject})`,
+        zh ? `运行 antevoro perception grant-accessibility，在“系统设置 → 隐私与安全性 → 辅助功能”勾上 ${subject}（若已勾但仍无效，先点“-”移除旧项再重加）` : `Run antevoro perception grant-accessibility and enable ${subject} in System Settings → Privacy & Security → Accessibility (if already enabled after an update, remove the stale entry with "-" and re-add it)`,
+      );
+    }
+  }
+
   const pong = await ping(cfg.home);
   add(!!pong, zh ? 'CLI 通道' : 'CLI channel', pong ? (zh ? `socket 通（pid ${pong.pid}）` : `Socket connected (pid ${pong.pid})`) : (zh ? 'socket 不通，命令落到 spool/ 排队' : 'Socket unreachable; commands queue in spool/'), pong ? undefined : (zh ? 'daemon 在跑还这样，看 socket 路径有没有被别的进程占着' : 'If the service is running, check whether another process holds the socket'));
 
@@ -114,6 +133,37 @@ export async function collectChecks(store: Store, cfg: AntevoroConfig, lang: Lan
   const halt = readHalt(store);
   if (halt) add(false, zh ? '紧急停止' : 'Emergency stop', halt.why, 'antevoro resume');
   return checks;
+}
+
+export function collectServiceDiagnostics(
+  program: string | null,
+  inspectSig: (appPath: string) => { adhoc: boolean; dr: string | null } | null,
+  lang: Lang,
+): Check[] {
+  if (!program) return [];
+  const zh = lang === 'zh';
+  const out: Check[] = [];
+  if (launchd.isBuildDirApp(program)) {
+    out.push({
+      ok: false,
+      name: zh ? '常驻路径' : 'Service path',
+      note: zh ? `常驻服务正指向构建目录 ${program}，下次重打包会被清空` : `LaunchAgent points to build output ${program}, which repackaging deletes`,
+      fix: zh ? '将 Antevoro.app 安装到 /Applications 后打开它，并在 设置 → 运行 里重新安装常驻服务' : 'Install Antevoro.app into /Applications, open it from there, and reinstall the background service in Settings → Service',
+    });
+  }
+  const appBundle = launchd.appBundleFromExec(program);
+  if (appBundle) {
+    const sig = inspectSig(appBundle);
+    if (sig?.adhoc) {
+      out.push({
+        ok: false,
+        name: zh ? '应用签名' : 'App signature',
+        note: zh ? `${appBundle} 是 ad-hoc 签名（绑定单次构建 cdhash），每次升级都会丢失辅助功能与自动化权限` : `${appBundle} is ad-hoc signed (bound to per-build cdhash), so macOS Accessibility & Automation permissions reset on every update`,
+        fix: zh ? '用稳定签名重新打包并安装（node scripts/package-app.mjs），之后在系统设置中重新勾一次权限即可跨版本保留' : 'Repackage and reinstall with stable signing (node scripts/package-app.mjs), then re-grant macOS permissions once to preserve them across updates',
+      });
+    }
+  }
+  return out;
 }
 
 function fixForChannel(name: string, lang: Lang): string | undefined {

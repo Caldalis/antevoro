@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,6 +91,37 @@ export function uninstall(): boolean {
 }
 
 export function restart(): void { launchctl(['kickstart', '-k', `${domain()}/${LABEL}`]); }
+
+export function parsePlistProgram(xml: string): string | null {
+  const m = /<key>ProgramArguments<\/key>\s*<array>\s*<string>([^<]+)<\/string>/.exec(xml);
+  if (!m) return null;
+  return m[1]!.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+}
+
+export function installedProgram(path: string = plistPath()): string | null {
+  if (!existsSync(path)) return null;
+  try { return parsePlistProgram(readFileSync(path, 'utf8')); } catch { return null; }
+}
+
+export function appBundleFromExec(execPath: string): string | null {
+  const m = /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(execPath);
+  return m ? m[1]! : null;
+}
+
+export function isBuildDirApp(execPath: string): boolean {
+  return /\/build\/[^/]+\.app\/Contents\/MacOS\//i.test(execPath);
+}
+
+export function inspectAppSignature(appPath: string): { adhoc: boolean; dr: string | null } | null {
+  if (process.platform !== 'darwin' || !existsSync(appPath)) return null;
+  try {
+    const out = execFileSync('codesign', ['-d', '-r', '-', appPath], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const dr = out.split('\n').map((l) => l.trim()).find((l) => l.includes('designated =>')) ?? (out || null);
+    return { adhoc: !dr || /\bcdhash\b/i.test(dr), dr };
+  } catch {
+    return null;
+  }
+}
 
 export function status(): { installed: boolean; running: boolean; pid: number | null; lastExit: string | null } {
   const installed = existsSync(plistPath());

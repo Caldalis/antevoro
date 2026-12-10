@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import type { Store } from '../store/repo.ts';
 import type { SignalBus } from './bus.ts';
 import type { PerceptionConfig } from '../shared/config.ts';
+import type { Lang } from '../shared/locale.ts';
 import type { Events } from './events.ts';
 
 // 感知的免费层（product-design §4.2、architecture §4.6，阶段 III 第一批）。
@@ -20,6 +21,13 @@ export const LOOK_SOURCE = fileURLToPath(new URL('../../perception/look.swift', 
 
 // doc：前台窗口正在编辑的文件路径（助手读 AXDocument，要辅助功能权限与 titles 开着）；没有或不是本地文件就是 null
 export interface Front { app: string; bundle: string; excluded: boolean; fullscreen: boolean; title: string | null; host: string | null; doc?: string | null }
+
+// macOS TCC 归属到启动感知助手的 responsible 进程：打包版是 Antevoro，源码模式是 node
+export function tccSubjectName(execPath: string = process.execPath): string {
+  const m = /\/([^/]+)\.app\/Contents\/MacOS\/[^/]+$/.exec(execPath);
+  if (m) return m[1]!;
+  return basename(execPath) || 'Antevoro';
+}
 
 export function fileUrlPath(v: unknown): string | null {
   if (typeof v !== 'string' || !v.startsWith('file://')) return null;
@@ -279,19 +287,49 @@ export class Perception {
     }
   }
 
-  // 让在跑的助手去弹浏览器授权框（launchd 下权限记在它名下，终端里跑 --grant-browser 授的是终端的）
-  requestBrowserGrant(): { ok: boolean; detail: string } {
-    if (!this.proc?.stdin || !this.state.alive) return { ok: false, detail: `助手没在跑${this.state.reason ? `（${this.state.reason}）` : ''}` };
+  // 让在跑的助手去弹浏览器授权框（TCC 归属当前常驻进程；终端里跑会授到终端名下）
+  requestBrowserGrant(lang: Lang = 'zh'): { ok: boolean; detail: string } {
+    const zh = lang === 'zh';
+    if (!this.proc?.stdin || !this.state.alive) {
+      return {
+        ok: false,
+        detail: zh
+          ? `助手没在跑${this.state.reason ? `（${this.state.reason}）` : ''}`
+          : `Perception helper is not running${this.state.reason ? ` (${this.state.reason})` : ''}`,
+      };
+    }
     this.proc.stdin.write('grant-browser\n');
-    return { ok: true, detail: '已让助手请求授权：看系统弹框，点"好"；之后 antevoro perception 看结果' };
+    const subject = tccSubjectName();
+    return {
+      ok: true,
+      detail: zh
+        ? `已请求浏览器自动化授权（归属 ${subject}）：请在系统弹框点“允许”；若未弹窗，可在“系统设置 → 隐私与安全性 → 自动化”中为 ${subject} 开启`
+        : `Requested browser Automation permission for ${subject}: click Allow in the macOS prompt, or enable ${subject} in System Settings → Privacy & Security → Automation`,
+    };
   }
 
-  // 辅助功能权限（窗口标题、agent 配方）：系统会弹一次框，之后要在"系统设置 → 隐私与安全性 → 辅助功能"里勾上 antevoro-perception
-  requestAccessibilityGrant(): { ok: boolean; detail: string } {
-    if (!this.proc?.stdin || !this.state.alive) return { ok: false, detail: `助手没在跑${this.state.reason ? `（${this.state.reason}）` : ''}` };
-    if (this.state.accessibility) return { ok: true, detail: '辅助功能权限已经有了' };
+  // 辅助功能权限（窗口标题、look、agent 配方）：打包版 TCC 归属 Antevoro，源码版归属 node
+  requestAccessibilityGrant(lang: Lang = 'zh'): { ok: boolean; detail: string } {
+    const zh = lang === 'zh';
+    if (!this.proc?.stdin || !this.state.alive) {
+      return {
+        ok: false,
+        detail: zh
+          ? `助手没在跑${this.state.reason ? `（${this.state.reason}）` : ''}`
+          : `Perception helper is not running${this.state.reason ? ` (${this.state.reason})` : ''}`,
+      };
+    }
+    if (this.state.accessibility) {
+      return { ok: true, detail: zh ? '辅助功能权限已经有了' : 'Accessibility permission is already granted' };
+    }
     this.proc.stdin.write('grant-accessibility\n');
-    return { ok: true, detail: '已让助手请求辅助功能权限：系统会弹框，去"系统设置 → 隐私与安全性 → 辅助功能"勾上 antevoro-perception；勾完不用重启，助手每次采样都会重新查' };
+    const subject = tccSubjectName();
+    return {
+      ok: true,
+      detail: zh
+        ? `已请求辅助功能权限：请在“系统设置 → 隐私与安全性 → 辅助功能”中勾上 ${subject}（如列表里已勾但仍无效，先点“-”移除旧项再重新添加）；勾完无需重启，助手每 5 秒会自动复检`
+        : `Requested Accessibility permission: enable ${subject} in System Settings → Privacy & Security → Accessibility (if already enabled after an update, remove the stale entry with "-" and re-add it). No restart needed; the helper re-checks automatically`,
+    };
   }
 
   helperPath(): string | null { return this.binPath; }

@@ -384,7 +384,8 @@ export class Daemon {
         if (o.ok) syncConsolidationTrigger(this.store, this.guard, new Date(), readLanguage(this.home));
         reply = o;
       } else if (req.kind === 'perception_grant') {
-        reply = req.what === 'accessibility' ? this.perception.requestAccessibilityGrant() : this.perception.requestBrowserGrant();
+        const lang = readLanguage(this.home);
+        reply = req.what === 'accessibility' ? this.perception.requestAccessibilityGrant(lang) : this.perception.requestBrowserGrant(lang);
       } else if (req.kind === 'tell') {
         reply = await this.tell(req);
       } else if (req.kind === 'halt') {
