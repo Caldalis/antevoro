@@ -1,6 +1,6 @@
 {
   "name": "antevoro",
-  "version": "0.0.5",
+  "version": "0.0.6",
   "private": true,
   "description": "Proactive macOS agent: clock, mind, and hands.",
   "type": "module",
