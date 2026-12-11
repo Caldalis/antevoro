@@ -24,6 +24,7 @@ export function ServiceSettings({ go }: { go: (to: string) => void }) {
   const [removing, setRemoving] = useState(false);
   const [quittingAll, setQuittingAll] = useState(false);
   const [quitBusy, setQuitBusy] = useState(false);
+  const [rechecking, setRechecking] = useState(false);
   const quitOptions = QUIT_BEHAVIOR_VALUES.map((value) => ({ value, label: ts.quitBehaviors[value] }));
   const confirmQuitAll = async () => {
     setQuitBusy(true);
@@ -42,7 +43,29 @@ export function ServiceSettings({ go }: { go: (to: string) => void }) {
     } catch (e) { toast({ tone: 'bad', title: ts.actionFail, detail: (e as Error).message }); }
     setBusy(null);
     setRemoving(false);
-    setTimeout(() => { s.reload(); o.reload(); d.reload(); }, 1500);
+    setTimeout(() => { void s.reload(); void o.reload(); void d.reload(); }, 1500);
+  };
+  const recheckDoctor = async () => {
+    if (rechecking) return;
+    setRechecking(true);
+    try {
+      const [r] = await Promise.all([
+        d.reload(),
+        new Promise((resolve) => setTimeout(resolve, 260)),
+      ]);
+      if (r.ok) {
+        const issues = r.data.filter((c) => c.ok === false).length;
+        toast({
+          tone: issues ? 'warn' : 'ok',
+          title: ts.doctorDone,
+          detail: issues ? ts.doctorBroken(issues) : ts.doctorAllGood,
+        });
+      } else {
+        toast({ tone: 'bad', title: ts.doctorFail, detail: r.error });
+      }
+    } finally {
+      setRechecking(false);
+    }
   };
   if (s.loading && !s.data) return <Loading />;
   const svc = s.data;
@@ -84,8 +107,22 @@ export function ServiceSettings({ go }: { go: (to: string) => void }) {
 
       <UpdateSection />
 
-      <Section title={ts.doctorTitle} hint={d.loading && !d.data ? ts.doctorChecking : broken ? ts.doctorBroken(broken) : ts.doctorAllGood} actions={<Button small onClick={d.reload}>{ts.recheck}</Button>} flush>
-        {d.loading && !d.data ? <Loading /> : checks.map((c) => <CheckRow key={c.name} check={c} go={go} />)}
+      <Section
+        title={ts.doctorTitle}
+        hint={rechecking || (d.loading && !d.data) ? ts.doctorChecking : d.error ? ts.doctorFail : broken ? ts.doctorBroken(broken) : ts.doctorAllGood}
+        actions={<Button small busy={rechecking} onClick={() => void recheckDoctor()}>{ts.recheck}</Button>}
+        flush
+      >
+        {d.error && (
+          <div className="border-b border-line p-4">
+            <Notice tone="bad" title={ts.doctorFail}>{d.error}</Notice>
+          </div>
+        )}
+        {d.loading && !d.data ? <Loading /> : (
+          <div className={rechecking ? 'opacity-60 transition-opacity duration-150' : 'transition-opacity duration-150'}>
+            {checks.map((c) => <CheckRow key={c.name} check={c} go={go} />)}
+          </div>
+        )}
       </Section>
 
       {removing && (
@@ -111,6 +148,7 @@ function CheckRow({ check, go }: { check: CheckView; go: (to: string) => void })
     { match: /模型配置|Model config/i, to: 'settings/models', label: ts.fixModels },
     { match: /工作区|Workspace/i, to: 'settings/workspace', label: ts.fixWorkspace },
     { match: /飞书|Lark/i, to: 'settings/plugins/lark', label: ts.fixLark },
+    { match: /辅助功能|Accessibility/i, to: 'settings/perception', label: ts.fixPerception },
   ];
   const inApp = check.ok === false ? fixes.find((f) => f.match.test(check.name)) : undefined;
   const nameMap = lang === 'zh' ? CHECK_NAME_ZH : CHECK_NAME_EN;

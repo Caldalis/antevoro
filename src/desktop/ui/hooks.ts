@@ -14,18 +14,25 @@ function listen(fn: (e: BridgeEvent) => void): () => void {
   return () => { listeners.delete(fn); };
 }
 
-export interface Query<T> { data: T | null; error: string | null; loading: boolean; reload: () => void }
+export type ReloadResult<T> = { ok: true; data: T } | { ok: false; error: string };
+export interface Query<T> { data: T | null; error: string | null; loading: boolean; reload: () => Promise<ReloadResult<T>> }
 
 // 读一个方法的结果。on 里列的那几类推送来了、daemon 连上或断开了、窗口回到前台了，都重新读一次
 export function useQuery<M extends MethodName>(method: M, params: Methods[M]['params'], on: Kind[] = []): Query<Methods[M]['result']> {
   const [state, setState] = useState<{ data: Methods[M]['result'] | null; error: string | null; loading: boolean }>({ data: null, error: null, loading: true });
   const key = JSON.stringify(params);
   const seq = useRef(0);
-  const reload = useCallback(() => {
+  const reload = useCallback((): Promise<ReloadResult<Methods[M]['result']>> => {
     const mine = ++seq.current;
-    call(method, JSON.parse(key) as Methods[M]['params']).then(
-      (data) => { if (mine === seq.current) setState({ data, error: null, loading: false }); },
-      (e: Error) => { if (mine === seq.current) setState((s) => ({ ...s, error: e.message, loading: false })); },
+    return call(method, JSON.parse(key) as Methods[M]['params']).then(
+      (data) => {
+        if (mine === seq.current) setState({ data, error: null, loading: false });
+        return { ok: true as const, data };
+      },
+      (e: Error) => {
+        if (mine === seq.current) setState((s) => ({ ...s, error: e.message, loading: false }));
+        return { ok: false as const, error: e.message };
+      },
     );
   }, [method, key]);
   const kinds = on.join(',');

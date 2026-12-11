@@ -241,6 +241,15 @@ test('辅助功能重新授权：打包版未授权时先清理旧 TCC 僵尸条
   }
 });
 
+test('设置页体检：重新检查带 busy 反馈与完成/失败提示，且辅助功能项有快捷跳转', () => {
+  const sys = readFileSync(join(repoRoot, 'src', 'desktop', 'ui', 'views', 'settings', 'SystemSettings.tsx'), 'utf8');
+  assert.match(sys, /const \[rechecking, setRechecking\] = useState\(false\)/);
+  assert.match(sys, /busy=\{rechecking\}/);
+  assert.match(sys, /ts\.doctorDone/);
+  assert.match(sys, /ts\.doctorFail/);
+  assert.match(sys, /settings\/perception/);
+});
+
 test('稳定代码签名：持久化本地证书复用同一指纹，跨内容不同的两次重打包 DR 一致且互相通过严格校验', async () => {
   if (process.platform !== 'darwin') return;
   const mod = await import(new URL('../scripts/codesign.mjs', import.meta.url).href) as {

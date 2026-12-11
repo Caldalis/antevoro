@@ -900,6 +900,7 @@ export interface SettingsMessages {
     fixWorkspace: string;
     fixLark: string;
     fixModels: string;
+    fixPerception: string;
     serviceTitle: string;
     serviceHint: string;
     runningPid: (pid: number | null) => string;
@@ -918,6 +919,8 @@ export interface SettingsMessages {
     revealFinder: string;
     doctorTitle: string;
     doctorChecking: string;
+    doctorDone: string;
+    doctorFail: string;
     doctorBroken: (n: number) => string;
     doctorAllGood: string;
     recheck: string;
