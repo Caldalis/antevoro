@@ -29,6 +29,30 @@ export function tccSubjectName(execPath: string = process.execPath): string {
   return basename(execPath) || 'Antevoro';
 }
 
+export function tccBundleId(execPath: string = process.execPath): string | null {
+  const m = /^(.+\.app)\/Contents\/MacOS\/[^/]+$/.exec(execPath);
+  if (!m) return null;
+  const plist = join(m[1]!, 'Contents', 'Info.plist');
+  if (existsSync(plist)) {
+    try {
+      const xml = readFileSync(plist, 'utf8');
+      const id = /<key>CFBundleIdentifier<\/key>\s*<string>([^<]+)<\/string>/.exec(xml)?.[1]?.trim();
+      if (id) return id;
+    } catch { /* fallback below */ }
+  }
+  return basename(m[1]!) === 'Antevoro.app' ? 'co.antevoro.app' : null;
+}
+
+export function resetAccessibilityTcc(bundleId: string): boolean {
+  if (process.platform !== 'darwin' || !/^[A-Za-z0-9.-]+$/.test(bundleId)) return false;
+  try {
+    execFileSync('tccutil', ['reset', 'Accessibility', bundleId], { stdio: 'ignore', timeout: 5_000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function fileUrlPath(v: unknown): string | null {
   if (typeof v !== 'string' || !v.startsWith('file://')) return null;
   try { return fileURLToPath(v); } catch { return null; }
@@ -58,7 +82,7 @@ export interface ActivitySummary {
   segments: ActivitySegment[];
 }
 
-export interface PerceptionDeps { home: string; config: PerceptionConfig; store: Store; bus: SignalBus; log: (l: string) => void; onWake?: (asleepMs: number) => void; events?: Events }
+export interface PerceptionDeps { home: string; config: PerceptionConfig; store: Store; bus: SignalBus; log: (l: string) => void; onWake?: (asleepMs: number) => void; events?: Events; execPath?: string; resetAccessibility?: (bundleId: string) => boolean }
 export const stateFile = (home: string): string => join(home, 'state', 'perception.json');
 
 const ACTIVE_IDLE_MAX_S = 120;       // 空闲超过这么久的采样不算在用
@@ -322,13 +346,20 @@ export class Perception {
     if (this.state.accessibility) {
       return { ok: true, detail: zh ? '辅助功能权限已经有了' : 'Accessibility permission is already granted' };
     }
+    const execPath = this.d.execPath ?? process.execPath;
+    const bundleId = tccBundleId(execPath);
+    let didReset = false;
+    if (this.state.accessibility === false && bundleId) {
+      didReset = (this.d.resetAccessibility ?? resetAccessibilityTcc)(bundleId);
+      if (didReset) this.d.log(`[perception] reset stale Accessibility TCC entry for ${bundleId}`);
+    }
     this.proc.stdin.write('grant-accessibility\n');
-    const subject = tccSubjectName();
+    const subject = tccSubjectName(execPath);
     return {
       ok: true,
       detail: zh
-        ? `已请求辅助功能权限：请在“系统设置 → 隐私与安全性 → 辅助功能”中勾上 ${subject}（如列表里已勾但仍无效，先点“-”移除旧项再重新添加）；勾完无需重启，助手每 5 秒会自动复检`
-        : `Requested Accessibility permission: enable ${subject} in System Settings → Privacy & Security → Accessibility (if already enabled after an update, remove the stale entry with "-" and re-add it). No restart needed; the helper re-checks automatically`,
+        ? `${didReset ? '已清理旧记录并请求' : '已请求'}辅助功能权限：请在“系统设置 → 隐私与安全性 → 辅助功能”中勾上 ${subject}；勾完无需重启，助手每 5 秒会自动复检`
+        : `${didReset ? 'Cleared any stale entry and requested' : 'Requested'} Accessibility permission: enable ${subject} in System Settings → Privacy & Security → Accessibility. No restart needed; the helper re-checks automatically`,
     };
   }
 

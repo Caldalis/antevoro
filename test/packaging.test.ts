@@ -9,7 +9,9 @@ import { tmp } from './support/tmp.ts';
 import { appBundleFromExec, isBuildDirApp, parsePlistProgram, renderPlist, servicePath, withUserBin } from '../src/daemon/launchd.ts';
 import { collectServiceDiagnostics } from '../src/cli/doctor.ts';
 import { codexBin } from '../src/shared/codex-bin.ts';
-import { buildHelper, DESKTOP_SOURCE, HELPER_SOURCE, LOOK_SOURCE, syncBundledHelper, tccSubjectName, useBundledHelper } from '../src/daemon/perception.ts';
+import { buildHelper, DESKTOP_SOURCE, HELPER_SOURCE, LOOK_SOURCE, Perception, syncBundledHelper, tccBundleId, tccSubjectName, useBundledHelper } from '../src/daemon/perception.ts';
+import { Store } from '../src/store/repo.ts';
+import { SignalBus } from '../src/daemon/bus.ts';
 
 // 打包后的应用（Antevoro.app）：同一份可执行文件既是桌面壳，也是跑 TypeScript 的 node。
 // 这里锁住三件打包依赖的事实：桥接进程的根目录、常驻服务的 PATH、plist 里的 Node 模式标记。
@@ -149,6 +151,15 @@ test('TCC 主体识别与常驻诊断：准确识别打包 App / node，并标�
   assert.equal(tccSubjectName('/Users/a1/work/mad/antevoro/build/Antevoro.app/Contents/MacOS/Antevoro'), 'Antevoro');
   assert.equal(tccSubjectName('/opt/homebrew/Cellar/node/26.9.0/bin/node'), 'node');
 
+  assert.equal(tccBundleId('/Applications/Antevoro.app/Contents/MacOS/Antevoro'), 'co.antevoro.app');
+  assert.equal(tccBundleId('/opt/homebrew/Cellar/node/26.9.0/bin/node'), null);
+  assert.equal(tccBundleId('/Applications/SomeOtherMissing.app/Contents/MacOS/Other'), null);
+
+  const customAppDir = join(tmp('bundle-id'), 'Custom.app', 'Contents');
+  mkdirSync(join(customAppDir, 'MacOS'), { recursive: true });
+  writeFileSync(join(customAppDir, 'Info.plist'), '<plist><dict><key>CFBundleIdentifier</key><string>com.example.custom</string></dict></plist>');
+  assert.equal(tccBundleId(join(customAppDir, 'MacOS', 'Custom')), 'com.example.custom');
+
   const plist = renderPlist({ home: '/h', node: '/Applications/Antevoro.app/Contents/MacOS/Antevoro', path: '/usr/bin', cwd: '/w' });
   assert.equal(parsePlistProgram(plist), '/Applications/Antevoro.app/Contents/MacOS/Antevoro');
   assert.equal(appBundleFromExec('/Applications/Antevoro.app/Contents/MacOS/Antevoro'), '/Applications/Antevoro.app');
@@ -177,6 +188,57 @@ test('TCC 主体识别与常驻诊断：准确识别打包 App / node，并标�
     'en',
   );
   assert.deepEqual(stable, []);
+});
+
+test('辅助功能重新授权：打包版未授权时先清理旧 TCC 僵尸条目再请求，已授权或源码模式不触发重置', () => {
+  const dir = tmp('ax-reset');
+  const store = new Store(join(dir, 's.sqlite'));
+  const bus = new SignalBus();
+  const cfg = { enabled: true, browser: true, titles: true, excludedApps: [], excludedHosts: [], sampleSeconds: 5, retentionDays: 14, look: { browser: false, terminal: false, editor: false, chat: false, other: false, screen: false } };
+  const makePerception = (execPath: string, resets: string[], writes: string[]) => {
+    const p = new Perception({
+      home: dir, config: cfg, store, bus, log: () => {}, execPath,
+      resetAccessibility: (id) => { resets.push(id); return true; },
+    });
+    const fakeProc = { stdin: { write: (s: string) => { writes.push(s); return true; } } };
+    (p as unknown as { proc: unknown; state: { alive: boolean; accessibility: boolean | null } }).proc = fakeProc;
+    (p as unknown as { state: { alive: boolean; accessibility: boolean | null } }).state.alive = true;
+    return p;
+  };
+  try {
+    // 1. 打包版未授权：先 reset co.antevoro.app，再发 grant-accessibility
+    const r1: string[] = []; const w1: string[] = [];
+    const p1 = makePerception('/Applications/Antevoro.app/Contents/MacOS/Antevoro', r1, w1);
+    p1.ingestLine(JSON.stringify({ kind: 'hello', ax: false }));
+    const res1 = p1.requestAccessibilityGrant('zh');
+    assert.equal(res1.ok, true);
+    assert.deepEqual(r1, ['co.antevoro.app']);
+    assert.deepEqual(w1, ['grant-accessibility\n']);
+    assert.match(res1.detail, /已清理旧记录/);
+    assert.match(res1.detail, /Antevoro/);
+
+    // 2. 打包版已授权：绝不重置也不重复弹窗
+    const r2: string[] = []; const w2: string[] = [];
+    const p2 = makePerception('/Applications/Antevoro.app/Contents/MacOS/Antevoro', r2, w2);
+    p2.ingestLine(JSON.stringify({ kind: 'hello', ax: true }));
+    const res2 = p2.requestAccessibilityGrant('en');
+    assert.equal(res2.ok, true);
+    assert.deepEqual(r2, []);
+    assert.deepEqual(w2, []);
+
+    // 3. 源码 node 模式未授权：不调用 tccutil reset，提示勾选 node
+    const r3: string[] = []; const w3: string[] = [];
+    const p3 = makePerception('/opt/homebrew/Cellar/node/26.9.0/bin/node', r3, w3);
+    p3.ingestLine(JSON.stringify({ kind: 'hello', ax: false }));
+    const res3 = p3.requestAccessibilityGrant('zh');
+    assert.equal(res3.ok, true);
+    assert.deepEqual(r3, []);
+    assert.deepEqual(w3, ['grant-accessibility\n']);
+    assert.doesNotMatch(res3.detail, /已清理旧记录/);
+    assert.match(res3.detail, /node/);
+  } finally {
+    store.close();
+  }
 });
 
 test('稳定代码签名：持久化本地证书复用同一指纹，跨内容不同的两次重打包 DR 一致且互相通过严格校验', async () => {
