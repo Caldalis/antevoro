@@ -174,9 +174,9 @@ export class Waker {
         if (verdict.kind === 'drop') {
           this.d.log(`[daemon] wake dropped: ${verdict.why}`);
           if (/预算/.test(verdict.why) && announceBudgetStop(store, now, verdict.why)) this.d.inboxChanged();
+          // 已经在排队的原因是要补的：守卫此刻不让醒不等于不要了，过半小时再看；等回音的人按推迟继续跟进。新来的照旧挡下
+          if (batch.entries) { this.defer(batch, verdict.why, now.getTime() + PENDING_RECHECK_MS, now); continue; }
           this.tells.answer(said, { state: 'dropped', why: verdict.why });
-          // 已经在排队的原因是要补的：守卫此刻不让醒不等于不要了，过半小时再看。新来的照旧挡下
-          if (batch.entries) { this.pending.defer(batch, verdict.why, now.getTime() + PENDING_RECHECK_MS, now); continue; }
           store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `守卫挡下一次唤醒：${verdict.why}（${batch.reasons.join('；').slice(0, 200)}）`, meta: {} });
           continue;
         }
@@ -225,11 +225,11 @@ export class Waker {
         }
         // 有人在终端里等这句话的结果（antevoro tell）：告诉心智，它睡前说的话会原样回给那个人
         const attached = this.tells.expecting(said);
+        // 现场先取完再入 flying / bound，避免 framing 等待期间正在进行的唤醒结束而误吞这批新原因
+        const framing = await this.d.framing(batch.triggers, now, !!(flags.heartbeat || flags.cruise)).catch((e: unknown) => { this.d.log(`[daemon] framing failed: ${e instanceof Error ? e.message : e}`); return []; });
         try {
           this.pending.fly(batch, now);
           this.tells.carried(said);
-          // 现场在真正醒来时现取：被限流推迟过的唤醒看到的是醒来那一刻，不是当初触发那一刻
-          const framing = await this.d.framing(batch.triggers, now, !!(flags.heartbeat || flags.cruise)).catch((e: unknown) => { this.d.log(`[daemon] framing failed: ${e instanceof Error ? e.message : e}`); return []; });
           await chief.wake({ ...this.d.context(flags, now), reasons: attached ? [...batch.reasons, TELL_WAITING] : batch.reasons, flags, guardCtx, terminalAttached: attached, ...(framing.length ? { framing } : {}) });
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);

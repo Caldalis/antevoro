@@ -160,15 +160,21 @@ test('守卫：每小时上限推迟并当场答复；插队的次数用完照�
   await waker.process([batch(['CI 红了'], ['trg-ci'])], new Date());
   assert.equal(woken.length, before);
   assert.deepEqual(waker.pending.list().map((e) => e.trigger), ['builtin:user.told'], '新的被挡下不排队，要补的还在');
+  const quietFollow = waker.tells.follow(toldReason('第二句'), 60_000);
   waker.release('resumed');
   await waker.process([], new Date());
   assert.equal(woken.length, before, '安静时段里到点的补跑也不叫');
   assert.equal(waker.waiting, 1, '但留在队里');
+  const quietReply = await quietFollow;
+  assert.equal(quietReply?.state, 'deferred', '排队补跑被安静时段暂挡时按推迟通知，不误报 dropped 导致放弃跟进');
+  const afterQuiet = waker.tells.follow(toldReason('第二句'), 60_000);
   store.setGuard('quietHours', '[]');
   waker.release('resumed');
   await waker.process([], new Date(Date.now() + 1000));
   assert.equal(woken.length, before + 1);
   assert.match(woken.at(-1)!.reasons.join('\n'), /现在补上[\s\S]*第二句/);
+  finish('sleep', 'sleep：安静时段后补上了');
+  assert.equal((await afterQuiet)?.state, 'done');
   store.close();
 });
 
@@ -262,5 +268,63 @@ test('每周深整理：带 consolidation+deep 整轮跑；六天内再触发跳
   assert.equal(woken.length, 2);
   assert.equal(woken[1]!.flags.consolidation, true);
   assert.equal(woken[1]!.flags.deep, false, '每日整理不会被当成深整理');
+  store.close();
+});
+
+test('framing 等待期间旧唤醒结束：新来的用户消息不会被误结算，而是正常起新唤醒并拿到自己的回音', async () => {
+  const dir = tmp('waker-race');
+  const store = new Store(join(dir, 's.sqlite'));
+  const guard = new Guard(store);
+  ensureStoreDefaults(store, guard, new Date());
+  const woken: Array<{ id: string; reasons: string[] }> = [];
+  let n = 0;
+  const chief = {
+    awake: false, current: '',
+    async wake(input: { reasons: string[]; flags: Record<string, boolean | undefined> }): Promise<string> {
+      if (!this.awake) {
+        this.current = `wake-${++n}`;
+        store.insertWake({ id: this.current, ts: new Date().toISOString(), reason: input.reasons, urgent: !!input.flags.urgent, digestHash: '', flags: input.flags });
+        this.awake = true;
+      }
+      woken.push({ id: this.current, reasons: input.reasons });
+      return this.current;
+    },
+  };
+  let releaseFraming: (() => void) | null = null;
+  let blockFraming = false;
+  const waker = new Waker({
+    store, guard, log: () => {}, chief: () => chief as never, gateway: null, halted: () => null, attention: () => 'gap', sleptAt: () => 0,
+    context: () => ({ attention: { state: 'gap' as const, idleMinutes: 1 } }),
+    framing: () => (blockFraming ? new Promise<string[]>((r) => { releaseFraming = () => r([]); }) : Promise.resolve([])),
+    inboxChanged: () => {}, soon: () => {},
+  });
+  const finish = (outcome: string) => {
+    const id = chief.current;
+    store.finishWake(id, { selfNote: outcome, tokens: 0, durationMs: 1000, outcome, toolCallCount: 0, endedWith: 'sleep', sleepUntil: null });
+    chief.awake = false;
+    waker.ended(id, 'sleep', outcome, false);
+  };
+
+  // 先起一个巡航唤醒（wake-1）
+  await waker.process([batch(['巡航'], ['builtin:cruise'])], new Date());
+  assert.equal(chief.awake, true);
+
+  // 新消息进来时 framing 阻塞；就在 framing 期间，旧唤醒 wake-1 结束
+  blockFraming = true;
+  const p = waker.tells.wait(toldReason('能看到浏览器吗'));
+  const inflight = waker.process([told('能看到浏览器吗')], new Date());
+  await new Promise((r) => setTimeout(r, 15));
+  finish('巡航结束');
+  releaseFraming!();
+  await inflight;
+
+  // 新消息应当在 wake-2 里被处理，且 waiter 尚未被 wake-1 误结算
+  assert.equal(woken.length, 2);
+  assert.equal(woken[1]!.id, 'wake-2');
+  finish('回答浏览器问题');
+  const r = await p;
+  assert.equal(r.state, 'done');
+  assert.equal(r.state === 'done' && r.wakeId, 'wake-2');
+  assert.equal(r.state === 'done' && r.said, '回答浏览器问题');
   store.close();
 });

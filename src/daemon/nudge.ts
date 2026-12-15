@@ -83,7 +83,7 @@ export class NudgeDeliverer {
     const c = this.d.config;
     if (c.tier3 === 'lark' && (c.larkChatId || c.larkUserId)) {
       const target = c.larkChatId ? ['--chat-id', c.larkChatId] : ['--user-id', c.larkUserId!];
-      await run('lark-cli', ['im', '+messages-send', '--as', 'bot', ...target, '--text', text, '--idempotency-key', `antevoro-digest-${Date.now()}`.slice(0, 64)]);
+      await run('lark-cli', ['im', '+messages-send', '--as', 'bot', ...target, '--text', text, '--idempotency-key', `antevoro-digest-${Date.now()}`.slice(0, 50)]);
       this.d.log(`[nudge] digest → lark: ${unseen} unseen`);
       return;
     }
@@ -124,7 +124,7 @@ export class NudgeDeliverer {
     const c = this.d.config;
     if (c.tier3 === 'lark' && (c.larkChatId || c.larkUserId)) {
       const target = c.larkChatId ? ['--chat-id', c.larkChatId] : ['--user-id', c.larkUserId!];
-      await run('lark-cli', ['im', '+messages-send', '--as', 'bot', ...target, '--text', text, '--idempotency-key', `antevoro-${item.id}-${Date.parse(item.nudgedAt ?? item.publishedAt ?? '') || 0}`.slice(0, 64)]);
+      await run('lark-cli', ['im', '+messages-send', '--as', 'bot', ...target, '--text', text, '--idempotency-key', `antevoro-${Date.parse(item.nudgedAt ?? item.publishedAt ?? '') || Date.now()}-${item.id}`.slice(0, 50)]);
       this.d.log(`[nudge] tier 3 → lark: ${item.title.slice(0, 60)}`);
       return;
     }
