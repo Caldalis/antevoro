@@ -11,8 +11,19 @@ const IDENTITY_RETRY_MS = 10 * 60_000;
 const MAX_TEXT = 2000;
 const MAX_AGE_MS = 10 * 60_000;   // 断线重连后补发的旧消息不当指令
 const MAX_MEMORY = 2000;
+const MAX_IDEMPOTENCY_KEY = 50;
+const SEND_RETRY_MS = 2000;
 const CHAT = /^oc_[A-Za-z0-9]{6,64}$/;
 const short = (s: string | null): string => (s ? (s.length > 12 ? `${s.slice(0, 7)}…${s.slice(-4)}` : s) : '空');
+
+// 飞书 uuid 1 小时内按值去重且上限 50 字符：同一消息的多次回话必须带递增序号，长 id 保尾不截序号
+export function replyIdempotencyKey(id: string, seq: number): string {
+  const prefix = `antevoro-re-${seq}-`;
+  const room = Math.max(0, MAX_IDEMPOTENCY_KEY - prefix.length);
+  return `${prefix}${id.length > room ? id.slice(-room) : id}`.slice(0, MAX_IDEMPOTENCY_KEY);
+}
+
+const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 export interface Consumer { stop(): void }
 export interface ConsumeHandlers { onLine(l: string): void; onReady(): void; onExit(why: string): void }
@@ -39,7 +50,7 @@ export function larkConsume(): Consume {
   };
 }
 
-export interface TellsDeps { config: Record<string, unknown>; query: LarkQuery; consume: Consume; out: (o: Record<string, unknown>) => void; log: (s: string) => void }
+export interface TellsDeps { config: Record<string, unknown>; query: LarkQuery; consume: Consume; out: (o: Record<string, unknown>) => void; log: (s: string) => void; retryDelayMs?: number }
 
 export class Tells {
   private d: TellsDeps;
@@ -53,6 +64,8 @@ export class Tells {
   private crashes = 0;
   private why = '';
   private chats = new Map<string, string>();
+  private seqs = new Map<string, number>();
+  private queues = new Map<string, Promise<void>>();
   private seen = new Set<string>();
   private dropped = 0;
 
@@ -109,16 +122,24 @@ export class Tells {
     if (sender !== this.me) { this.drop(`发送者 ${short(sender)} 不是你本人（认的是 ${short(this.me)}）`); return; }
     if (m.sender_type !== undefined && m.sender_type !== 'user') { this.drop(`发送者类型是 ${String(m.sender_type)}`); return; }
     if (this.seen.has(id)) return;
-    if (this.seen.size >= MAX_MEMORY) this.seen.clear();
+    if (this.seen.size >= MAX_MEMORY) { const oldest = this.seen.values().next().value; if (oldest !== undefined) this.seen.delete(oldest); }
     this.seen.add(id);
     const at = Number(m.create_time);
     if (Number.isFinite(at) && at > 0 && Date.now() - at > MAX_AGE_MS) { this.d.log(`私聊指令：丢掉一条 ${Math.round((Date.now() - at) / 60_000)} 分钟前的旧消息 ${id}`); return; }
     if (str(m.message_type) !== 'text') { void this.send(chat, id, '只收文字消息，先用文字说吧。'); return; }
     const text = (str(m.content) ?? '').trim().slice(0, MAX_TEXT);
     if (!text) return;
-    if (this.chats.size >= MAX_MEMORY) this.chats.clear();
-    this.chats.set(id, chat);
+    this.rememberChat(id, chat);
     this.d.out({ t: 'tell', id, text, from: sender });
+  }
+
+  private rememberChat(id: string, chat: string): void {
+    if (this.chats.has(id)) this.chats.delete(id);
+    else if (this.chats.size >= MAX_MEMORY) {
+      const oldest = this.chats.keys().next().value;
+      if (oldest !== undefined) { this.chats.delete(oldest); this.seqs.delete(oldest); }
+    }
+    this.chats.set(id, chat);
   }
 
   // 不是你本人的消息静默丢掉，但记一行原因（不记正文）；群消息可能很多，只记前 5 条和每第 100 条
@@ -129,12 +150,31 @@ export class Tells {
 
   async reply(id: string, text: string): Promise<void> {
     const chat = this.chats.get(id);
-    if (chat) await this.send(chat, id, text);
+    if (!chat) { this.d.log(`私聊指令：找不到 ${id} 对应的会话，回话发不出去`); return; }
+    await this.send(chat, id, text);
   }
 
-  private async send(chat: string, id: string, text: string): Promise<void> {
-    if (!CHAT.test(chat)) return;
-    const r = await this.d.query(['im', '+messages-send', '--as', 'bot', `--chat-id=${chat}`, `--text=${text}`, `--idempotency-key=${`antevoro-re-${id}`.slice(0, 50)}`]);
+  private send(chat: string, id: string, text: string): Promise<void> {
+    if (!CHAT.test(chat) || !text.trim()) return Promise.resolve();
+    const seq = (this.seqs.get(id) ?? 0) + 1;
+    this.seqs.set(id, seq);
+    const key = replyIdempotencyKey(id, seq);
+    const prev = this.queues.get(chat) ?? Promise.resolve();
+    const job = prev.catch(() => {}).then(() => this.deliver(chat, text, key));
+    const tail = job.finally(() => { if (this.queues.get(chat) === tail) this.queues.delete(chat); });
+    this.queues.set(chat, tail);
+    return tail;
+  }
+
+  // 瞬态失败时复用同一幂等键重试一次：既抗网络抖动，又靠飞书 uuid 去重避免重复发出
+  private async deliver(chat: string, text: string, key: string): Promise<void> {
+    const args = ['im', '+messages-send', '--as', 'bot', `--chat-id=${chat}`, `--text=${text}`, `--idempotency-key=${key}`];
+    let r = await this.d.query(args);
+    if (!r.ok && !this.stopped && r.error?.type !== 'validation' && !r.error?.missingScopes.length) {
+      const delay = this.d.retryDelayMs ?? SEND_RETRY_MS;
+      if (delay > 0) await pause(delay);
+      if (!this.stopped) r = await this.d.query(args);
+    }
     if (!r.ok) this.d.log(`私聊指令：回话没发出去：${(r.error?.message ?? '').slice(0, 160)}`);
   }
 }
