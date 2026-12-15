@@ -24,7 +24,21 @@ const QUERIES_PER_HOUR = 60;
 const CRASHES_BEFORE_NOTICE = 3;
 const TELLS_PER_HOUR = 20;           // 经插件对它说的话，每小时最多这么多句
 const MAX_FOLLOWS = 3;               // 一句话出错排了队或被推迟后，最多再跟几次回音
+const MAX_REPLIED = 500;             // 同一次唤醒合并多条私聊消息时去重记忆上限
+const DEDUP_MSG_MS = 5_000;          // 无 wakeId 的状态提示（推迟/挡下/急停/超时）短窗口去重
 const MAX_ACTION_PARAMS = 512 * 1024;   // 一次动作的参数上限（邮件正文这类都在里面）
+
+const rememberSet = (set: Set<string>, key: string, max: number): void => {
+  if (set.has(key)) set.delete(key);
+  else if (set.size >= max) { const oldest = set.values().next().value; if (oldest !== undefined) set.delete(oldest); }
+  set.add(key);
+};
+const rememberMap = <V>(map: Map<string, V>, key: string, value: V, max: number): void => {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) { const oldest = map.keys().next().value; if (oldest !== undefined) map.delete(oldest); }
+  map.set(key, value);
+};
+const clipChars = (s: string, max: number): string => (s.length <= max ? s : [...s].slice(0, max).join(''));
 
 export const BUNDLED_PLUGINS = fileURLToPath(new URL('../../../plugins', import.meta.url));   // 仓库自带的插件，默认开
 export type PluginSetting = PluginConfig;
@@ -40,7 +54,7 @@ export interface PluginHostDeps {
 }
 
 interface Live {
-  status: PluginStatus; set: PluginSetting; runner: Runner | null; digest: string[]; keys: Set<string>;
+  status: PluginStatus; set: PluginSetting; runner: Runner | null; digest: string[]; keys: Set<string>; replied: Map<string, number>;
   windowStart: number; sent: number; dropped: number; queried: number; tells: number; crashes: number; bad: number; capWarned: boolean;
 }
 
@@ -61,7 +75,7 @@ export class PluginHost {
       const enabled = set.enabled ?? (f.bundled && (m?.enabledDefault ?? true));
       const health = f.error ? 'invalid' : enabled ? 'starting' : 'off';
       const status: PluginStatus = { name: f.name, label: m?.label ?? f.name, about: m?.about ?? '', enabled, alive: false, health, detail: f.error ?? '', hint: null, line: '', lastSignalAt: null, sentThisHour: 0, droppedThisHour: 0, focused: false, queries: m?.queries ?? [], actions: m?.actions ?? [], tell: !!m?.tell && set.options.allow_tell === true };
-      const l: Live = { status, set, runner: null, digest: [], keys: new Set(), windowStart: Date.now(), sent: 0, dropped: 0, queried: 0, tells: 0, crashes: 0, bad: 0, capWarned: false };
+      const l: Live = { status, set, runner: null, digest: [], keys: new Set(), replied: new Map(), windowStart: Date.now(), sent: 0, dropped: 0, queried: 0, tells: 0, crashes: 0, bad: 0, capWarned: false };
       this.all.set(f.name, l);
       if (f.error) this.d.log(`[plugins] ${f.name} 不能用：${f.error}`);
       if (!m || !enabled) continue;
@@ -157,7 +171,7 @@ export class PluginHost {
     if (l.sent >= l.set.maxPerHour) { l.dropped++; return; }
     const key = m.key ? `${l.status.name}:${m.key}` : null;
     if (key && (l.keys.has(key) || this.d.store.hasSignalKey(key))) return;
-    if (key) { if (l.keys.size >= MAX_KEYS) l.keys.clear(); l.keys.add(key); }
+    if (key) rememberSet(l.keys, key, MAX_KEYS);
     if (m.capped && !l.capWarned) { l.capWarned = true; this.d.log(`[plugins] ${l.status.name} 的信号显著度超过 2，已降到 2`); }
     l.sent++;
     this.emit(l, m.type, key, m.summary, m.salience);
@@ -184,25 +198,51 @@ export class PluginHost {
     if (!l.status.tell) { this.d.log(`[plugins] ${name} 交来一句话，但它没声明 tell 或设置里没开 allow_tell，丢掉`); return; }
     const key = `tell:${m.id}`;
     if (l.keys.has(key)) return;
-    l.keys.add(key);
+    rememberSet(l.keys, key, MAX_KEYS);
     this.roll(l, Date.now());
-    const reply = (text: string): void => { if (!this.stopped) l.runner?.send({ t: 'reply', id: m.id, text: redactSecrets(text).slice(0, 2000) }); };
+    const reply = (text: string): void => {
+      if (this.stopped) return;
+      const ok = l.runner?.send({ t: 'reply', id: m.id, text: clipChars(redactSecrets(text), 2000) });
+      if (!ok) this.d.log(`[plugins] ${name} 的回话没送进插件（进程未就绪）`);
+    };
     if (l.tells >= TELLS_PER_HOUR) { reply(`这一小时已经说了 ${TELLS_PER_HOUR} 句，先停一下，晚点再说。`); return; }
     l.tells++;
-    void this.relay(name, `（经${l.status.label}）${m.text}`, reply).catch((e: unknown) => this.d.log(`[plugins] ${name} 的话没交成：${e instanceof Error ? e.message : e}`));
+    void this.relay(l, m.from, `（经${l.status.label}）${m.text}`, reply).catch((e: unknown) => this.d.log(`[plugins] ${name} 的话没交成：${e instanceof Error ? e.message : e}`));
   }
 
-  // 先回第一次的结果；已排队要补、或被推迟的，再跟着等补跑的结果，每次都转述给插件
-  private async relay(name: string, text: string, reply: (t: string) => void): Promise<void> {
+  // 先回第一次的结果；已排队要补、或被推迟的，再跟着等补跑的结果，每次都转述给插件。
+  // 多条消息并入同一次唤醒时只回一次，避免同份结果连续刷屏
+  private async relay(l: Live, from: string | null, text: string, reply: (t: string) => void): Promise<void> {
+    const name = l.status.name;
     const retryable = (r: TellReply | { state: 'sent' }): boolean => (r.state === 'failed' && r.retryAt !== null) || r.state === 'deferred';
     let r = await this.d.onTell!(name, text);
-    reply(renderTellReply(r));
+    this.emitReply(l, from, r, renderTellReply(r), reply);
     for (let i = 0; i < MAX_FOLLOWS && this.d.onFollow && retryable(r); i++) {
       const next = await this.d.onFollow(name, text);
-      if (!next) { reply('等了一阵还没轮到它，之后有结果会进收件箱。'); return; }
+      if (!next) { this.emitReply(l, from, null, '等了一阵还没轮到它，之后有结果会进收件箱。', reply); return; }
       r = next;
-      reply(`补上了：${renderTellReply(r)}`);
+      const body = i === MAX_FOLLOWS - 1 && retryable(r)
+        ? `${renderTellReply(r)}（已连续跟进 ${MAX_FOLLOWS} 次仍未轮成，后续结果会进收件箱。）`
+        : renderTellReply(r);
+      this.emitReply(l, from, r, `补上了：${body}`, reply);
     }
+  }
+
+  private emitReply(l: Live, from: string | null, r: TellReply | { state: 'sent' } | null, out: string, reply: (t: string) => void): void {
+    const now = Date.now();
+    const sender = from ?? '';
+    const wakeKey = r && (r.state === 'done' || r.state === 'failed') && r.wakeId ? `${sender}|wake:${r.state}:${r.wakeId}` : null;
+    if (wakeKey) {
+      if (l.replied.has(wakeKey)) return;
+      rememberMap(l.replied, wakeKey, now, MAX_REPLIED);
+      reply(out);
+      return;
+    }
+    const msgKey = `${sender}|msg:${out}`;
+    const prev = l.replied.get(msgKey);
+    if (prev !== undefined && now - prev < DEDUP_MSG_MS) return;
+    rememberMap(l.replied, msgKey, now, MAX_REPLIED);
+    reply(out);
   }
 
   private focus(l: Live, focused: boolean): void {
