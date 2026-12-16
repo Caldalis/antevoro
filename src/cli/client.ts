@@ -49,8 +49,19 @@ export async function request<T>(home: string, req: RequestInput, timeoutMs = 60
   const spool = join(home, 'spool');
   const id = writeSpoolRequest(spool, req);
   const reply = join(repliesDir(spool), `${id}.json`);
-  for (let waited = 0; waited < timeoutMs; waited += 500) {
-    if (existsSync(reply)) { const body = JSON.parse(readFileSync(reply, 'utf8')) as T; rmSync(reply, { force: true }); return { reply: body, via: 'spool' }; }
+  // daemon 未运行时仅短等一个重启窗口（最多 2 秒），不复用 15~25 分钟的 socket 执行超时
+  const waitMs = Math.min(timeoutMs, 2_000);
+  for (let waited = 0; waited < waitMs; waited += 500) {
+    if (existsSync(reply)) {
+      try {
+        const body = JSON.parse(readFileSync(reply, 'utf8')) as T;
+        rmSync(reply, { force: true });
+        return { reply: body, via: 'spool' };
+      } catch {
+        rmSync(reply, { force: true });
+        return { reply: null, via: 'spool', why: 'spool 回执文件损坏' };
+      }
+    }
     await new Promise((res) => setTimeout(res, 500));
   }
   return { reply: null, via: 'spool', why: r.why };

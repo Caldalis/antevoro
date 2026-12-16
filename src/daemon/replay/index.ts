@@ -85,7 +85,14 @@ export class Replay {
 
   constructor(deps: ReplayDeps) { this.d = deps; }
 
-  swap(appServer: ReplayDeps['appServer']): void { this.d.appServer = appServer; }
+  swap(appServer: ReplayDeps['appServer']): void {
+    this.d.appServer = appServer;
+    // 引擎重启后旧临时回放线程已消失，立刻中止活跃回放避免锁死 20 分钟
+    if (this.active) {
+      this.meter.forget(this.active.threadId);
+      this.active.done({ endedWith: 'error', outcome: 'app-server 重启，回放中断' });
+    }
+  }
   get busy(): boolean { return this.active !== null; }
 
   async run(input: ReplayInput): Promise<ReplayResult> {
@@ -153,6 +160,7 @@ export class Replay {
     this.d.log(`[replay] ${wake.id} on ${seed === 'fork' ? 'forked' : 'fresh'} thread ${threadId}, model ${model}, charter ${charterPath}${seedNote ? `; ${seedNote}` : ''}`);
     const end = await finished;
     clearTimeout(timer);
+    this.meter.forget(threadId);
     const a = this.active!;
     this.active = null;
     const now = new Date();
@@ -242,5 +250,10 @@ export class Replay {
 
 function readCommands(path: string): CommandRun[] | null {
   if (!existsSync(path)) return null;
-  return readFileSync(path, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as CommandRun);
+  const out: CommandRun[] = [];
+  for (const l of readFileSync(path, 'utf8').split('\n')) {
+    if (!l.trim()) continue;
+    try { out.push(JSON.parse(l) as CommandRun); } catch { /* 忽略损坏行 */ }
+  }
+  return out;
 }

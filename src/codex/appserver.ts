@@ -57,26 +57,41 @@ export class AppServer extends EventEmitter {
     });
     proc.on('exit', (code, signal) => {
       this.alive = false;
-      const err = new Error(`app-server exited (code ${code}, signal ${signal})`);
-      for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(err); }
-      this.pending.clear();
+      this.failPending(new Error(`app-server exited (code ${code}, signal ${signal})`));
       this.emit('exit', { code, signal });
     });
-    proc.on('error', (e) => { this.alive = false; this.emit('exit', { code: null, signal: null, error: e }); });
+    proc.on('error', (e) => {
+      this.alive = false;
+      this.failPending(new Error(`app-server error: ${e.message}`));
+      this.emit('exit', { code: null, signal: null, error: e });
+    });
 
-    const init = await this.request<{ userAgent: string }>('initialize', {
-      clientInfo: { name: 'antevoro', title: null, version: '0.1.0' },
-      capabilities: { experimentalApi: true, requestAttestation: false },   // dynamicTools 要这个（RESULTS A2）
-    }, 30_000);
-    this.userAgent = init.userAgent;
-    this.notify('initialized', undefined);
+    try {
+      const init = await this.request<{ userAgent: string }>('initialize', {
+        clientInfo: { name: 'antevoro', title: null, version: '0.1.0' },
+        capabilities: { experimentalApi: true, requestAttestation: false },   // dynamicTools 要这个（RESULTS A2）
+      }, 30_000);
+      this.userAgent = init.userAgent;
+      this.notify('initialized', undefined);
+    } catch (e) {
+      this.stop();
+      throw e;
+    }
+  }
+
+  private failPending(err: Error): void {
+    for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(err); }
+    this.pending.clear();
   }
 
   stop(): void {
-    if (!this.proc) return;
-    this.proc.kill('SIGTERM');
+    const p = this.proc;
     this.proc = null;
     this.alive = false;
+    this.failPending(new Error('app-server stopped'));
+    if (!p) return;
+    try { p.kill('SIGTERM'); } catch { /* 已退出 */ }
+    setTimeout(() => { if (p.exitCode === null) { try { p.kill('SIGKILL'); } catch { /* 已退出 */ } } }, 3000).unref();
   }
 
   onNotification(handler: NotificationHandler): () => void {
@@ -97,7 +112,11 @@ export class AppServer extends EventEmitter {
         reject(new Error(`app-server request timed out: ${method}`));
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timer, method });
-      this.send({ jsonrpc: '2.0', id, method, params });
+      if (!this.send({ jsonrpc: '2.0', id, method, params })) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(new Error(`app-server stdin not writable (${method})`));
+      }
     });
   }
 
@@ -112,18 +131,24 @@ export class AppServer extends EventEmitter {
   turnStart(p: TurnStartParams): Promise<TurnStartResponse> { return this.request('turn/start', p); }
   turnInterrupt(threadId: string, turnId: string): Promise<unknown> { return this.request('turn/interrupt', { threadId, turnId }); }
 
-  private send(msg: unknown): void {
+  private send(msg: unknown): boolean {
     const stdin = this.proc?.stdin;
-    if (!stdin || stdin.destroyed || !stdin.writable) return;
-    const s = JSON.stringify(msg);
-    this.opts.log?.(`>> ${s.slice(0, 400)}`);
-    stdin.write(s + '\n');
+    if (!stdin || stdin.destroyed || !stdin.writable) return false;
+    try {
+      const s = JSON.stringify(msg);
+      this.opts.log?.(`>> ${s.slice(0, 400)}`);
+      stdin.write(s + '\n');
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private onLine(line: string): void {
     if (!line.trim()) return;
     let m: any;
     try { m = JSON.parse(line); } catch { this.opts.log?.(`[app-server] non-json: ${line.slice(0, 200)}`); return; }
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return;
     const isServerRequest = m.method !== undefined && m.id !== undefined;
     const isResponse = m.method === undefined && m.id !== undefined;
     if (isResponse) {

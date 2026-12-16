@@ -175,6 +175,8 @@ function getOnce(u: URL, timeoutMs: number, maxBytes: number, lookupFn: Lookup):
       if (enc === 'gzip' || enc === 'x-gzip') stream = res.pipe(createGunzip());
       else if (enc === 'deflate') stream = res.pipe(createInflate());
       else if (enc === 'br') stream = res.pipe(createBrotliDecompress());
+      // .pipe() 不转发上游 error，必须显式监听原始 res 避免远端断连触发 uncaughtException
+      res.on('error', (e) => done(() => reject(e)));
       const chunks: Buffer[] = [];
       let size = 0;
       stream.on('data', (c: Buffer) => {
@@ -183,6 +185,8 @@ function getOnce(u: URL, timeoutMs: number, maxBytes: number, lookupFn: Lookup):
         if (c.length >= room) {
           chunks.push(c.subarray(0, room));
           done(() => resolve({ status, contentType, location: null, body: Buffer.concat(chunks), truncated: true }));
+          if (stream !== res) { res.unpipe(); stream.destroy(); }
+          res.destroy();
           req.destroy();
           return;
         }
@@ -190,7 +194,7 @@ function getOnce(u: URL, timeoutMs: number, maxBytes: number, lookupFn: Lookup):
         size += c.length;
       });
       stream.on('end', () => done(() => resolve({ status, contentType, location: null, body: Buffer.concat(chunks), truncated: false })));
-      stream.on('error', (e) => done(() => reject(e)));
+      if (stream !== res) stream.on('error', (e) => done(() => reject(e)));
     });
     req.end();
   });

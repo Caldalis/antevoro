@@ -1,7 +1,7 @@
 import type { Store } from '../store/repo.ts';
 import { localTime } from '../shared/time.ts';
 import type { SignalBus } from './bus.ts';
-import type { Guard } from './guard.ts';
+import { validateGuardValue, type Guard } from './guard.ts';
 import type { InboxItem, ItemStatus, Goal, HandGrant } from '../shared/types.ts';
 import { allowedReaction } from '../shared/react-syntax.ts';
 import { splitOption, toPick, isSkipOption, stripRecommendMark } from '../shared/options.ts';
@@ -136,6 +136,8 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
         return { ok: true, detail: `目标已改：${JSON.stringify(recipe.patch)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
       }
       if (recipe.kind === 'guard.set') {
+        const invalid = validateGuardValue(recipe.key, recipe.value);
+        if (invalid) return { ok: false, detail: invalid };
         deps.guard.set(recipe.key as never, recipe.value, 'chief', `用户 Y 了「${item.title.slice(0, 60)}」`);
         close('Y');
         return { ok: true, detail: `守卫 ${recipe.key} 已改为 ${JSON.stringify(recipe.value)}` };
@@ -296,13 +298,8 @@ export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: b
   const words: string[] = [];
   const checked: Array<[keyof typeof DEFAULT_GUARD, unknown]> = [];
   for (const [key, value] of Object.entries(req.values)) {
-    if (!(key in DEFAULT_GUARD)) return { ok: false, detail: `没有叫 ${key} 的守卫键；有：${Object.keys(DEFAULT_GUARD).join('、')}` };
-    const current = (DEFAULT_GUARD as unknown as Record<string, unknown>)[key];
-    if (key === 'authorityCeiling' && !(value === '' || /^L[0-4]$/.test(String(value)))) return { ok: false, detail: 'authorityCeiling 只能是 L0 到 L4，或空串表示没有上限' };
-    if (key === 'authorityCeilingUntil' && value !== '' && Number.isNaN(new Date(String(value)).getTime())) return { ok: false, detail: 'authorityCeilingUntil 要是 ISO 时刻，或空串' };
-    if (key === 'trustMode' && !['auto', 'open', 'bypass'].includes(String(value))) return { ok: false, detail: 'trustMode 只能是 auto、open 或 bypass' };
-    if (key === 'userTaskAccess' && !['default', 'open'].includes(String(value))) return { ok: false, detail: 'userTaskAccess 只能是 default 或 open' };
-    if (typeof value !== typeof current || Array.isArray(value) !== Array.isArray(current)) return { ok: false, detail: `${key} 的值应为 ${Array.isArray(current) ? 'array' : typeof current}` };
+    const invalid = validateGuardValue(key, value);
+    if (invalid) return { ok: false, detail: invalid };
     checked.push([key as keyof typeof DEFAULT_GUARD, value]);
   }
   const before = guard.values() as unknown as Record<string, unknown>;
@@ -322,7 +319,11 @@ export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{
   const item = req.itemId ? store.getItem(req.itemId) : latestLanded(store);
   if (!item) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
   if (!['Y', 'auto'].includes(item.reaction ?? '')) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过' };
-  if (!item.undo) return { ok: false, itemId: item.id, title: item.title, detail: `这次落地没有撤销（${item.rLevel ?? 'R3'}：${describeRecipe(parseRecipe(item.landing)!)}）。要撤更早的一次，用 antevoro undo <序号>` };
+  if (!item.undo) {
+    const parsed = parseRecipe(item.landing);
+    const what = parsed ? `${item.rLevel ?? 'R3'}：${describeRecipe(parsed)}` : item.type;
+    return { ok: false, itemId: item.id, title: item.title, detail: `这次落地没有撤销（${what}）。要撤更早的一次，用 antevoro undo <序号>` };
+  }
   if (item.undoneAt) return { ok: false, itemId: item.id, title: item.title, detail: `已经在 ${localTime(item.undoneAt)} 撤销过了` };
   const u = parseUndo(item.undo);
   if (!u) return { ok: false, itemId: item.id, title: item.title, detail: '撤销说明读不出来' };

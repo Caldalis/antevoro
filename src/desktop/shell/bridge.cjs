@@ -16,6 +16,8 @@ function startBridge({ onEvent, getLang }) {
   const pending = new Map();
   /** @type {import('node:child_process').ChildProcess | null} */
   let child = null;
+  /** @type {NodeJS.Timeout | null} */
+  let restartTimer = null;
   let nextId = 1;
   let stopped = false;
   let lastError = '';
@@ -28,11 +30,13 @@ function startBridge({ onEvent, getLang }) {
   };
 
   const start = () => {
+    if (stopped) return;
     const node = process.env.ANTEVORO_NODE || 'node';
     const lang = getLang ? getLang() : 'en';
     // 打包后 node 就是应用自己的可执行文件：Node 模式靠这个环境变量（对真正的 node 无影响）
     const proc = spawn(node, ['--experimental-strip-types', ENTRY], { cwd: ROOT, env: { ...process.env, ANTEVORO_LANG: lang, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['pipe', 'pipe', 'inherit'] });
     child = proc;
+    proc.stdin?.on('error', () => { /* 子进程退出瞬间写管道 EPIPE 不能崩掉主进程 */ });
     if (proc.stdout) {
       createInterface({ input: proc.stdout }).on('line', (line) => {
         let m;
@@ -51,7 +55,9 @@ function startBridge({ onEvent, getLang }) {
     proc.on('exit', (code) => {
       if (child === proc) child = null;
       failAll(isZh() ? `后台进程退出了（退出码 ${code}）` : `Background process exited (code ${code})`);
-      if (!stopped) setTimeout(start, 1500);
+      if (!stopped && !restartTimer) {
+        restartTimer = setTimeout(() => { restartTimer = null; start(); }, 1500);
+      }
     });
   };
   start();
@@ -63,11 +69,24 @@ function startBridge({ onEvent, getLang }) {
         const proc = child;
         if (!proc || !proc.stdin || !proc.stdin.writable) { reject(new Error(lastError || (isZh() ? '后台进程还没起来' : 'Background process is not ready yet'))); return; }
         const id = nextId++;
+        let payload;
+        try { payload = `${JSON.stringify({ id, method, params })}\n`; }
+        catch (e) { reject(e instanceof Error ? e : new Error(String(e))); return; }
         pending.set(id, { resolve, reject });
-        proc.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+        try {
+          proc.stdin.write(payload);
+        } catch (e) {
+          pending.delete(id);
+          reject(e instanceof Error ? e : new Error(String(e)));
+        }
       });
     },
-    stop() { stopped = true; if (child) child.kill(); },
+    stop() {
+      stopped = true;
+      if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
+      if (child) { child.kill(); child = null; }
+      failAll(isZh() ? '后台进程已停止' : 'Background process stopped');
+    },
   };
 }
 

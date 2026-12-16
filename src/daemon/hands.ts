@@ -66,6 +66,7 @@ export class HandManager implements HandsPort {
   private sidecarContexts = new Map<string, SidecarContext>();
   private meter = new TokenMeter();
   private launching = new Set<string>();          // 正在起线程的手：平时对账别把它当成重启残留
+  private completing = new Set<string>();         // 正在跑收尾分析与机器验证的手：防重复收尾与验证期被对账误杀
   private attached = new Set<string>();           // 这个进程里起过或接回过线程的手
   private resumedAt = new Map<string, number>();  // 接回之后超时从这一刻重新算
   private lastActivity = new Map<string, number>();   // 手最近一次有进展（token 进账、工具事件）：没进展超时用它
@@ -162,41 +163,84 @@ export class HandManager implements HandsPort {
     let sc: SidecarContext | null = null;
     let sx: ScratchContext | null = null;
     let depsNote = '';
-    if (hand.isolation === 'worktree') {
-      wt = this.d.worktrees.create(hand.repo!, hand.id);
-      this.contexts.set(hand.id, wt);
-      this.d.store.updateHand(hand.id, { worktree: wt.path, branch: wt.workBranch, baseBranch: wt.baseBranch, baseSha: wt.baseSha });
-      depsNote = await this.d.worktrees.prepareDeps(wt, this.d.codexHome);
-    } else if (hand.isolation === 'copy') {
-      cp = this.d.copies.create(hand.dir!, hand.id);
-      this.copyContexts.set(hand.id, cp);
-      this.d.store.updateHand(hand.id, { worktree: cp.path });
-    } else if (hand.isolation === 'sidecar') {
-      sc = this.d.sidecars!.create(hand.repo!, hand.id);
-      this.sidecarContexts.set(hand.id, sc);
-      this.d.store.updateHand(hand.id, { worktree: sc.path, baseBranch: sc.branch });
-      depsNote = await installDeps(sc.path, this.d.sidecars!.handPermissions(sc, true), this.d.codexHome);
-    } else if (hand.isolation === 'scratch') {
-      sx = this.d.scratches!.create(hand.id);
-      this.d.store.updateHand(hand.id, { worktree: sx.path });
+    const cleanupIsolated = () => {
+      if (wt) {
+        try { this.d.worktrees.cleanup({ path: wt.path, repo: wt.repo, workBranch: wt.workBranch }); } catch { /* ignore */ }
+        this.contexts.delete(hand.id);
+        this.d.store.updateHand(hand.id, { worktree: null, branch: null });
+        wt = null;
+      }
+      if (cp) {
+        try { this.d.copies.cleanup(cp); } catch { /* ignore */ }
+        this.copyContexts.delete(hand.id);
+        this.d.store.updateHand(hand.id, { worktree: null });
+        cp = null;
+      }
+      if (sc) {
+        try { this.d.sidecars?.cleanup({ path: sc.path, repo: sc.repo }); } catch { /* ignore */ }
+        this.sidecarContexts.delete(hand.id);
+        this.d.store.updateHand(hand.id, { worktree: null });
+        sc = null;
+      }
+      if (sx) {
+        try { this.d.scratches?.cleanup({ path: sx.path }); } catch { /* ignore */ }
+        this.d.store.updateHand(hand.id, { worktree: null });
+        sx = null;
+      }
+    };
+    const stillQueued = (): boolean => {
+      if (this.d.halted?.()) return false;
+      const cur = this.d.store.getHand(hand.id);
+      return !!cur && cur.state === 'queued';
+    };
+    try {
+      if (!stillQueued()) return;
+      if (hand.isolation === 'worktree') {
+        wt = this.d.worktrees.create(hand.repo!, hand.id);
+        this.contexts.set(hand.id, wt);
+        this.d.store.updateHand(hand.id, { worktree: wt.path, branch: wt.workBranch, baseBranch: wt.baseBranch, baseSha: wt.baseSha });
+        depsNote = await this.d.worktrees.prepareDeps(wt, this.d.codexHome);
+      } else if (hand.isolation === 'copy') {
+        cp = this.d.copies.create(hand.dir!, hand.id);
+        this.copyContexts.set(hand.id, cp);
+        this.d.store.updateHand(hand.id, { worktree: cp.path });
+      } else if (hand.isolation === 'sidecar') {
+        sc = this.d.sidecars!.create(hand.repo!, hand.id);
+        this.sidecarContexts.set(hand.id, sc);
+        this.d.store.updateHand(hand.id, { worktree: sc.path, baseBranch: sc.branch });
+        depsNote = await installDeps(sc.path, this.d.sidecars!.handPermissions(sc, true), this.d.codexHome);
+      } else if (hand.isolation === 'scratch') {
+        sx = this.d.scratches!.create(hand.id);
+        this.d.store.updateHand(hand.id, { worktree: sx.path });
+      }
+      if (!stillQueued()) { cleanupIsolated(); return; }
+      const perms = this.access(hand, sx ? this.d.scratches!.handPermissions(hand.network) : sc ? this.d.sidecars!.handPermissions(sc, hand.network) : cp ? this.d.copies.handPermissions(hand.network) : this.d.worktrees.handPermissions(wt, hand.network));
+      const cwd = wt?.path ?? cp?.path ?? sc?.path ?? sx?.path ?? hand.repo ?? readOnlyCwd ?? this.d.workspace.roots[0]!;
+      const ta = threadAccess(perms);
+      const t = await this.d.appServer.threadStart({
+        model: this.d.config.models.hand.model, modelProvider: this.d.config.models.hand.provider,
+        cwd, approvalPolicy: 'never', ephemeral: false,
+        ...ta, config: { ...ta.config, 'shell_environment_policy.set': handEnv() },
+        developerInstructions: this.charter(),
+        ...(this.d.web ? { dynamicTools: [SEARCH_SPEC, FETCH_SPEC] } : {}),
+      });
+      if (!stillQueued()) { cleanupIsolated(); return; }
+      const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote, fresh);
+      const r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
+      if (!stillQueued()) {
+        try { await this.d.appServer.turnInterrupt(t.thread.id, r.turn.id); } catch { /* ignore */ }
+        cleanupIsolated();
+        return;
+      }
+      this.d.store.updateHand(hand.id, { state: 'working', threadId: t.thread.id, turnId: r.turn.id });
+      this.noteState(hand, 'working');
+      this.attached.add(hand.id);
+      this.lastActivity.set(hand.id, Date.now());
+      this.d.log(`[hand] ${hand.id} working on thread ${t.thread.id}${wt || cp || sc || sx ? ` in ${cwd}` : ` (read-only, ${cwd})`}`);
+    } catch (e) {
+      cleanupIsolated();
+      throw e;
     }
-    const perms = this.access(hand, sx ? this.d.scratches!.handPermissions(hand.network) : sc ? this.d.sidecars!.handPermissions(sc, hand.network) : cp ? this.d.copies.handPermissions(hand.network) : this.d.worktrees.handPermissions(wt, hand.network));
-    const cwd = wt?.path ?? cp?.path ?? sc?.path ?? sx?.path ?? hand.repo ?? readOnlyCwd ?? this.d.workspace.roots[0]!;
-    const ta = threadAccess(perms);
-    const t = await this.d.appServer.threadStart({
-      model: this.d.config.models.hand.model, modelProvider: this.d.config.models.hand.provider,
-      cwd, approvalPolicy: 'never', ephemeral: false,
-      ...ta, config: { ...ta.config, 'shell_environment_policy.set': handEnv() },
-      developerInstructions: this.charter(),
-      ...(this.d.web ? { dynamicTools: [SEARCH_SPEC, FETCH_SPEC] } : {}),
-    });
-    const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote, fresh);
-    const r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
-    this.d.store.updateHand(hand.id, { state: 'working', threadId: t.thread.id, turnId: r.turn.id });
-    this.noteState(hand, 'working');
-    this.attached.add(hand.id);
-    this.lastActivity.set(hand.id, Date.now());
-    this.d.log(`[hand] ${hand.id} working on thread ${t.thread.id}${wt || cp || sc || sx ? ` in ${cwd}` : ` (read-only, ${cwd})`}`);
   }
 
   private renderAssignment(hand: Hand, wt: WorktreeContext | null, cp: CopyContext | null, sc: SidecarContext | null, cwd: string, depsNote: string, fresh: boolean): string {
@@ -243,8 +287,14 @@ export class HandManager implements HandsPort {
         this.d.store.updateHand(hand.id, { tokensUsed: hand.tokensUsed + n });
       }
     }
-    if (method === 'turn/completed' && hand.state === 'working') {
-      void this.complete(hand, params.turn?.status ?? 'completed', params.turn?.error?.message ?? null);
+    if (method === 'turn/completed' && hand.state === 'working' && !this.completing.has(hand.id)) {
+      this.completing.add(hand.id);
+      void this.complete(hand, params.turn?.status ?? 'completed', params.turn?.error?.message ?? null)
+        .catch((e) => {
+          this.d.log(`[hand] ${hand.id} complete failed: ${e instanceof Error ? e.message : e}`);
+          this.fail(hand.id, `收尾失败：${e instanceof Error ? e.message : String(e)}`);
+        })
+        .finally(() => this.completing.delete(hand.id));
     }
     if (method === 'thread/status/changed' && params.status?.type === 'systemError' && hand.state === 'working') {
       this.fail(hand.id, '线程 systemError');
@@ -348,6 +398,8 @@ export class HandManager implements HandsPort {
         note += `（分析改动失败：${e instanceof Error ? e.message : e}）`;
       }
     }
+    const latest = this.d.store.getHand(hand.id);
+    if (latest && latest.state !== 'working') return;
     const failed = status !== 'completed';
     const state: Hand['state'] = failed ? 'failed' : 'finished';
     const reportId = `rep-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -407,7 +459,8 @@ export class HandManager implements HandsPort {
     const h = this.d.store.getHand(handId);
     if (!h) return { ok: false as const, rejected: `手 ${handId} 不存在` };
     if (h.state !== 'working' || !h.threadId) return { ok: false as const, rejected: `手 ${handId} 不在工作中（${h.state}）` };
-    await this.d.appServer.turnStart({ threadId: h.threadId, input: [{ type: 'text', text: `## 心智的补充\n${message}`, text_elements: [] }] });
+    const r = await this.d.appServer.turnStart({ threadId: h.threadId, input: [{ type: 'text', text: `## 心智的补充\n${message}`, text_elements: [] }] });
+    this.d.store.updateHand(handId, { turnId: r.turn.id });
     this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: handId, text: `心智给手 ${handId} 递话：${message}`, meta: {} });
     return { ok: true as const };
   }
@@ -460,9 +513,10 @@ export class HandManager implements HandsPort {
     for (const h of this.d.store.listHands({ state: ['working', 'queued'] })) {
       if (h.state === 'queued') {
         if (startup) this.fail(h.id, 'daemon 重启时还没起来');
-        else if (!this.launching.has(h.id) && h.startedAt && Date.now() - new Date(h.startedAt).getTime() > LAUNCH_TIMEOUT_MS) this.fail(h.id, `派出 ${LAUNCH_TIMEOUT_MS / 60_000} 分钟还没起来`);
+        else if (h.startedAt && Date.now() - new Date(h.startedAt).getTime() > LAUNCH_TIMEOUT_MS) this.fail(h.id, `派出 ${LAUNCH_TIMEOUT_MS / 60_000} 分钟还没起来`);
         continue;
       }
+      if (this.completing.has(h.id)) continue;
       if (!h.threadId) { this.fail(h.id, '没有线程'); continue; }
       // 这个进程里还没接回的手：先接回，超时从接回那一刻算（重启时跑了 30 分钟的手不该一上来就被判死）
       if (!this.attached.has(h.id)) { await this.reattach(h); continue; }
