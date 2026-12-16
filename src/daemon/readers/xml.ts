@@ -10,11 +10,56 @@ export function decodeXml(s: string): string {
   });
 }
 
-// 某个标签的全部元素：属性串与内部文本；自闭合的内部是空串
+const isTagBoundary = (ch: string | undefined): boolean =>
+  ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+
+// 某个标签的全部元素：线性扫描避免未闭合标签退化为 O(N^2)
 export function elements(xml: string, tag: string): Array<{ attrs: string; inner: string }> {
-  const t = esc(tag);
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
   const out: Array<{ attrs: string; inner: string }> = [];
-  for (const m of xml.matchAll(new RegExp(`<${t}(\\s[^>]*?)?(?:/>|>([\\s\\S]*?)</${t}>)`, 'g'))) out.push({ attrs: m[1] ?? '', inner: m[2] ?? '' });
+  let pos = 0;
+  let noMoreClose = false;
+  while (pos < xml.length) {
+    const idx = xml.indexOf(open, pos);
+    if (idx < 0) break;
+    const after = idx + open.length;
+    if (!isTagBoundary(xml[after])) { pos = after; continue; }
+    const gt = xml.indexOf('>', after);
+    if (gt < 0) break;
+    if (xml[gt - 1] === '/') {
+      const attrs = xml.slice(after, gt - 1);
+      if (!attrs || /^\s/.test(attrs)) out.push({ attrs, inner: '' });
+      pos = gt + 1;
+      continue;
+    }
+    if (noMoreClose) { pos = gt + 1; continue; }
+    const end = xml.indexOf(close, gt + 1);
+    if (end < 0) { noMoreClose = true; pos = gt + 1; continue; }
+    out.push({ attrs: xml.slice(after, gt), inner: xml.slice(gt + 1, end) });
+    pos = end + close.length;
+  }
+  return out;
+}
+
+export function stripElement(xml: string, tag: string): string {
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  let pos = 0;
+  let out = '';
+  while (pos < xml.length) {
+    const idx = xml.indexOf(open, pos);
+    if (idx < 0) { out += xml.slice(pos); break; }
+    const after = idx + open.length;
+    if (!isTagBoundary(xml[after])) { out += xml.slice(pos, after); pos = after; continue; }
+    const gt = xml.indexOf('>', after);
+    if (gt < 0) { out += xml.slice(pos); break; }
+    if (xml[gt - 1] === '/') { out += xml.slice(pos, idx); pos = gt + 1; continue; }
+    const end = xml.indexOf(close, gt + 1);
+    if (end < 0) { out += xml.slice(pos); break; }
+    out += xml.slice(pos, idx);
+    pos = end + close.length;
+  }
   return out;
 }
 

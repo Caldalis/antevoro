@@ -2,6 +2,7 @@ import { Fragment, useState, type ReactNode } from 'react';
 import { cx } from './format.ts';
 import { useT } from './i18n/index.ts';
 import { IconCheck, IconCopy } from './icons.tsx';
+import { parseMarkdown } from './markdown-parse.ts';
 
 // 轻量只读 Markdown 渲染器：纯 React 节点构造，无外部依赖、无 dangerouslySetInnerHTML。
 
@@ -40,7 +41,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const c = useT().common;
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600); });
+    void navigator.clipboard?.writeText(code).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1600); }).catch(() => {});
   };
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-line bg-paper/75">
@@ -55,64 +56,8 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
-type Block =
-  | { kind: 'code'; lang: string; code: string }
-  | { kind: 'heading'; level: number; text: string }
-  | { kind: 'ul'; items: string[] }
-  | { kind: 'ol'; items: string[] }
-  | { kind: 'quote'; lines: string[] }
-  | { kind: 'hr' }
-  | { kind: 'p'; lines: string[] };
-
-function parse(src: string): Block[] {
-  const lines = src.replace(/\r\n/g, '\n').split('\n');
-  const blocks: Block[] = [];
-  let i = 0;
-  while (i < lines.length) {
-    const line = lines[i]!;
-    if (!line.trim()) { i++; continue; }
-    const fence = line.match(/^```([\w-]*)\s*$/);
-    if (fence) {
-      const buf: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i]!.startsWith('```')) { buf.push(lines[i]!); i++; }
-      if (i < lines.length) i++;
-      blocks.push({ kind: 'code', lang: fence[1] ?? '', code: buf.join('\n') });
-      continue;
-    }
-    if (/^(-{3,}|\*{3,}|_{3,})\s*$/.test(line.trim())) { blocks.push({ kind: 'hr' }); i++; continue; }
-    const heading = line.match(/^(#{1,3})\s+(.+)$/);
-    if (heading) { blocks.push({ kind: 'heading', level: heading[1]!.length, text: heading[2]!.trim() }); i++; continue; }
-    if (line.startsWith('>')) {
-      const buf: string[] = [];
-      while (i < lines.length && lines[i]!.startsWith('>')) { buf.push(lines[i]!.replace(/^>\s?/, '')); i++; }
-      blocks.push({ kind: 'quote', lines: buf });
-      continue;
-    }
-    if (/^\s*[-*•·]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*•·]\s+/.test(lines[i]!)) { items.push(lines[i]!.replace(/^\s*[-*•·]\s+/, '')); i++; }
-      blocks.push({ kind: 'ul', items });
-      continue;
-    }
-    if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i]!)) { items.push(lines[i]!.replace(/^\s*\d+\.\s+/, '')); i++; }
-      blocks.push({ kind: 'ol', items });
-      continue;
-    }
-    const buf: string[] = [];
-    while (i < lines.length && lines[i]!.trim() && !/^(```|#{1,3}\s|>|\s*[-*•·]\s+|\s*\d+\.\s+|(-{3,}|\*{3,}|_{3,})\s*$)/.test(lines[i]!)) {
-      buf.push(lines[i]!);
-      i++;
-    }
-    if (buf.length) blocks.push({ kind: 'p', lines: buf });
-  }
-  return blocks;
-}
-
 export function Markdown({ text, className }: { text: string; className?: string }) {
-  const blocks = parse(text);
+  const blocks = parseMarkdown(text);
   return (
     <div className={cx('selectable space-y-2.5 text-base leading-relaxed text-ink-soft', className)}>
       {blocks.map((b, k) => {

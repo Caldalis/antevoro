@@ -6,13 +6,44 @@ export interface DocText { text: string; stats: Record<string, number> }
 
 const MAX_TABLE_ROWS = 60;
 const MAX_COMMENTS = 30;
+const MAX_SLIDES = 200;
 
-// 一段里的文字，按出现的顺序；Word 的制表与换行也还原
+const isBoundary = (ch: string | undefined): boolean =>
+  ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+
+// 一段里的文字，按出现的顺序；线性扫描避免未闭合标签 ReDoS
 function runs(inner: string, tag: 'w:t' | 'a:t'): string {
-  const brk = tag === 'w:t' ? 'w:tab|w:br' : 'a:br';
+  const open = `<${tag}`;
+  const close = `</${tag}>`;
+  const brks = tag === 'w:t' ? ['<w:tab', '<w:br'] : ['<a:br'];
   let s = '';
-  for (const m of inner.matchAll(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>|<(${brk})(?:\\s[^>]*)?/>`, 'g'))) {
-    s += m[1] !== undefined ? decodeXml(m[1]) : m[2] === 'w:tab' ? '\t' : '\n';
+  let pos = 0;
+  let noMoreClose = false;
+  while (pos < inner.length) {
+    const idx = inner.indexOf('<', pos);
+    if (idx < 0) break;
+    if (inner.startsWith(open, idx) && isBoundary(inner[idx + open.length])) {
+      const gt = inner.indexOf('>', idx + open.length);
+      if (gt < 0) break;
+      if (inner[gt - 1] === '/' || noMoreClose) { pos = gt + 1; continue; }
+      const end = inner.indexOf(close, gt + 1);
+      if (end < 0) { noMoreClose = true; pos = gt + 1; continue; }
+      s += decodeXml(inner.slice(gt + 1, end));
+      pos = end + close.length;
+      continue;
+    }
+    let matchedBrk = false;
+    for (const b of brks) {
+      if (inner.startsWith(b, idx) && isBoundary(inner[idx + b.length])) {
+        const gt = inner.indexOf('>', idx + b.length);
+        if (gt < 0) { pos = inner.length; matchedBrk = true; break; }
+        if (inner[gt - 1] === '/') s += b === '<w:tab' ? '\t' : '\n';
+        pos = gt + 1;
+        matchedBrk = true;
+        break;
+      }
+    }
+    if (!matchedBrk) pos = idx + 1;
   }
   return s;
 }
@@ -40,15 +71,24 @@ export function readDocx(zip: ZipFile): DocText {
   if (xml === null) throw new Error('不是 docx：没有 word/document.xml');
   const out: string[] = [];
   let paragraphs = 0, tables = 0;
-  // 表格单独拆出来（奇数位），正文段落和表格按原来的先后排
-  xml.split(/(<w:tbl>[\s\S]*?<\/w:tbl>)/).forEach((chunk, i) => {
-    if (i % 2) {
-      tables++;
-      out.push(...tableLines(elements(chunk, 'w:tr').map((r) => elements(r.inner, 'w:tc').map((c) => paras(c.inner, 'w:p', 'w:t').join(' ')))));
-      return;
+  // 表格与正文按先后切分（线性扫描避免未闭合 <w:tbl> 回溯）
+  let pos = 0;
+  while (pos < xml.length) {
+    const start = xml.indexOf('<w:tbl', pos);
+    const validTbl = start >= 0 && isBoundary(xml[start + 6]);
+    const end = validTbl ? xml.indexOf('</w:tbl>', start + 6) : -1;
+    if (!validTbl || end < 0) {
+      const rest = xml.slice(pos);
+      for (const p of elements(rest, 'w:p')) { const line = docxPara(p.inner); if (line) { out.push(line); paragraphs++; } }
+      break;
     }
-    for (const p of elements(chunk, 'w:p')) { const line = docxPara(p.inner); if (line) { out.push(line); paragraphs++; } }
-  });
+    const before = xml.slice(pos, start);
+    for (const p of elements(before, 'w:p')) { const line = docxPara(p.inner); if (line) { out.push(line); paragraphs++; } }
+    const tbl = xml.slice(start, end + 8);
+    tables++;
+    out.push(...tableLines(elements(tbl, 'w:tr').map((r) => elements(r.inner, 'w:tc').map((c) => paras(c.inner, 'w:p', 'w:t').join(' ')))));
+    pos = end + 8;
+  }
   const comments = elements(zip.text('word/comments.xml') ?? '', 'w:comment');
   if (comments.length) {
     out.push('', '## 批注');
@@ -65,12 +105,18 @@ function slideOrder(zip: ZipFile): string[] {
   const pres = zip.text('ppt/presentation.xml'), rels = zip.text('ppt/_rels/presentation.xml.rels');
   if (!pres || !rels) return byNumber;
   const target = new Map(elements(rels, 'Relationship').map((r) => [attr(r.attrs, 'Id'), attr(r.attrs, 'Target')] as const));
-  const ordered = elements(pres, 'p:sldId')
-    .map((s) => target.get(attr(s.attrs, 'r:id')))
-    .filter((t): t is string => !!t)
-    .map((t) => (t.startsWith('/') ? t.slice(1) : `ppt/${t}`))
-    .filter((n) => zip.has(n));
-  return ordered.length ? ordered : byNumber;
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const s of elements(pres, 'p:sldId')) {
+    const t = target.get(attr(s.attrs, 'r:id'));
+    if (!t) continue;
+    const n = t.startsWith('/') ? t.slice(1) : `ppt/${t}`;
+    if (!zip.has(n) || seen.has(n)) continue;
+    seen.add(n);
+    ordered.push(n);
+    if (ordered.length >= MAX_SLIDES) break;
+  }
+  return ordered.length ? ordered : byNumber.slice(0, MAX_SLIDES);
 }
 
 function pptxSlide(zip: ZipFile, name: string, no: number): { lines: string[]; notes: boolean } {

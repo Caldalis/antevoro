@@ -37,12 +37,84 @@ function meta(html: string, name: string): string | null {
   return v || null;
 }
 
+const MAX_HTML_CHARS = 5 * 1024 * 1024;
 const DROP = ['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'canvas', 'object', 'select', 'button'];
 const BLOCK = 'p|div|section|article|main|header|footer|nav|aside|ul|ol|dl|dt|dd|table|thead|tbody|tfoot|tr|blockquote|figure|figcaption|form|fieldset|details|summary|address|hr|center|caption';
 
+const isHtmlBoundary = (ch: string | undefined): boolean =>
+  ch === '>' || ch === '/' || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+
+function findCloseTag(lower: string, tag: string, from: number): { start: number; end: number } | null {
+  const needle = `</${tag}`;
+  let pos = from;
+  while (pos < lower.length) {
+    const idx = lower.indexOf(needle, pos);
+    if (idx < 0) return null;
+    let p = idx + needle.length;
+    while (p < lower.length && (lower[p] === ' ' || lower[p] === '\t' || lower[p] === '\n' || lower[p] === '\r')) p++;
+    if (lower[p] === '>') return { start: idx, end: p + 1 };
+    pos = idx + needle.length;
+  }
+  return null;
+}
+
+function stripComments(s: string): string {
+  let pos = 0;
+  let out = '';
+  while (pos < s.length) {
+    const start = s.indexOf('<!--', pos);
+    if (start < 0) { out += s.slice(pos); break; }
+    const end = s.indexOf('-->', start + 4);
+    if (end < 0) { out += s.slice(pos); break; }
+    out += s.slice(pos, start) + ' ';
+    pos = end + 3;
+  }
+  return out;
+}
+
+// 线性替换某类标签块，避免未闭合标签在正则下退化为 O(N^2)
+function replaceTagBlocks(s: string, tag: string, replacer: (attrs: string, inner: string) => string): string {
+  const lower = s.toLowerCase();
+  const open = `<${tag}`;
+  let pos = 0;
+  let out = '';
+  let noMoreClose = false;
+  while (pos < s.length) {
+    const idx = lower.indexOf(open, pos);
+    if (idx < 0) { out += s.slice(pos); break; }
+    const after = idx + open.length;
+    if (!isHtmlBoundary(lower[after])) { out += s.slice(pos, after); pos = after; continue; }
+    const gt = lower.indexOf('>', after);
+    if (gt < 0) { out += s.slice(pos); break; }
+    if (lower[gt - 1] === '/') {
+      out += s.slice(pos, idx) + replacer(s.slice(after, gt - 1), '');
+      pos = gt + 1;
+      continue;
+    }
+    if (noMoreClose) { out += s.slice(pos); break; }
+    const close = findCloseTag(lower, tag, gt + 1);
+    if (!close) { noMoreClose = true; out += s.slice(pos); break; }
+    out += s.slice(pos, idx) + replacer(s.slice(after, gt), s.slice(gt + 1, close.start));
+    pos = close.end;
+  }
+  return out;
+}
+
 // 正文区：article 或 main 里的字够多就只要它；否则整个 body 去掉导航、页脚、侧栏
 function pickRegion(s: string): string {
-  const body = /<body\b[^>]*>([\s\S]*)<\/body\s*>/i.exec(s)?.[1] ?? s;
+  const lower = s.toLowerCase();
+  let body = s;
+  let bpos = 0;
+  while (bpos < lower.length) {
+    const idx = lower.indexOf('<body', bpos);
+    if (idx < 0) break;
+    if (!isHtmlBoundary(lower[idx + 5])) { bpos = idx + 5; continue; }
+    const gt = lower.indexOf('>', idx + 5);
+    if (gt < 0) break;
+    const end = lower.lastIndexOf('</body');
+    if (end > gt) body = s.slice(gt + 1, end);
+    break;
+  }
   const total = visibleLength(body);
   for (const tag of ['article', 'main']) {
     const open = body.search(new RegExp(`<${tag}\\b`, 'i'));
@@ -52,36 +124,56 @@ function pickRegion(s: string): string {
       if (visibleLength(part) >= Math.min(800, total * 0.3)) return part;
     }
   }
-  return body.replace(/<(nav|footer|aside)\b[\s\S]*?<\/\1\s*>/gi, ' ');
+  let res = body;
+  for (const t of ['nav', 'footer', 'aside']) res = replaceTagBlocks(res, t, () => ' ');
+  return res;
 }
 
 function collectLinks(html: string, base: string): Array<{ text: string; url: string }> {
   const out = new Map<string, string>();
-  for (const m of html.matchAll(/<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a\s*>/gi)) {
-    const href = decodeEntities(m[1] ?? m[2] ?? m[3] ?? '').trim();
+  const lower = html.toLowerCase();
+  let pos = 0;
+  while (pos < html.length && out.size < 120) {
+    const idx = lower.indexOf('<a', pos);
+    if (idx < 0) break;
+    const after = idx + 2;
+    if (!isHtmlBoundary(lower[after])) { pos = after; continue; }
+    const gt = lower.indexOf('>', after);
+    if (gt < 0) break;
+    const close = findCloseTag(lower, 'a', gt + 1);
+    if (!close) break;
+    const attrs = html.slice(after, gt);
+    const hm = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    pos = close.end;
+    if (!hm) continue;
+    const href = decodeEntities(hm[1] ?? hm[2] ?? hm[3] ?? '').trim();
     if (!href || href.startsWith('#') || /^(javascript|mailto|tel|data):/i.test(href)) continue;
     let url: string;
     try { url = new URL(href, base).toString(); } catch { continue; }
     if (!/^https?:/i.test(url) || out.has(url)) continue;
-    out.set(url, clean(m[4] ?? '').slice(0, 120));
-    if (out.size >= 120) break;
+    out.set(url, clean(html.slice(gt + 1, close.start)).slice(0, 120));
   }
   return [...out].map(([url, text]) => ({ text, url }));
 }
 
 export function htmlToText(html: string, pageUrl: string): PageText {
-  let s = html.replace(/<!--[\s\S]*?-->/g, ' ');
-  const title = clean(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(s)?.[1] ?? '') || meta(s, 'og:title');
+  let s = stripComments(html.length > MAX_HTML_CHARS ? html.slice(0, MAX_HTML_CHARS) : html);
+  const titleMatch = (() => {
+    let found = '';
+    replaceTagBlocks(s, 'title', (_a, inner) => { if (!found) found = clean(inner); return ''; });
+    return found;
+  })();
+  const title = titleMatch || meta(s, 'og:title');
   const description = meta(s, 'description') ?? meta(s, 'og:description');
   const baseHref = /<base\b[^>]*href\s*=\s*["']([^"']+)["']/i.exec(s)?.[1];
   let base = pageUrl;
   try { if (baseHref) base = new URL(baseHref, pageUrl).toString(); } catch { /* 用页面地址 */ }
-  s = s.replace(/<head\b[\s\S]*?<\/head\s*>/i, ' ');
-  for (const t of DROP) s = s.replace(new RegExp(`<${t}\\b[\\s\\S]*?<\\/${t}\\s*>`, 'gi'), ' ');
+  s = replaceTagBlocks(s, 'head', () => ' ');
+  for (const t of DROP) s = replaceTagBlocks(s, t, () => ' ');
   const region = pickRegion(s);
   const links = collectLinks(region, base);
   const pres: string[] = [];
-  let r = region.replace(/<pre\b[^>]*>([\s\S]*?)<\/pre\s*>/gi, (_m, inner: string) => {
+  let r = replaceTagBlocks(region, 'pre', (_a, inner) => {
     pres.push(decodeEntities(inner.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')).replace(/^\n+|\s+$/g, ''));
     return `\n\u0000${pres.length - 1}\u0000\n`;
   });
