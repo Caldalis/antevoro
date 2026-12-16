@@ -29,9 +29,12 @@ func axChildren(_ el: AXUIElement) -> [AXUIElement] {
 }
 func axFrame(_ el: AXUIElement) -> CGRect? {
   var p: AnyObject?; var s: AnyObject?
-  guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &p) == .success, AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &s) == .success else { return nil }
+  guard AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &p) == .success,
+        AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &s) == .success,
+        let pv = p, let sv = s,
+        CFGetTypeID(pv) == AXValueGetTypeID(), CFGetTypeID(sv) == AXValueGetTypeID() else { return nil }
   var pt = CGPoint.zero; var sz = CGSize.zero
-  guard AXValueGetValue(p as! AXValue, .cgPoint, &pt), AXValueGetValue(s as! AXValue, .cgSize, &sz) else { return nil }
+  guard AXValueGetValue(pv as! AXValue, .cgPoint, &pt), AXValueGetValue(sv as! AXValue, .cgSize, &sz) else { return nil }
   return CGRect(origin: pt, size: sz)
 }
 
@@ -153,7 +156,7 @@ final class Desktop {
 
 func reply(_ id: Any, _ fields: [String: Any]) {
   var o = fields; o["id"] = id
-  if let data = try? JSONSerialization.data(withJSONObject: o), var s = String(data: data, encoding: .utf8) { s.append("\n"); FileHandle.standardOutput.write(s.data(using: .utf8)!) }
+  if let data = try? JSONSerialization.data(withJSONObject: o), var s = String(data: data, encoding: .utf8) { s.append("\n"); try? FileHandle.standardOutput.write(contentsOf: s.data(using: .utf8)!) }
 }
 
 // 盯人（闲时接管，2026-11-06）：guard 打开之后只要有过一次真实的键鼠事件，这个进程就不再碰界面（launch、activate、act、type、key 一律回 user-active），

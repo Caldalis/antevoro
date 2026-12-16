@@ -94,6 +94,7 @@ export class Perception {
   private d: PerceptionDeps;
   private binPath: string | null = null;
   private proc: ChildProcess | null = null;
+  private restartTimer: NodeJS.Timeout | null = null;
   private crashes = 0;
   private stopped = false;
   private state: PerceptionSnapshot = { alive: false, reason: null, front: null, frontSince: null, idleSeconds: null, locked: false, asleep: false, lastSleepAt: null, lastWakeAt: null, lastUnlockAt: null, browsers: {}, accessibility: null, sampleAt: null };
@@ -126,6 +127,7 @@ export class Perception {
 
   stop(): void {
     this.stopped = true;
+    if (this.restartTimer) { clearTimeout(this.restartTimer); this.restartTimer = null; }
     this.flush(true);
     if (this.proc) { this.proc.kill('SIGTERM'); this.proc = null; }
     this.state.alive = false;
@@ -138,20 +140,25 @@ export class Perception {
     const proc = spawn(path, args, { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: process.env.HOME ?? '' } });
     this.proc = proc;
     this.state.alive = true; this.state.reason = null;
+    let scheduledRestart = false;
+    const scheduleRestart = (why: string) => {
+      if (this.proc === proc) this.proc = null;
+      this.state.alive = false;
+      if (this.stopped || scheduledRestart) return;
+      scheduledRestart = true;
+      const wait = RESTART_BACKOFF_MS[Math.min(this.crashes, RESTART_BACKOFF_MS.length - 1)]!;
+      this.crashes++;
+      this.state.reason = `${why}，${wait / 1000} 秒后重拉`;
+      this.d.log(`[perception] ${why}; restarting in ${wait / 1000}s`);
+      this.restartTimer = setTimeout(() => { this.restartTimer = null; if (!this.stopped) this.spawnHelper(path); }, wait);
+    };
     proc.stdin?.on('error', () => { /* 助手退出后再写不能带走 daemon */ });
     const rl = createInterface({ input: proc.stdout! });
     rl.on('error', () => { /* 随 exit 收尾 */ });
     rl.on('line', (line) => { try { this.ingestLine(line); } catch (e) { this.d.log(`[perception] bad line: ${e instanceof Error ? e.message : e}`); } });
     proc.stderr!.on('data', (b: Buffer) => { const t = b.toString().trim(); if (t) this.d.log(`[perception] ${t.slice(0, 200)}`); });
-    proc.on('exit', (code, signal) => {
-      this.state.alive = false;
-      if (this.stopped) return;
-      const wait = RESTART_BACKOFF_MS[Math.min(this.crashes, RESTART_BACKOFF_MS.length - 1)]!;
-      this.crashes++;
-      this.state.reason = `助手退出（code ${code}, signal ${signal}），${wait / 1000} 秒后重拉`;
-      this.d.log(`[perception] helper exited (code ${code}, signal ${signal}); restarting in ${wait / 1000}s`);
-      setTimeout(() => { if (!this.stopped) this.spawnHelper(path); }, wait);
-    });
+    proc.on('error', (e) => scheduleRestart(`助手启动失败（${e.message}）`));
+    proc.on('exit', (code, signal) => scheduleRestart(`助手退出（code ${code}, signal ${signal}）`));
     this.d.log(`[perception] helper started pid ${proc.pid}, sample ${c.sampleSeconds}s, excluded ${c.excludedApps.length} apps${c.browser ? '' : ', browser off'}`);
   }
 

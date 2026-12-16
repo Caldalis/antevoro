@@ -9,6 +9,8 @@ import CoreGraphics
 import ApplicationServices
 import PDFKit
 
+signal(SIGPIPE, SIG_IGN)
+
 struct Options {
   var sampleMs = 5000
   var excluded: [String] = []
@@ -50,12 +52,13 @@ while !args.isEmpty {
 
 let out = FileHandle.standardOutput
 let encoder = JSONEncoder()
+func writeStdout(_ data: Data) { try? out.write(contentsOf: data) }
 func emit(_ kind: String, _ fields: [String: Any] = [:]) {
   var o: [String: Any] = ["ts": ISO8601DateFormatter().string(from: Date()), "kind": kind]
   for (k, v) in fields { o[k] = v }
   if let data = try? JSONSerialization.data(withJSONObject: o), var s = String(data: data, encoding: .utf8) {
     s.append("\n")
-    out.write(s.data(using: .utf8)!)
+    writeStdout(s.data(using: .utf8)!)
   }
 }
 
@@ -70,7 +73,7 @@ func windowTitle(pid: pid_t) -> String? {
   guard axTrusted() else { return nil }
   let app = AXUIElementCreateApplication(pid)
   var win: AnyObject?
-  guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win else { return nil }
+  guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win, CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
   var title: AnyObject?
   guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success, let t = title as? String, !t.isEmpty else { return nil }
   return String(t.prefix(160))
@@ -81,7 +84,7 @@ func windowDocument(pid: pid_t) -> String? {
   guard axTrusted() else { return nil }
   let app = AXUIElementCreateApplication(pid)
   var win: AnyObject?
-  guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win else { return nil }
+  guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win, CFGetTypeID(w) == AXUIElementGetTypeID() else { return nil }
   var doc: AnyObject?
   guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXDocumentAttribute as CFString, &doc) == .success, let s = doc as? String, s.hasPrefix("file://") else { return nil }
   return String(s.prefix(1024))
@@ -169,8 +172,8 @@ func grantBrowsers() {
 }
 // web_fetch 抓到的 PDF：PDFKit 取文字，打印到 stdout。不碰任何权限
 if let p = opts.pdfText {
-  guard let doc = PDFDocument(url: URL(fileURLWithPath: p)) else { FileHandle.standardError.write("not a pdf\n".data(using: .utf8)!); exit(2) }
-  out.write((doc.string ?? "").data(using: .utf8)!)
+  guard let doc = PDFDocument(url: URL(fileURLWithPath: p)) else { try? FileHandle.standardError.write(contentsOf: "not a pdf\n".data(using: .utf8)!); exit(2) }
+  writeStdout((doc.string ?? "").data(using: .utf8)!)
   exit(0)
 }
 // 心智要看某个窗口里的文字（look.swift）：一次一个，读完就走
@@ -185,17 +188,17 @@ if opts.runningApps {
       return ["bundle": b, "name": a.localizedName ?? b]
     }
     .sorted { $0["name"]! < $1["name"]! }
-  if let data = try? JSONSerialization.data(withJSONObject: apps), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+  if let data = try? JSONSerialization.data(withJSONObject: apps), let s = String(data: data, encoding: .utf8) { writeStdout(s.data(using: .utf8)!) }
   exit(0)
 }
 // 主动观察：列屏幕上的窗口标题（需要辅助功能权限）
 if opts.windows {
   guard axTrusted() else {
-    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": false, "error": "no-accessibility"]), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": false, "error": "no-accessibility"]), let s = String(data: data, encoding: .utf8) { writeStdout(s.data(using: .utf8)!) }
     exit(0)
   }
   guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": false, "error": "failed"]), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": false, "error": "failed"]), let s = String(data: data, encoding: .utf8) { writeStdout(s.data(using: .utf8)!) }
     exit(1)
   }
   var windows: [[String: Any]] = []
@@ -208,7 +211,7 @@ if opts.windows {
     windows.append(["app": name ?? "", "bundle": bundle ?? "", "title": String(title.prefix(120)), "x": Int(bounds["X"] ?? 0), "y": Int(bounds["Y"] ?? 0), "w": Int(bounds["Width"] ?? 0), "h": Int(bounds["Height"] ?? 0)])
     if windows.count >= 40 { break }
   }
-  if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": true, "windows": windows]), let s = String(data: data, encoding: .utf8) { out.write(s.data(using: .utf8)!) }
+  if let data = try? JSONSerialization.data(withJSONObject: ["kind": "windows", "ok": true, "windows": windows]), let s = String(data: data, encoding: .utf8) { writeStdout(s.data(using: .utf8)!) }
   exit(0)
 }
 // 主动观察：列浏览器所有标签（每个浏览器一行 JSON）
@@ -218,7 +221,7 @@ if opts.tabs {
     let name = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundle }?.localizedName ?? bundle
     let perm = automationPermission(bundle: bundle, ask: false)
     if perm != "granted" {
-      if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": false, "error": perm]), let s = String(data: data, encoding: .utf8) { out.write((s + "\n").data(using: .utf8)!) }
+      if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": false, "error": perm]), let s = String(data: data, encoding: .utf8) { writeStdout((s + "\n").data(using: .utf8)!) }
       continue
     }
     let script = bundle.hasPrefix("com.apple.Safari")
@@ -226,16 +229,18 @@ if opts.tabs {
       : "tell application id \"\(bundle)\"\nset r to {}\nset wi to 0\nrepeat with w in windows\nset wi to wi + 1\nset ti to 0\nrepeat with t in tabs of w\nset ti to ti + 1\nset end of r to {wi, ti, ((title of t) as string), ((URL of t) as string)}\nend repeat\nend repeat\nreturn r\nend tell"
     var err: NSDictionary?
     guard let result = NSAppleScript(source: script)?.executeAndReturnError(&err) else {
-      if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": false, "error": "applescript-failed"]), let s = String(data: data, encoding: .utf8) { out.write((s + "\n").data(using: .utf8)!) }
+      if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": false, "error": "applescript-failed"]), let s = String(data: data, encoding: .utf8) { writeStdout((s + "\n").data(using: .utf8)!) }
       continue
     }
     var tabs: [[String: Any]] = []
-    for i in 1...result.numberOfItems {
-      guard let item = result.atIndex(i), item.numberOfItems == 4, let win = item.atIndex(1)?.int32Value, let idx = item.atIndex(2)?.int32Value, let title = item.atIndex(3)?.stringValue, let url = item.atIndex(4)?.stringValue else { continue }
-      tabs.append(["window": Int(win), "index": Int(idx), "title": String(title.prefix(120)), "url": url])
-      if tabs.count >= 80 { break }
+    if result.numberOfItems > 0 {
+      for i in 1...result.numberOfItems {
+        guard let item = result.atIndex(i), item.numberOfItems == 4, let win = item.atIndex(1)?.int32Value, let idx = item.atIndex(2)?.int32Value, let title = item.atIndex(3)?.stringValue, let url = item.atIndex(4)?.stringValue else { continue }
+        tabs.append(["window": Int(win), "index": Int(idx), "title": String(title.prefix(120)), "url": url])
+        if tabs.count >= 80 { break }
+      }
     }
-    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": true, "tabs": tabs]), let s = String(data: data, encoding: .utf8) { out.write((s + "\n").data(using: .utf8)!) }
+    if let data = try? JSONSerialization.data(withJSONObject: ["kind": "tabs", "browser": name, "bundle": bundle, "ok": true, "tabs": tabs]), let s = String(data: data, encoding: .utf8) { writeStdout((s + "\n").data(using: .utf8)!) }
   }
   exit(0)
 }
@@ -292,6 +297,6 @@ func sample() {
 }
 sample()
 Timer.scheduledTimer(withTimeInterval: Double(opts.sampleMs) / 1000.0, repeats: true) { _ in sample() }
-signal(SIGTERM) { _ in exit(0) }
-signal(SIGINT) { _ in exit(0) }
+signal(SIGTERM) { _ in _exit(0) }
+signal(SIGINT) { _ in _exit(0) }
 RunLoop.main.run()
