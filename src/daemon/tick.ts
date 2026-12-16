@@ -36,7 +36,7 @@ import type { FramingKind } from '../shared/types.ts';
 import { setHandNetworkPolicy } from '../codex/permissions.ts';
 import { loadSecrets } from './secrets.ts';
 import { SpoolSource, repliesDir, writeAtomic, parseRequest, parseSignal, type SpoolRequest, type SpoolSignal, type TellRequest } from './sources/spool.ts';
-import { SocketServer } from './socket.ts';
+import { SocketServer, probeLiveSocket, socketPath } from './socket.ts';
 import { WorkspaceSources } from './sources/workspace.ts';
 import { DocSources, recentDocs } from './sources/docs.ts';
 import { PluginHost, BUNDLED_PLUGINS } from './plugins/host.ts';
@@ -119,7 +119,12 @@ export class Daemon {
   private docSources: DocSources;
   private plugins: PluginHost;
   private tickTimer: NodeJS.Timeout | null = null;
+  private ticking = false;
+  private pendingTickMs: number | null = null;
   private spoolTimer: NodeJS.Timeout | null = null;
+  private restartTimer: NodeJS.Timeout | null = null;
+  private memTimer: NodeJS.Timeout | null = null;
+  private cfgTimer: NodeJS.Timeout | null = null;
   private memWatcher: FSWatcher | null = null;
   private cfgWatcher: FSWatcher | null = null;
   private fallbackRoots: string[];
@@ -169,7 +174,11 @@ export class Daemon {
     });
     this.refresher = new Refresher({ store: this.store, bus: this.bus, log: this.log, reverify: (hand) => this.hands.reverify(hand), onChange: () => this.inbox.renderBadge() });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date(), this.home);
-    this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => { void this.handleRequest(r).then((reply) => writeAtomic(join(repliesDir(join(this.home, 'spool')), `${r.id}.json`), JSON.stringify(reply))); });
+    this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => {
+      void this.handleRequest(r)
+        .then((reply) => writeAtomic(join(repliesDir(join(this.home, 'spool')), `${r.id}.json`), JSON.stringify(reply)))
+        .catch((e) => this.log(`[spool] reply failed (${r.id}): ${e instanceof Error ? e.message : e}`));
+    });
     this.socket = new SocketServer({ home: this.home, log: this.log, parseRequest, parseSignal, onRequest: (r) => this.handleRequest(r), onSignal: (s) => this.acceptSignal(s), events: this.events, status: () => this.snapshot() });
     this.sources = new WorkspaceSources(this.workspace, this.bus, this.log);
     this.docSources = new DocSources(this.workspace, this.bus, this.log);
@@ -177,6 +186,9 @@ export class Daemon {
   }
 
   async start(): Promise<void> {
+    if (await probeLiveSocket(this.home)) {
+      throw new Error(`另一个 antevoro daemon 已在运行（${socketPath(this.home)}）`);
+    }
     this.log(`[daemon] starting; workspace ${this.workspace.describe()}; repos ${this.workspace.repos().map((r) => r.name).join(', ') || '(none)'}`);
     const { firstRun } = ensureStoreDefaults(this.store, this.guard, new Date(), readLanguage(this.home));
     this.halt = readHalt(this.store);
@@ -302,6 +314,7 @@ export class Daemon {
       this.chief.onNotification(method, params);
       this.hands.onNotification(method, params);
       this.adversary.onNotification(method, params);
+      this.gui.onNotification(method, params);
       this.replay.onNotification(method, params);
     });
     this.appServer.on('exit', () => { if (!this.stopped) void this.restartAppServer(); });
@@ -309,10 +322,11 @@ export class Daemon {
 
   // app-server 崩了：重拉，心智与手逐个 resume（§10）
   private async restartAppServer(): Promise<void> {
-    if (this.restarting) return;
+    if (this.restarting || this.stopped) return;
     this.restarting = true;
     this.log('[daemon] app-server exited; restarting in 3s');
-    await new Promise((r) => setTimeout(r, 3000));
+    await new Promise<void>((r) => { this.restartTimer = setTimeout(() => { this.restartTimer = null; r(); }, 3000); });
+    if (this.stopped) { this.restarting = false; return; }
     try {
       await this.startAppServer();
       this.chief.swap(this.appServer, this.hands);
@@ -322,7 +336,12 @@ export class Daemon {
       this.bus.emit({ id: `sys-${Date.now()}`, ts: new Date().toISOString(), source: 'system', type: 'system.started', summary: 'app-server 崩溃后重拉', salience: 2 });
     } catch (e) {
       this.log(`[daemon] restart failed: ${e instanceof Error ? e.message : e}`);
-      setTimeout(() => { this.restarting = false; void this.restartAppServer(); }, 30_000);
+      try { this.appServer?.stop(); } catch { /* 清理失败的孤儿进程 */ }
+      if (!this.stopped) {
+        this.restartTimer = setTimeout(() => { this.restartTimer = null; this.restarting = false; if (!this.stopped) void this.restartAppServer(); }, 30_000);
+      } else {
+        this.restarting = false;
+      }
       return;
     }
     this.restarting = false;
@@ -330,8 +349,11 @@ export class Daemon {
 
   stop(): void {
     this.stopped = true;
-    if (this.tickTimer) clearTimeout(this.tickTimer);
-    if (this.spoolTimer) clearInterval(this.spoolTimer);
+    if (this.tickTimer) { clearTimeout(this.tickTimer); this.tickTimer = null; }
+    if (this.spoolTimer) { clearInterval(this.spoolTimer); this.spoolTimer = null; }
+    if (this.restartTimer) { clearTimeout(this.restartTimer); this.restartTimer = null; }
+    if (this.memTimer) { clearTimeout(this.memTimer); this.memTimer = null; }
+    if (this.cfgTimer) { clearTimeout(this.cfgTimer); this.cfgTimer = null; }
     this.plugins.stop();
     this.memWatcher?.close();
     this.cfgWatcher?.close();
@@ -460,11 +482,16 @@ export class Daemon {
 
   private watchMemory(): void {
     const dir = join(this.home, 'memory');
-    let timer: NodeJS.Timeout | null = null;
     try {
       this.memWatcher = watch(dir, { recursive: true }, () => {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => this.ingestMemoryEdits(), 2000);
+        if (this.stopped) return;
+        if (this.memTimer) clearTimeout(this.memTimer);
+        this.memTimer = setTimeout(() => { this.memTimer = null; if (!this.stopped) this.ingestMemoryEdits(); }, 2000);
+      });
+      this.memWatcher.on('error', (e) => {
+        this.log(`[daemon] memory watcher error: ${e.message}`);
+        this.memWatcher?.close();
+        this.memWatcher = null;
       });
     } catch (e) {
       this.log(`[daemon] cannot watch memory dir: ${e instanceof Error ? e.message : e}`);
@@ -473,9 +500,9 @@ export class Daemon {
 
   // 设置页或手改 config.toml / language 后立刻生效，不用重启
   private watchConfig(): void {
-    let timer: NodeJS.Timeout | null = null;
     try {
       this.cfgWatcher = watch(this.home, (_e, name) => {
+        if (this.stopped) return;
         if (name === 'language') {
           const lang = readLanguage(this.home);
           syncConsolidationTrigger(this.store, this.guard, new Date(), lang);
@@ -484,8 +511,13 @@ export class Daemon {
           return;
         }
         if (name !== 'config.toml') return;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => this.reloadWorkspace(), 1000);
+        if (this.cfgTimer) clearTimeout(this.cfgTimer);
+        this.cfgTimer = setTimeout(() => { this.cfgTimer = null; if (!this.stopped) this.reloadWorkspace(); }, 1000);
+      });
+      this.cfgWatcher.on('error', (e) => {
+        this.log(`[daemon] config watcher error: ${e.message}`);
+        this.cfgWatcher?.close();
+        this.cfgWatcher = null;
       });
     } catch (e) {
       this.log(`[daemon] cannot watch config: ${e instanceof Error ? e.message : e}`);
@@ -504,8 +536,12 @@ export class Daemon {
 
   private scheduleTick(ms: number): void {
     if (this.stopped) return;
+    if (this.ticking) {
+      this.pendingTickMs = this.pendingTickMs === null ? ms : Math.min(this.pendingTickMs, ms);
+      return;
+    }
     if (this.tickTimer) clearTimeout(this.tickTimer);
-    this.tickTimer = setTimeout(() => void this.tick(), ms);
+    this.tickTimer = setTimeout(() => { this.tickTimer = null; void this.tick(); }, ms);
   }
 
   // 一次唤醒的摘要要的事实。"自上次唤醒"从最近一次正常结束的唤醒算起：出错的那次心智多半没读到摘要
@@ -556,24 +592,35 @@ export class Daemon {
   // ---- 主循环（§4.3）----
 
   private async tick(): Promise<void> {
-    const now = new Date();
-    // 暗醒（合盖后系统自己醒几秒做维护，没有屏幕、多半没有网）：这一拍什么都不做。
-    // 2026-11-01 到 11-04 四夜：心跳在暗醒里起 turn 然后机器又睡了、被看门狗按 8 分钟没进展打断，29 次"用户回来了"是假的，飞书每夜失败 150 次
-    if (isDarkWake(now.getTime())) {
-      if (now.getTime() - this.lastDarkAt > SLEEP_GAP_MS) { this.darkSince = now.getTime(); this.log('[daemon] dark wake (no screen); holding'); }
-      this.lastDarkAt = now.getTime();
-      if (now.getTime() - this.darkSince < DARK_WAKE_MAX_MS) { this.scheduleTick(TICK_MS); return; }
-    } else this.lastDarkAt = 0;
-    const gap = now.getTime() - this.lastTickAt;
-    this.lastTickAt = now.getTime();
-    if (gap > SLEEP_GAP_MS) this.onSystemWake(gap - TICK_MS, '拍间隔');
+    if (this.stopped || this.ticking) return;
+    this.ticking = true;
+    this.pendingTickMs = null;
+    let nextMs = TICK_MS;
     try {
+      const now = new Date();
+      // 暗醒（合盖后系统自己醒几秒做维护，没有屏幕、多半没有网）：这一拍什么都不做。
+      // 2026-11-01 到 11-04 四夜：心跳在暗醒里起 turn 然后机器又睡了、被看门狗按 8 分钟没进展打断，29 次"用户回来了"是假的，飞书每夜失败 150 次
+      if (isDarkWake(now.getTime())) {
+        if (now.getTime() - this.lastDarkAt > SLEEP_GAP_MS) { this.darkSince = now.getTime(); this.log('[daemon] dark wake (no screen); holding'); }
+        this.lastDarkAt = now.getTime();
+        if (now.getTime() - this.darkSince < DARK_WAKE_MAX_MS) return;
+      } else this.lastDarkAt = 0;
+      const gap = now.getTime() - this.lastTickAt;
+      this.lastTickAt = now.getTime();
+      if (gap > SLEEP_GAP_MS) this.onSystemWake(gap - TICK_MS, '拍间隔');
       this.sources.poll();
       this.docSources.poll();
       this.perception.poll(now);
       this.plugins.tick(now);
       const signals = this.bus.drain();
-      for (const s of signals) { this.ingest(s); if (s.type !== 'tick') this.events.emit('signal', { id: s.id, source: s.source, type: s.type, summary: s.summary.slice(0, 300), salience: s.salience }); }
+      for (const s of signals) {
+        try {
+          this.ingest(s);
+          if (s.type !== 'tick') this.events.emit('signal', { id: s.id, source: s.source, type: s.type, summary: s.summary.slice(0, 300), salience: s.salience });
+        } catch (e) {
+          this.log(`[daemon] signal ingest failed (${s.id}): ${e instanceof Error ? e.message : e}`);
+        }
+      }
       const before = this.attentionCache.state;
       this.attentionCache = deriveAttention(this.store, now, this.perception.snapshot(), this.plugins.inFocus());
       if (this.attentionCache.state !== before) this.events.emit('attention', { state: this.attentionCache.state, idleMinutes: this.attentionCache.idleMinutes, before });
@@ -600,7 +647,7 @@ export class Daemon {
       // state/script 触发器：边沿触发，闩记在触发器行上；脚本按 every 在后台跑，跑完下一拍参与求值
       this.scripts.kick(active, now);
       const evalCtx: TriggerEvalCtx = { stateDir: join(this.home, 'state'), scripts: this.scripts.results(), unlatch: (id) => this.store.updateTrigger(id, { latched: false }), signalsSince: (since) => this.store.drainSignals(since) };
-      const due: TriggerMatch[] = [...matchBuiltinWakes(dropRestartNoise(signals, this.guard, now, this.store.lastWakeTs())), ...matchTriggers(active, now, signals, evalCtx)];
+      const due: TriggerMatch[] = [...matchBuiltinWakes(dropRestartNoise(signals, this.guard, now, this.store.lastSettledWake()?.ts ?? null)), ...matchTriggers(active, now, signals, evalCtx)];
       if (!due.length && !this.waker.waiting && !this.chief.awake) {
         // 没有别的原因时：你刚停手先看一眼，再看巡航到期，最后是 6 小时心跳
         const lastWake = this.store.lastWakeTs();
@@ -623,10 +670,15 @@ export class Daemon {
       await this.hands.reconcile();
       if (!this.chief.awake && this.memory.viewsDirty()) this.memory.renderViews(now);
       this.inbox.renderBadge();
+      nextMs = this.bus.size() > 0 ? 500 : TICK_MS;
     } catch (e) {
       this.log(`[daemon] tick error: ${e instanceof Error ? e.stack ?? e.message : e}`);
+    } finally {
+      this.ticking = false;
+      const delay = this.pendingTickMs === null ? nextMs : Math.min(nextMs, this.pendingTickMs);
+      this.pendingTickMs = null;
+      this.scheduleTick(delay);
     }
-    this.scheduleTick(this.bus.size() > 0 ? 500 : TICK_MS);
   }
 
   // 权威上限到期：守卫值清掉、留一条状态、发一条信号。判定本身按时刻（record.ceilingAt），daemon 停着也照样过期，这里只是把账记平

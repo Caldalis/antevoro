@@ -52,6 +52,11 @@ export class DirSource {
   start(): void {
     try {
       this.watcher = watch(this.dir, { recursive: this.recursive }, (_e, filename) => { if (filename) this.touch(String(filename)); });
+      this.watcher.on('error', (e) => {
+        this.log(`[docs] watcher error ${this.dir}: ${e.message}`);
+        this.watcher?.close();
+        this.watcher = null;
+      });
     } catch (e) {
       this.log(`[docs] cannot watch ${this.dir}: ${e instanceof Error ? e.message : e}`);
     }

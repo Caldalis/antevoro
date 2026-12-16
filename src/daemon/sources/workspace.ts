@@ -10,6 +10,7 @@ import type { Workspace, RepoInfo } from '../workspace.ts';
 const FS_COALESCE_MS = 90_000;
 const FS_FILE_COOLDOWN_MS = 10 * 60_000;   // 同一个文件 10 分钟内只报一次：用户在反复保存同一处，不是新事
 const IGNORE = /(^|\/)(\.git|node_modules|\.pnpm-store|dist|build|data|\.DS_Store)(\/|$)|\.(sqlite|sqlite-wal|sqlite-shm|log|tmp)$/;
+let sigSeq = 0;
 
 export interface RepoSnapshot {
   repo: string;
@@ -49,6 +50,11 @@ export class RepoSource {
         this.pendingPaths.add(String(filename));
         if (!this.flushTimer) this.flushTimer = setTimeout(() => this.flushFs(), FS_COALESCE_MS);
       });
+      this.watcher.on('error', (e) => {
+        this.log(`[workspace] watcher error ${this.root}: ${e.message}`);
+        this.watcher?.close();
+        this.watcher = null;
+      });
     } catch (e) {
       this.log(`[workspace] cannot watch ${this.root}: ${e instanceof Error ? e.message : e}`);
     }
@@ -76,7 +82,7 @@ export class RepoSource {
     const n = fresh.length;
     if (!n) return;
     this.bus.emit({
-      id: `fs-${Date.now()}`, ts: new Date().toISOString(), source: 'fs', type: 'fs.userEdited', key: this.root,
+      id: `fs-${Date.now()}-${sigSeq++}`, ts: new Date().toISOString(), source: 'fs', type: 'fs.userEdited', key: this.root,
       summary: `${basename(this.root)} 的工作树里 ${n} 个文件有改动：${paths.join('、')}${n > paths.length ? ' …' : ''}`, salience: 1,
     });
   }
@@ -92,7 +98,7 @@ export class RepoSource {
     const log = this.git('log', '--format=%h %s', '--max-count=8', range) ?? this.git('log', '--format=%h %s', '-1', head) ?? '';
     const lines = log.split('\n').filter(Boolean);
     this.bus.emit({
-      id: `git-${basename(this.root)}-${head.slice(0, 8)}`, ts: new Date().toISOString(), source: 'git', type: 'git.committed', key: `${this.root}#${branch}`,
+      id: `git-${basename(this.root)}-${head.slice(0, 8)}-${Date.now().toString(36)}-${sigSeq++}`, ts: new Date().toISOString(), source: 'git', type: 'git.committed', key: `${this.root}#${branch}`,
       summary: `${basename(this.root)} 的 ${branch} 有新提交（${lines.length} 个）：${lines.slice(0, 4).join('；')}`, salience: 1,
     });
   }

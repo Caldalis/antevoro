@@ -1,5 +1,5 @@
-import { createServer, type Server, type Socket } from 'node:net';
-import { existsSync, rmSync, chmodSync } from 'node:fs';
+import { connect, createServer, type Server, type Socket } from 'node:net';
+import { existsSync, rmSync, chmodSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import type { SpoolRequest, SpoolSignal } from './sources/spool.ts';
@@ -12,6 +12,21 @@ import { APP_VERSION } from '../shared/version.ts';
 // 文件队列 spool 保留：daemon 不在跑时 CLI 退回去写文件，它一起来就先处理。
 
 export const socketPath = (home: string): string => join(home, 'antevoro.sock');
+
+// 探测是否已有活着的 daemon 在监听该 unix socket（连接成功即存活，ECONNREFUSED/ENOENT 即不存在）
+export function probeLiveSocket(home: string, timeoutMs = 400): Promise<boolean> {
+  const path = socketPath(home);
+  if (!existsSync(path)) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (alive: boolean) => { if (settled) return; settled = true; clearTimeout(timer); sock.destroy(); resolve(alive); };
+    const sock = connect(path);
+    const timer = setTimeout(() => done(true), timeoutMs);
+    timer.unref?.();
+    sock.on('connect', () => done(true));
+    sock.on('error', () => done(false));
+  });
+}
 
 export interface SocketDeps {
   home: string;
@@ -30,14 +45,37 @@ export class SocketServer {
   private clients = new Set<Socket>();
   private subscribers = new Map<Socket, Set<EventKind> | null>();   // null = 全收
   private unhook: (() => void) | null = null;
+  private ownedIno: number | null = null;
+  private stopped = false;
   constructor(deps: SocketDeps) { this.d = deps; }
 
   start(): void {
+    this.stopped = false;
     const path = socketPath(this.d.home);
-    if (existsSync(path)) rmSync(path, { force: true });   // 上次没清掉的残留；在跑的另一个 daemon 会在 listen 时失败
-    this.server = createServer((sock) => this.serve(sock));
-    this.server.on('error', (e) => this.d.log(`[socket] ${e.message}`));
-    this.server.listen(path, () => { try { chmodSync(path, 0o600); } catch { /* 忽略 */ } this.d.log(`[socket] listening ${path}`); });
+    const listen = (retried: boolean) => {
+      if (this.stopped) return;
+      const srv = createServer((sock) => this.serve(sock));
+      this.server = srv;
+      srv.on('error', (e: NodeJS.ErrnoException) => {
+        if (e.code === 'EADDRINUSE' && !retried) {
+          // 不盲目删现有 socket：先探活，确认为上次崩溃残留才清理重绑，有活实例则拒绝覆盖
+          void probeLiveSocket(this.d.home).then((alive) => {
+            if (this.stopped) return;
+            if (alive) { this.d.log(`[socket] another daemon is already listening on ${path}`); return; }
+            try { rmSync(path, { force: true }); } catch { /* 忽略 */ }
+            listen(true);
+          });
+          return;
+        }
+        this.d.log(`[socket] ${e.message}`);
+      });
+      srv.listen(path, () => {
+        try { chmodSync(path, 0o600); } catch { /* 忽略 */ }
+        try { this.ownedIno = statSync(path).ino; } catch { this.ownedIno = null; }
+        this.d.log(`[socket] listening ${path}`);
+      });
+    };
+    listen(false);
     this.unhook = this.d.events?.on((e) => {
       for (const [sock, kinds] of [...this.subscribers]) {
         if (kinds && !kinds.has(e.kind)) continue;
@@ -47,11 +85,19 @@ export class SocketServer {
   }
 
   stop(): void {
+    this.stopped = true;
     this.unhook?.();
     for (const c of this.clients) c.destroy();
     this.subscribers.clear();
     this.server?.close();
-    try { rmSync(socketPath(this.d.home), { force: true }); } catch { /* 忽略 */ }
+    this.server = null;
+    const path = socketPath(this.d.home);
+    if (this.ownedIno !== null) {
+      try {
+        if (statSync(path).ino === this.ownedIno) rmSync(path, { force: true });
+      } catch { /* 已不存在 */ }
+      this.ownedIno = null;
+    }
   }
 
   get subscriberCount(): number { return this.subscribers.size; }

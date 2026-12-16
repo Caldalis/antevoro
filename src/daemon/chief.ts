@@ -57,6 +57,8 @@ export interface ChiefDeps {
 interface ActiveWake {
   wakeId: string;
   turnId: string | null;
+  activeTurns: Set<string>;
+  pendingTurns: number;
   turnOrigins: Map<string, 'user' | 'self'>;   // 每个 turn 是谁驱动的：唤醒本身按 flags 算，醒着时递进来的按那批原因算
   ctx: ToolContext;
   startedAt: number;
@@ -70,6 +72,7 @@ interface ActiveWake {
   reconnects: number;               // 引擎自上次有进展以来报了几次"连不上、在重试"
   commands: CommandRun[];           // 心智在只读沙箱里自己跑的命令（git log 之类）：回放时对照用
   transcript: WakeTranscript | null;   // 第 0 层：这次唤醒的可核转录（wakes/<id>/transcript.jsonl）
+  interruptTimer?: NodeJS.Timeout;
 }
 
 export interface CommandRun { command: string; cwd: string; exitCode: number | null; output: string | null }
@@ -80,6 +83,7 @@ export class Chief extends EventEmitter {
   threadId: string | null = null;
   private lostThreadId: string | null = null;   // systemError 之后那条线程：它后面的错误消息还要记下来
   private active: ActiveWake | null = null;
+  private threadOp: Promise<void> | null = null;   // 串行化 ensureThread / rotate，避免换线程期间并发唤醒被覆写 threadId
   private pendingRebuilt = false;
   private lastWakeLang: Lang | null = null;
   private meter = new TokenMeter();
@@ -91,13 +95,17 @@ export class Chief extends EventEmitter {
 
   get awake(): boolean { return this.active !== null; }
 
-  // 引擎崩了重拉之后换上新的引擎与手：正在进行的那次唤醒的工具上下文也要换，不然它派的手还在找死掉的那个进程
-  // （第六轮模拟：杀掉引擎后那次唤醒续上了，它派的手却报 app-server not running，白费一次唤醒重派）
+  // 引擎崩了重拉后旧进程的 turn 已彻底消失：先收尾残留的 active 避免 awake 永久假死，再换上新引擎与手
   swap(appServer: AppServer, hands: HandsPort): void {
+    const oldThreadId = this.threadId;
     this.d.appServer = appServer;
     this.d.hands = hands;
-    if (this.active) this.active.ctx.hands = hands;
     this.threadId = null;
+    if (oldThreadId) this.meter.forget(oldThreadId);
+    if (this.active) {
+      this.active.ctx.hands = hands;
+      this.finish('error', 'app-server 崩溃重拉，唤醒中断');
+    }
   }
   get activeWakeId(): string | null { return this.active?.wakeId ?? null; }
 
@@ -123,24 +131,32 @@ export class Chief extends EventEmitter {
   // 启动或恢复线程。工具清单变了就换新线程：工具随线程持久化，旧线程不知道新工具。
   async ensureThread(): Promise<void> {
     this.requireModel();
-    const lang = this.lang();
-    const saved = this.d.store.getChief('thread_id');
-    const savedTools = this.d.store.getChief('tools_hash');
-    const lost = this.d.store.getChief('thread_lost');
-    if (saved && savedTools === this.toolsHash()) {
-      try {
-        await this.d.appServer.threadResume({ threadId: saved, excludeTurns: true, developerInstructions: this.charter(lang), ...this.perms() });
-        this.threadId = saved;
-        this.lastWakeLang = lang;
-        this.d.log(`[chief] resumed thread ${saved}`);
-        return;
-      } catch (e) {
-        this.d.log(`[chief] resume failed, starting fresh: ${e instanceof Error ? e.message : e}`);
-      }
-    } else if (saved) {
-      this.d.log('[chief] tools changed since the thread was started; rotating');
+    if (this.threadOp) {
+      await this.threadOp;
+      if (this.threadId) return;
     }
-    await this.startFresh(saved ? 'resume failed or tools changed' : lost ? `thread systemError：${lost.slice(0, 160)}` : this.d.store.lastWakeTs() ? 'thread record missing' : 'first start');
+    const op = (async () => {
+      const lang = this.lang();
+      const saved = this.d.store.getChief('thread_id');
+      const savedTools = this.d.store.getChief('tools_hash');
+      const lost = this.d.store.getChief('thread_lost');
+      if (saved && savedTools === this.toolsHash()) {
+        try {
+          await this.d.appServer.threadResume({ threadId: saved, excludeTurns: true, developerInstructions: this.charter(lang), ...this.perms() });
+          this.threadId = saved;
+          this.lastWakeLang = lang;
+          this.d.log(`[chief] resumed thread ${saved}`);
+          return;
+        } catch (e) {
+          this.d.log(`[chief] resume failed, starting fresh: ${e instanceof Error ? e.message : e}`);
+        }
+      } else if (saved) {
+        this.d.log('[chief] tools changed since the thread was started; rotating');
+      }
+      await this.startFresh(saved ? 'resume failed or tools changed' : lost ? `thread systemError：${lost.slice(0, 160)}` : this.d.store.lastWakeTs() ? 'thread record missing' : 'first start');
+    })();
+    this.threadOp = op;
+    try { await op; } finally { if (this.threadOp === op) this.threadOp = null; }
   }
 
   // 只读沙箱加凭据禁读：心智自己跑 shell 时也读不到 ~/.ssh、各家 CLI 的令牌、secrets/
@@ -170,6 +186,7 @@ export class Chief extends EventEmitter {
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
   async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; memoryIndex?: MemoryIndex | null; docs?: DocScan | null; pluginLines?: string[]; framing?: string[] }): Promise<string> {
     this.requireModel();
+    if (this.threadOp) await this.threadOp;
     if (!this.threadId) await this.ensureThread();
     const now = new Date();
     const lang = this.lang();
@@ -180,19 +197,30 @@ export class Chief extends EventEmitter {
       : '';
     this.lastWakeLang = lang;
     if (this.active) {
-      // 醒着时递进来的是用户的话：只有这一轮（这个 turn）算用户主动，同一次唤醒里别的 turn 各按各的来源
-      this.active.transcript?.input(input.reasons);
+      // 醒着时递进来的是新消息：标记 pendingTurns 防旧 turn 在 turnStart 期间提前收尾，并重置 asleep 允许新 turn 调工具
+      const target = this.active;
+      target.pendingTurns++;
+      target.ctx.asleep = false;
+      target.transcript?.input(input.reasons);
       const hint = input.flags.userInitiated && this.d.guard.values().userTaskAccess === 'open' ? '\n\n用户任务不设限已开：上面有用户主动说的话，这一轮算用户主动，你可以自己判断要不要派不设限的手（dispatch_hand 的 access=open）。只在默认档做不到、而他要的事确实需要时才用。' : '';
       const text = `${langNotice}## 新消息（你醒着时到的，${localClock(now)}）\n${input.reasons.map((r) => `- ${r}`).join('\n')}${input.framing?.length ? `\n\n## 醒来的现场\n${input.framing.join('\n')}` : ''}`;
-      const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: text + hint, text_elements: [] }] });
-      if (this.active) {
-        if (r.turn.id !== this.active.turnId) this.active.turnId = r.turn.id;
-        this.active.turnOrigins.set(r.turn.id, input.flags.userInitiated ? 'user' : 'self');
+      try {
+        const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: text + hint, text_elements: [] }] });
+        if (this.active === target) {
+          if (r.turn.id !== target.turnId) target.turnId = r.turn.id;
+          target.activeTurns.add(r.turn.id);
+          target.turnOrigins.set(r.turn.id, input.flags.userInitiated ? 'user' : 'self');
+        }
+        this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: target.wakeId, text: `心智醒着时递进去：${input.reasons.join('；')}`, meta: {} });
+        return target.wakeId;
+      } finally {
+        target.pendingTurns = Math.max(0, target.pendingTurns - 1);
+        if (this.active === target && target.activeTurns.size === 0 && target.pendingTurns === 0) {
+          this.finish(target.ctx.asleep ? 'sleep' : 'no_sleep', target.ctx.asleep ? `sleep：${target.sleepWhy ?? ''}` : '没调 sleep 就结束了');
+        }
       }
-      this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: this.active?.wakeId ?? null, text: `心智醒着时递进去：${input.reasons.join('；')}`, meta: {} });
-      return this.active?.wakeId ?? '';
     }
-    const wakeId = `wake-${now.getTime().toString(36)}`;
+    const wakeId = `wake-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const flags: WakeFlags = { ...input.flags, rebuilt: this.pendingRebuilt || input.flags.rebuilt };
     this.pendingRebuilt = false;
     const guard = this.d.guard.values();
@@ -211,16 +239,21 @@ export class Chief extends EventEmitter {
     writeFileSync(join(dir, 'digest.md'), digest);
     const transcript = new WakeTranscript(this.d.wakesDir, wakeId);
     transcript.start({ reasons: input.reasons, flags: flags as unknown as Record<string, unknown> });
-    this.active = { wakeId, turnId: null, turnOrigins: new Map(), ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [], transcript };
+    const current: ActiveWake = { wakeId, turnId: null, activeTurns: new Set(), pendingTurns: 1, turnOrigins: new Map(), ctx, startedAt: now.getTime(), flags, tokens: 0, lastMessage: null, sleepUntil: null, sleepWhy: null, lastActivityAt: now.getTime(), lastError: null, reconnects: 0, commands: [], transcript };
+    this.active = current;
     try {
       const r = await this.d.appServer.turnStart({ threadId: this.threadId!, input: [{ type: 'text', text: langNotice + digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
-      this.active.turnId = r.turn.id;
-      this.active.turnOrigins.set(r.turn.id, flags.userInitiated ? 'user' : 'self');
+      if (this.active !== current) return wakeId;
+      current.turnId = r.turn.id;
+      current.activeTurns.add(r.turn.id);
+      current.pendingTurns = Math.max(0, current.pendingTurns - 1);
+      current.turnOrigins.set(r.turn.id, flags.userInitiated ? 'user' : 'self');
       this.d.store.setWakeTurn(wakeId, this.threadId!, r.turn.id, this.toolsHash());
       this.d.log(`[chief] wake ${wakeId} turn ${r.turn.id}: ${input.reasons.join('；').slice(0, 120)}`);
       this.emit('started', { wakeId, reasons: input.reasons, flags });
     } catch (e) {
-      this.finish('error', `turn/start 失败：${e instanceof Error ? e.message : e}`);
+      current.pendingTurns = Math.max(0, current.pendingTurns - 1);
+      if (this.active === current) this.finish('error', `turn/start 失败：${e instanceof Error ? e.message : e}`);
       throw e;
     }
     return wakeId;
@@ -230,20 +263,29 @@ export class Chief extends EventEmitter {
 
   async onToolCall(params: DynamicToolCallParams) {
     if (params.threadId !== this.threadId) return null;
-    if (!this.active) {
+    const active = this.active;
+    if (!active) {
       return { contentItems: [{ type: 'inputText' as const, text: JSON.stringify({ ok: false, rejected: '没有进行中的唤醒' }) }], success: true };
     }
-    this.active.lastActivityAt = Date.now();
-    // 这个工具调用跑在哪个 turn 上由引擎给：唤醒里的 turn 各算各的来源，工具自己声明不了
-    this.active.ctx.turnId = params.turnId;
-    this.active.ctx.turnOrigin = this.active.turnOrigins.get(params.turnId) ?? 'self';
-    const response = await dispatchToolCall(params, this.active.ctx);
+    active.lastActivityAt = Date.now();
+    // 每次工具调用独立绑定 turnId 与 turnOrigin，避免多 turn 并发异步调用时互相覆盖共享 ctx
+    const baseCtx = active.ctx;
+    const callCtx: ToolContext = {
+      ...baseCtx,
+      turnId: params.turnId,
+      turnOrigin: active.turnOrigins.get(params.turnId) ?? 'self',
+      get toolCallCount() { return baseCtx.toolCallCount; },
+      set toolCallCount(v: number) { baseCtx.toolCallCount = v; },
+      get asleep() { return baseCtx.asleep; },
+      set asleep(v: boolean) { baseCtx.asleep = v; },
+    };
+    const response = await dispatchToolCall(params, callCtx);
     try {
       const item = response.contentItems.find((x) => x.type === 'inputText');
       const text = item && item.type === 'inputText' ? item.text : '';
       let outcome = 'accepted';
       try { const parsed = JSON.parse(text) as { ok?: boolean }; if (parsed.ok === false) outcome = 'rejected'; } catch { /* 非 JSON 就按 accepted */ }
-      this.active.transcript?.tool(params.tool, params.arguments ?? null, outcome, text);
+      active.transcript?.tool(params.tool, params.arguments ?? null, outcome, text);
     } catch { /* 转录不能影响唤醒 */ }
     return response;
   }
@@ -280,10 +322,24 @@ export class Chief extends EventEmitter {
       }
     }
     if (method === 'turn/completed') {
+      const a = this.active;
+      if (!a) return;
+      const completedId = typeof params.turn?.id === 'string' ? params.turn.id : null;
       const status = params.turn?.status;
       const err = params.turn?.error?.message;
-      if (status === 'completed') this.finish(this.active?.ctx.asleep ? 'sleep' : 'no_sleep', this.active?.ctx.asleep ? `sleep：${this.active.sleepWhy ?? ''}` : '没调 sleep 就结束了');
-      else this.finish('error', `turn ${status}${err ? `：${err}` : ''}${this.active?.lastError ? `；最后的错误：${this.active.lastError}` : ''}`);
+      if (status !== 'completed') {
+        this.finish('error', `turn ${status}${err ? `：${err}` : ''}${a.lastError ? `；最后的错误：${a.lastError}` : ''}`);
+        return;
+      }
+      if (completedId) {
+        if (a.activeTurns.size > 0 && !a.activeTurns.has(completedId)) return;
+        a.activeTurns.delete(completedId);
+      } else {
+        a.activeTurns.clear();
+      }
+      // 醒着时若已注入新 turn（或正在等待 turnStart 返回），等全部活跃 turn 结束再收尾
+      if (a.activeTurns.size > 0 || a.pendingTurns > 0) return;
+      this.finish(a.ctx.asleep ? 'sleep' : 'no_sleep', a.ctx.asleep ? `sleep：${a.sleepWhy ?? ''}` : '没调 sleep 就结束了');
     }
     // 线程坏了（2026-10-30 实测：网关把自己返回过的 content:null 的 reasoning 条目当非法输入，整条线程从此每次 400）：
     // 线程只是缓存，真相在库里。立刻换新线程，摘要标 rebuilt；这次唤醒按出错收尾，它带着的原因由身体放回队里几秒后补（D74）
@@ -302,6 +358,7 @@ export class Chief extends EventEmitter {
   private finish(endedWith: 'sleep' | 'no_sleep' | 'error', outcome: string): void {
     const a = this.active;
     if (!a) return;
+    if (a.interruptTimer) clearTimeout(a.interruptTimer);
     this.active = null;
     const now = new Date();
     a.transcript?.end(endedWith, outcome);
@@ -339,15 +396,41 @@ export class Chief extends EventEmitter {
   }
 
   async rotate(why: string): Promise<void> {
-    if (this.active) { this.d.log('[chief] rotate skipped: awake'); return; }
-    try { await this.startFresh(why); } catch (e) { this.d.log(`[chief] rotate failed: ${e instanceof Error ? e.message : e}`); }
+    if (this.active || this.threadOp) { this.d.log('[chief] rotate skipped: busy'); return; }
+    const op = (async () => {
+      if (this.active) return;
+      try { await this.startFresh(why); } catch (e) { this.d.log(`[chief] rotate failed: ${e instanceof Error ? e.message : e}`); }
+    })();
+    this.threadOp = op;
+    try { await op; } finally { if (this.threadOp === op) this.threadOp = null; }
   }
 
   async interrupt(why: string): Promise<void> {
-    if (!this.active?.turnId || !this.threadId) return;
-    this.d.log(`[chief] interrupting wake ${this.active.wakeId}: ${why}`);
-    this.active.lastError = `被打断：${why}`;
-    try { await this.d.appServer.turnInterrupt(this.threadId, this.active.turnId); } catch { /* 可能已结束 */ }
+    const a = this.active;
+    if (!a) return;
+    this.d.log(`[chief] interrupting wake ${a.wakeId}: ${why}`);
+    a.lastError = `被打断：${why}`;
+    const turns = a.activeTurns.size ? [...a.activeTurns] : (a.turnId ? [a.turnId] : []);
+    if (!turns.length || !this.threadId) {
+      this.finish('error', `被打断：${why}`);
+      return;
+    }
+    let anyOk = false;
+    for (const tid of turns) {
+      try { await this.d.appServer.turnInterrupt(this.threadId, tid); anyOk = true; } catch { /* 可能已结束或引擎已换 */ }
+    }
+    if (this.active !== a) return;
+    if (!anyOk) {
+      this.finish('error', `turn interrupted；最后的错误：被打断：${why}`);
+      return;
+    }
+    // 兜底：若对端接受 interrupt 却不发 turn/completed，10 秒后强制收尾避免永久死锁
+    if (!a.interruptTimer) {
+      a.interruptTimer = setTimeout(() => {
+        if (this.active === a) this.finish('error', `turn interrupted；最后的错误：被打断：${why}`);
+      }, 10_000);
+      a.interruptTimer.unref?.();
+    }
   }
 
   // 机器睡了一觉：睡着的时间不算心智的超时与卡死（2026-10-31 实测：整理在 03:39 起跑，Mac 22:53 就睡了，7 次都被看门狗按"8 分钟没进展"打断）
