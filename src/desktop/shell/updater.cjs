@@ -99,7 +99,11 @@ function compareVersions(a, b) {
 function isPrivateHost(host) {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
   if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
-  if (h === '::1' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('::ffff:')) return true;
+  if (h.includes(':')) {
+    if (h === '::' || h === '::1' || h.startsWith('::ffff:')) return true;
+    const first = h.split(':')[0];
+    return /^f[cd][0-9a-f]{2}$/.test(first) || /^fe[89ab][0-9a-f]$/.test(first);
+  }
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
   if (!ipv4) return false;
   const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
@@ -360,6 +364,9 @@ function createUpdater(opts) {
   /** @type {Promise<UpdateState> | null} */
   let activeCheck = null;
   let activeCheckManual = false;
+  /** @type {AbortController | null} */
+  let checkAbort = null;
+  let checkSeq = 0;
   /** @type {Promise<UpdateState> | null} */
   let activeDownload = null;
   /** @type {AbortController | null} */
@@ -368,6 +375,13 @@ function createUpdater(opts) {
   let initialTimer = null;
   /** @type {NodeJS.Timeout | null} */
   let intervalTimer = null;
+
+  function cancelCheck() {
+    checkSeq++;
+    if (checkAbort) { checkAbort.abort(); checkAbort = null; }
+    activeCheck = null;
+    activeCheckManual = false;
+  }
 
   /** @returns {UpdateState} */
   const snapshot = () => ({ ...state, release: state.release ? { ...state.release } : null, bannerVisible: computeBannerVisible(state) });
@@ -399,7 +413,7 @@ function createUpdater(opts) {
   /** @param {{ manual?: boolean }} [params] @returns {Promise<UpdateState>} */
   async function check(params = {}) {
     const manual = !!params.manual;
-    if (state.status === 'downloading' || state.status === 'verifying') return snapshot();
+    if (activeDownload || state.status === 'downloading' || state.status === 'verifying') return snapshot();
     if (activeCheck) {
       if (manual && !activeCheckManual) {
         activeCheckManual = true;
@@ -410,6 +424,8 @@ function createUpdater(opts) {
 
     const prevStatus = state.status;
     const prevRelease = state.release;
+    const seq = ++checkSeq;
+    const isStale = () => seq !== checkSeq || !!activeDownload || state.status === 'downloading' || state.status === 'verifying';
     activeCheckManual = manual;
     if (manual || state.status === 'idle') {
       update({ status: 'checking', errorCode: null, errorDetail: null, errorPhase: null });
@@ -417,7 +433,9 @@ function createUpdater(opts) {
 
     const job = (async () => {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), requestTimeoutMs);
+      checkAbort = controller;
+      let timedOut = false;
+      const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, requestTimeoutMs);
       timeout.unref?.();
       try {
         const res = await fetchSafe(fetchImpl, apiUrl, {
@@ -426,6 +444,7 @@ function createUpdater(opts) {
           allowLocalhost,
           requireGitHubInitial: true,
         });
+        if (isStale()) return snapshot();
         if (res.status === 404) {
           if (activeCheckManual) update({ status: 'up-to-date', checkedAt: new Date().toISOString(), release: null, errorCode: null, errorDetail: null, errorPhase: null });
           else update({ status: prevStatus === 'checking' ? 'idle' : prevStatus });
@@ -443,6 +462,7 @@ function createUpdater(opts) {
         }
 
         const payload = await res.json();
+        if (isStale()) return snapshot();
         const checkedAt = new Date().toISOString();
         const tag = typeof payload?.tag_name === 'string' ? payload.tag_name : '';
         const cmp = compareVersions(tag, state.currentVersion);
@@ -479,6 +499,7 @@ function createUpdater(opts) {
         });
         return snapshot();
       } catch (e) {
+        if (isStale() || (!timedOut && controller.signal.aborted)) return snapshot();
         const code = /** @type {any} */ (e)?.code === 'invalid_url' ? 'invalid_url' : 'network';
         const detail = e instanceof Error ? e.message : String(e);
         if (activeCheckManual) {
@@ -489,8 +510,11 @@ function createUpdater(opts) {
         return snapshot();
       } finally {
         clearTimeout(timeout);
-        activeCheck = null;
-        activeCheckManual = false;
+        if (checkAbort === controller) checkAbort = null;
+        if (activeCheck === job) {
+          activeCheck = null;
+          activeCheckManual = false;
+        }
       }
     })();
 
@@ -551,6 +575,7 @@ function createUpdater(opts) {
       return snapshot();
     }
 
+    cancelCheck();
     const controller = new AbortController();
     downloadAbort = controller;
 
@@ -809,6 +834,7 @@ function createUpdater(opts) {
 
   function stop() {
     clearTimers();
+    cancelCheck();
     if (downloadAbort) downloadAbort.abort();
   }
 
