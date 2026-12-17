@@ -203,7 +203,8 @@ export class Inbox implements InboxPort {
     // L4 自治：这类能力在这个目标上已被用户升到 L4，范围内的 R1 动作不问就做，做完报告（§5.2）；范围外照常端给用户，条目上写明为什么没自动做
     const autoLand = this.d.autoLand;
     const mode = this.d.guard.values().trustMode;
-    const bypass = mode === 'bypass' && input.type === 'decide' && !!prepared && !!capability && !!autoLand && !this.d.halted?.();
+    const irreversibleSend = prepared?.recipe.kind === 'plugin.action' && prepared.recipe.effect === 'send' && !prepared.recipe.reversible;
+    const bypass = mode === 'bypass' && input.type === 'decide' && !!prepared && !!capability && !!autoLand && !this.d.halted?.() && !irreversibleSend;
     const l4 = mode === 'auto' && input.type === 'decide' && capability && rLevel === 'R1' && levelFor(this.d.store, goalId, capability, this.d.guard.values(), now).level === 'L4' && !!autoLand && !this.d.halted?.();
     const inScope = l4 && prepared ? withinScope(scopeFor(this.d.store, goalId, capability!), prepared.recipe, prepared.recipe.kind === 'fs.apply' ? [...prepared.recipe.modified, ...prepared.recipe.created, ...prepared.recipe.deleted] : changedFiles(handId ? this.d.store.getHand(handId)?.changes : null)) : null;
     if (l4 && inScope && !inScope.ok) {
@@ -227,6 +228,14 @@ export class Inbox implements InboxPort {
       badges.push(BADGE_BYPASS);
       this.d.store.updateItem(id, { badges: [...badges] });
       const r = await autoLand!(this.d.store.getItem(id)!, now.toISOString(), 'bypass');
+      if (!r.ok && !r.queued) {
+        const cur = this.d.store.getItem(id);
+        if (cur?.badges.includes(BADGE_BYPASS)) {
+          const cleaned = cur.badges.filter((b) => b !== BADGE_BYPASS);
+          this.d.store.updateItem(id, { badges: cleaned });
+          badges.splice(0, badges.length, ...cleaned);
+        }
+      }
       this.reportBypass(id, input.title.trim(), goalId, capability!, r, now);
       this.renderBadge();
       return { ok: true as const, itemId: id, nudge, badges, auto_landed: r.ok && !r.queued, ...(r.queued ? { queued: true } : {}), detail: r.detail };

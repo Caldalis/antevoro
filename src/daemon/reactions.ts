@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Store } from '../store/repo.ts';
 import { localTime } from '../shared/time.ts';
 import type { SignalBus } from './bus.ts';
@@ -25,6 +26,29 @@ export interface ReactOutcome { itemId: string; title: string; reaction: string;
 
 const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
+const activeItemLocks = new WeakMap<Store, Set<string>>();
+const heldItemLocks = new AsyncLocalStorage<Map<Store, Set<string>>>();
+const ITEM_BUSY = '这条正在处理中，请勿重复操作';
+
+// 单条目并发互斥锁：按 Store 隔离，防止双击或并发请求重复触发不可逆副作用；同一异步调用链重入直接放行
+async function withItemLock<T>(store: Store, itemId: string, fn: () => Promise<T>): Promise<{ busy: true } | { busy: false; value: T }> {
+  const held = heldItemLocks.getStore();
+  if (held?.get(store)?.has(itemId)) return { busy: false, value: await fn() };
+  let set = activeItemLocks.get(store);
+  if (!set) { set = new Set(); activeItemLocks.set(store, set); }
+  if (set.has(itemId)) return { busy: true };
+  set.add(itemId);
+  const nextHeld = new Map<Store, Set<string>>();
+  if (held) for (const [s, ids] of held) nextHeld.set(s, new Set(ids));
+  const owned = nextHeld.get(store) ?? new Set<string>();
+  owned.add(itemId);
+  nextHeld.set(store, owned);
+  try {
+    return { busy: false, value: await heldItemLocks.run(nextHeld, fn) };
+  } finally {
+    set.delete(itemId);
+  }
+}
 
 // refresh：落地前把手的改动跟上已经前进的目标分支并重跑验证（refresh.ts，D72）；没接上就按老样子直接试快进
 export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; addWorkspace?: (dir: string) => { ok: boolean; detail: string }; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention; refresh?: (item: InboxItem) => Promise<RefreshOutcome>; regrant?: (handId: string, grants: HandGrant[]) => Promise<{ ok: boolean; detail: string }> }
@@ -34,19 +58,27 @@ export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Pro
   const now = new Date().toISOString();
   const out: ReactOutcome[] = [];
   for (const p of req.picks) {
-    const item = store.getItem(p.itemId);
-    if (item?.type === 'question') p.reaction = toPick(item.options ?? [], p.reaction);
-    const base = { itemId: p.itemId, title: item?.title ?? '', reaction: p.reaction };
-    if (!item) { out.push({ ...base, ok: false, detail: '条目不存在' }); continue; }
-    if (!OPEN.includes(item.status)) { out.push({ ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` }); continue; }
-    if (!allowedReaction(item.type, p.reaction, item.options?.length ?? 0)) { out.push({ ...base, ok: false, detail: `这类条目（${item.type}）不接受 ${p.reaction}` }); continue; }
-    if (item.rLevel === 'R3' && p.reaction === 'Y') { out.push({ ...base, ok: false, detail: 'R3 需要单独确认：antevoro confirm <序号>，看完配方、改动和对手意见再 Y 一次' }); continue; }
-    if (item.type === 'decide' && p.reaction === 'Y' && deps.halted?.()) { out.push({ ...base, ok: false, detail: HALT_DENIAL }); continue; }
-    const r = await applyOne(deps, item, p, now);
-    out.push({ ...base, ...r });
-    // 成功和失败都记：用户点了 Y 但落不了地（main 前进了、worktree 不干净），正是心智该知道的事
-    store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户对「${item.title.slice(0, 80)}」（${item.type}）反应 ${p.reaction}${p.text ? `：${p.text}` : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: p.reaction, type: item.type, itemId: item.id, goalId: item.goalId, handId: item.handId, ok: r.ok } });
-    if (r.ok) noteReactionDelay(store, item.id);
+    const locked = await withItemLock(store, p.itemId, async (): Promise<ReactOutcome> => {
+      const item = store.getItem(p.itemId);
+      if (item?.type === 'question') p.reaction = toPick(item.options ?? [], p.reaction);
+      const base = { itemId: p.itemId, title: item?.title ?? '', reaction: p.reaction };
+      if (!item) return { ...base, ok: false, detail: '条目不存在' };
+      if (!OPEN.includes(item.status)) return { ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` };
+      if (!allowedReaction(item.type, p.reaction, item.options?.length ?? 0)) return { ...base, ok: false, detail: `这类条目（${item.type}）不接受 ${p.reaction}` };
+      if (item.rLevel === 'R3' && p.reaction === 'Y') return { ...base, ok: false, detail: 'R3 需要单独确认：antevoro confirm <序号>，看完配方、改动和对手意见再 Y 一次' };
+      if (item.type === 'decide' && p.reaction === 'Y' && deps.halted?.()) return { ...base, ok: false, detail: HALT_DENIAL };
+      const r = await applyOne(deps, item, p, now);
+      // 成功和失败都记：用户点了 Y 但落不了地（main 前进了、worktree 不干净），正是心智该知道的事
+      store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户对「${item.title.slice(0, 80)}」（${item.type}）反应 ${p.reaction}${p.text ? `：${p.text}` : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: p.reaction, type: item.type, itemId: item.id, goalId: item.goalId, handId: item.handId, ok: r.ok } });
+      if (r.ok) noteReactionDelay(store, item.id);
+      return { ...base, ...r };
+    });
+    if (locked.busy) {
+      const cur = store.getItem(p.itemId);
+      out.push({ itemId: p.itemId, title: cur?.title ?? '', reaction: p.reaction, ok: false, detail: ITEM_BUSY });
+    } else {
+      out.push(locked.value);
+    }
   }
   if (req.note.trim()) {
     store.appendEpisode({ ts: now, kind: 'reaction', refId: null, text: `用户的时机反馈：${req.note.trim()}`, meta: { note: req.note.trim() } });
@@ -65,45 +97,68 @@ export async function applyReactions(deps: ReactionDeps, req: ReactRequest): Pro
 // R3 的单独确认（§8.3 confirm）：CLI 已打印配方、改动与对手意见并再读了一次 Y；这里只认 R3 且对手通过的条目
 export async function applyConfirm(deps: ReactionDeps, req: ConfirmRequest): Promise<ReactOutcome> {
   const { store, bus } = deps;
-  const now = new Date().toISOString();
-  const item = store.getItem(req.itemId);
-  const base = { itemId: req.itemId, title: item?.title ?? '', reaction: 'Y' };
-  if (!item) return { ...base, ok: false, detail: '条目不存在' };
-  if (!OPEN.includes(item.status)) return { ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` };
-  if (item.type !== 'decide' || item.rLevel !== 'R3') return { ...base, ok: false, detail: '只有 R3 的决定走 confirm；其余用 react' };
-  if (item.adversary?.verdict !== 'approve') return { ...base, ok: false, detail: '这条没有对手复核通过的记录，不能执行' };
-  if (deps.halted?.()) return { ...base, ok: false, detail: HALT_DENIAL };
-  // 桌面操作（agent）走闲时接管：confirm … now 现在就跑；用户在电脑前、或离开了但屏幕锁着之类，就排队；用户不在又没什么拦着，直接跑、盯着人
-  if (parseRecipe(item.landing)?.kind === 'agent' && deps.takeover) {
-    if (req.now) { const r = await deps.takeover.runNow(item, new Date(), 'now'); return { ...base, ...r }; }
-    const hold = deps.attention?.() !== 'away' ? '你在电脑前' : deps.takeover.holdReason();
-    if (hold) {
-      // 点头是此刻的事：反应延迟现在记；不叫醒心智（还没有结果），执行完由接管层发 user.reacted
-      const detail = deps.takeover.enqueue(item, new Date(), hold);
-      noteReactionDelay(store, item.id);
-      return { ...base, ok: true, detail };
+  const locked = await withItemLock(store, req.itemId, async (): Promise<ReactOutcome> => {
+    const now = new Date().toISOString();
+    let item = store.getItem(req.itemId);
+    const base = { itemId: req.itemId, title: item?.title ?? '', reaction: 'Y' };
+    if (!item) return { ...base, ok: false, detail: '条目不存在' };
+    if (!OPEN.includes(item.status)) return { ...base, ok: false, detail: `已经处理过（${item.reaction ?? item.status}）` };
+    if (item.type !== 'decide' || item.rLevel !== 'R3') return { ...base, ok: false, detail: '只有 R3 的决定走 confirm；其余用 react' };
+    if (item.adversary?.verdict !== 'approve') return { ...base, ok: false, detail: '这条没有对手复核通过的记录，不能执行' };
+    if (deps.halted?.()) return { ...base, ok: false, detail: HALT_DENIAL };
+    if (item.badges.includes(BADGE_BYPASS)) {
+      const badges = item.badges.filter((b) => b !== BADGE_BYPASS);
+      store.updateItem(item.id, { badges });
+      item = { ...item, badges };
     }
-    const r = await deps.takeover.runNow(item, new Date(), 'away');
+    // 桌面操作（agent）走闲时接管：confirm … now 现在就跑；用户在电脑前、或离开了但屏幕锁着之类，就排队；用户不在又没什么拦着，直接跑、盯着人
+    if (parseRecipe(item.landing)?.kind === 'agent' && deps.takeover) {
+      if (req.now) { const r = await deps.takeover.runNow(item, new Date(), 'now'); return { ...base, ...r }; }
+      const hold = deps.attention?.() !== 'away' ? '你在电脑前' : deps.takeover.holdReason();
+      if (hold) {
+        // 点头是此刻的事：反应延迟现在记；不叫醒心智（还没有结果），执行完由接管层发 user.reacted
+        const detail = deps.takeover.enqueue(item, new Date(), hold);
+        noteReactionDelay(store, item.id);
+        return { ...base, ok: true, detail };
+      }
+      const r = await deps.takeover.runNow(item, new Date(), 'away');
+      return { ...base, ...r };
+    }
+    const r = await landConfirmed(deps, item, now, 'confirm');
+    bus.emit({ id: `confirm-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `confirm「${item.title.slice(0, 40)}」${r.ok ? '' : `（${r.detail}）`}`, salience: 2 });
     return { ...base, ...r };
+  });
+  if (locked.busy) {
+    const cur = store.getItem(req.itemId);
+    return { itemId: req.itemId, title: cur?.title ?? '', reaction: 'Y', ok: false, detail: ITEM_BUSY };
   }
-  const r = await landConfirmed(deps, item, now, 'confirm');
-  bus.emit({ id: `confirm-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `confirm「${item.title.slice(0, 40)}」${r.ok ? '' : `（${r.detail}）`}`, salience: 2 });
-  return { ...base, ...r };
+  return locked.value;
 }
 
 // confirm 过的条目真正执行：confirm 当场、confirm … now、或用户离开后由接管层来
 export async function landConfirmed(deps: ReactionDeps, item: InboxItem, now: string, how: 'confirm' | 'now' | 'takeover'): Promise<{ ok: boolean; detail: string }> {
   const { store } = deps;
-  // 落地不问排进闲时队列的桌面操作，到点才由接管层来跑：这一刻权限模式已不是落地不问，就没有人点过头，留给用户
-  const viaBypass = item.badges.includes(BADGE_BYPASS);
-  if (viaBypass && deps.guard.values().trustMode !== 'bypass') {
-    store.updateItem(item.id, { badges: item.badges.filter((b) => b !== BADGE_BYPASS) });
-    return { ok: false, detail: '权限模式已经不是落地不问，这条没有人点过头，没有执行；留在收件箱等你决定' };
-  }
-  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now, viaBypass ? 'bypass' : 'user');
-  if (r.ok) { noteReactionDelay(store, item.id); if (viaBypass) store.updateItem(item.id, { reaction: 'auto' }); }
-  store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `${viaBypass ? '落地不问，没有人点头，自动执行了' : '用户单独确认了'} R3「${item.title.slice(0, 80)}」${how === 'takeover' ? '，用户离开后执行' : how === 'now' ? '并要求现在就跑' : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: item.type, itemId: item.id, goalId: item.goalId, ok: r.ok, how } });
-  return r;
+  const locked = await withItemLock(store, item.id, async () => {
+    const cur = store.getItem(item.id);
+    if (cur && !OPEN.includes(cur.status)) return { ok: false, detail: `已经处理过（${cur.reaction ?? cur.status}）` };
+    // 仅在闲时接管自动执行且带「落地不问」徽章时按 bypass 判定；用户亲手 confirm / confirm now 始终按 user 授权
+    const viaBypass = how === 'takeover' && item.badges.includes(BADGE_BYPASS);
+    if (viaBypass && deps.guard.values().trustMode !== 'bypass') {
+      store.updateItem(item.id, { badges: item.badges.filter((b) => b !== BADGE_BYPASS) });
+      return { ok: false, detail: '权限模式已经不是落地不问，这条没有人点过头，没有执行；留在收件箱等你决定' };
+    }
+    let target = item;
+    if (!viaBypass && target.badges.includes(BADGE_BYPASS)) {
+      const badges = target.badges.filter((b) => b !== BADGE_BYPASS);
+      store.updateItem(target.id, { badges });
+      target = { ...target, badges };
+    }
+    const r = await applyOne(deps, target, { itemId: target.id, reaction: 'Y' }, now, viaBypass ? 'bypass' : 'user');
+    if (r.ok) { noteReactionDelay(store, target.id); if (viaBypass) store.updateItem(target.id, { reaction: 'auto' }); }
+    store.appendEpisode({ ts: now, kind: 'reaction', refId: target.id, text: `${viaBypass ? '落地不问，没有人点头，自动执行了' : '用户单独确认了'} R3「${target.title.slice(0, 80)}」${how === 'takeover' ? '，用户离开后执行' : how === 'now' ? '并要求现在就跑' : ''}。${r.ok ? r.detail : `没有执行成功：${r.detail}`}`, meta: { reaction: 'confirm', type: target.type, itemId: target.id, goalId: target.goalId, ok: r.ok, how } });
+    return r;
+  });
+  return locked.busy ? { ok: false, detail: ITEM_BUSY } : locked.value;
 }
 
 // nod：这一下是谁点的头。user 是用户的 Y 或 confirm，点头就是授权（D73）；auto 是 L4 的自动落地，没有人点头，等级必须本来就够
@@ -239,17 +294,22 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
 
 // L4 自治：daemon 替用户 Y。走和 Y 一样的路，反应记 'auto'
 export async function landItem(deps: ReactionDeps, item: InboxItem, now: string, nod: 'auto' | 'bypass' = 'auto'): Promise<{ ok: boolean; detail: string; queued?: boolean }> {
-  if (deps.halted?.()) return { ok: false, detail: HALT_DENIAL };
-  // 落地不问也不抢键鼠：桌面操作和 confirm 走同一条闲时接管，你在电脑前就排队，离开后才动手
-  if (nod === 'bypass' && deps.takeover && parseRecipe(item.landing)?.kind === 'agent') {
-    const hold = deps.attention?.() !== 'away' ? '你在电脑前' : deps.takeover.holdReason();
-    if (hold) return { ok: true, queued: true, detail: deps.takeover.enqueue(item, new Date(now), hold) };
-    return deps.takeover.runNow(item, new Date(now), 'away');
-  }
-  const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now, nod);
-  if (r.ok) deps.store.updateItem(item.id, { reaction: 'auto' });
-  deps.store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `${nod === 'bypass' ? '落地不问，自动落地' : 'L4 自动落地'}「${item.title.slice(0, 80)}」：${r.ok ? r.detail : `没有成功：${r.detail}`}`, meta: { reaction: 'auto', itemId: item.id, goalId: item.goalId, ok: r.ok } });
-  return r;
+  const locked = await withItemLock(deps.store, item.id, async () => {
+    if (deps.halted?.()) return { ok: false, detail: HALT_DENIAL };
+    const cur = deps.store.getItem(item.id);
+    if (cur && !OPEN.includes(cur.status)) return { ok: false, detail: `已经处理过（${cur.reaction ?? cur.status}）` };
+    // 落地不问也不抢键鼠：桌面操作和 confirm 走同一条闲时接管，你在电脑前就排队，离开后才动手
+    if (nod === 'bypass' && deps.takeover && parseRecipe(item.landing)?.kind === 'agent') {
+      const hold = deps.attention?.() !== 'away' ? '你在电脑前' : deps.takeover.holdReason();
+      if (hold) return { ok: true, queued: true, detail: deps.takeover.enqueue(item, new Date(now), hold) };
+      return deps.takeover.runNow(item, new Date(now), 'away');
+    }
+    const r = await applyOne(deps, item, { itemId: item.id, reaction: 'Y' }, now, nod);
+    if (r.ok) deps.store.updateItem(item.id, { reaction: 'auto' });
+    deps.store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `${nod === 'bypass' ? '落地不问，自动落地' : 'L4 自动落地'}「${item.title.slice(0, 80)}」：${r.ok ? r.detail : `没有成功：${r.detail}`}`, meta: { reaction: 'auto', itemId: item.id, goalId: item.goalId, ok: r.ok } });
+    return r;
+  });
+  return locked.busy ? { ok: false, detail: ITEM_BUSY } : locked.value;
 }
 
 // 用户直接改目标账本（product-design §5.3 "你随时可以手动调"）：权威、归档、改状态
@@ -315,28 +375,33 @@ export function applyGuardSet(deps: ReactionDeps, req: GuardSetRequest): { ok: b
 // 用户撤销一次已落地的决定（§7.3 撤销表）：拨回、战绩 +undo、权威降一级、进经历、叫醒心智
 export async function applyUndo(deps: ReactionDeps, req: UndoRequest): Promise<{ ok: boolean; itemId: string | null; title: string; detail: string }> {
   const { store, bus } = deps;
-  const now = new Date().toISOString();
-  const item = req.itemId ? store.getItem(req.itemId) : latestLanded(store);
-  if (!item) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
-  if (!['Y', 'auto'].includes(item.reaction ?? '')) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过' };
-  if (!item.undo) {
-    const parsed = parseRecipe(item.landing);
-    const what = parsed ? `${item.rLevel ?? 'R3'}：${describeRecipe(parsed)}` : item.type;
-    return { ok: false, itemId: item.id, title: item.title, detail: `这次落地没有撤销（${what}）。要撤更早的一次，用 antevoro undo <序号>` };
-  }
-  if (item.undoneAt) return { ok: false, itemId: item.id, title: item.title, detail: `已经在 ${localTime(item.undoneAt)} 撤销过了` };
-  const u = parseUndo(item.undo);
-  if (!u) return { ok: false, itemId: item.id, title: item.title, detail: '撤销说明读不出来' };
-  const r = await executeUndo(u, deps.executors);
-  store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户撤销了「${item.title.slice(0, 80)}」的落地${req.note ? `：${req.note}` : ''}。${r.ok ? r.detail : `没有撤销成功：${r.why}`}`, meta: { reaction: 'undo', itemId: item.id, goalId: item.goalId, ok: r.ok, note: req.note } });
-  if (!r.ok) return { ok: false, itemId: item.id, title: item.title, detail: r.why };
-  store.updateItem(item.id, { undoneAt: now });
-  bumpRecord(store, item.goalId, 'undo', now);
-  const notes = downgrade(store, item.goalId, item.capability, `用户撤销了「${item.title.slice(0, 40)}」`, now);
-  if ('repo' in u) deps.onLanded?.(u.repo);
-  if (u.kind === 'fs.restore') deps.onLanded?.(u.dir);
-  bus.emit({ id: `undo-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `撤销「${item.title.slice(0, 40)}」：${r.detail}${req.note ? `；用户说：${req.note}` : ''}${notes.length ? `；权威降级 ${notes.join('，')}` : ''}`, salience: 3 });
-  return { ok: true, itemId: item.id, title: item.title, detail: `${r.detail}${notes.length ? `；权威降级：${notes.join('，')}（${DOWNGRADE_MEANS}）` : ''}` };
+  const candidate = req.itemId ? store.getItem(req.itemId) : latestLanded(store);
+  if (!candidate) return { ok: false, itemId: req.itemId ?? null, title: '', detail: req.itemId ? '条目不存在' : '没有可撤销的落地' };
+  const locked = await withItemLock(store, candidate.id, async () => {
+    const now = new Date().toISOString();
+    const item = store.getItem(candidate.id);
+    if (!item) return { ok: false, itemId: candidate.id, title: candidate.title, detail: '条目不存在' };
+    if (!['Y', 'auto'].includes(item.reaction ?? '')) return { ok: false, itemId: item.id, title: item.title, detail: '这条没有落地过' };
+    if (!item.undo) {
+      const parsed = parseRecipe(item.landing);
+      const what = parsed ? `${item.rLevel ?? 'R3'}：${describeRecipe(parsed)}` : item.type;
+      return { ok: false, itemId: item.id, title: item.title, detail: `这次落地没有撤销（${what}）。要撤更早的一次，用 antevoro undo <序号>` };
+    }
+    if (item.undoneAt) return { ok: false, itemId: item.id, title: item.title, detail: `已经在 ${localTime(item.undoneAt)} 撤销过了` };
+    const u = parseUndo(item.undo);
+    if (!u) return { ok: false, itemId: item.id, title: item.title, detail: '撤销说明读不出来' };
+    const r = await executeUndo(u, deps.executors);
+    store.appendEpisode({ ts: now, kind: 'reaction', refId: item.id, text: `用户撤销了「${item.title.slice(0, 80)}」的落地${req.note ? `：${req.note}` : ''}。${r.ok ? r.detail : `没有撤销成功：${r.why}`}`, meta: { reaction: 'undo', itemId: item.id, goalId: item.goalId, ok: r.ok, note: req.note } });
+    if (!r.ok) return { ok: false, itemId: item.id, title: item.title, detail: r.why };
+    store.updateItem(item.id, { undoneAt: now });
+    bumpRecord(store, item.goalId, 'undo', now);
+    const notes = downgrade(store, item.goalId, item.capability, `用户撤销了「${item.title.slice(0, 40)}」`, now);
+    if ('repo' in u) deps.onLanded?.(u.repo);
+    if (u.kind === 'fs.restore') deps.onLanded?.(u.dir);
+    bus.emit({ id: `undo-${req.id}`, ts: now, source: 'user', type: 'user.reacted', summary: `撤销「${item.title.slice(0, 40)}」：${r.detail}${req.note ? `；用户说：${req.note}` : ''}${notes.length ? `；权威降级 ${notes.join('，')}` : ''}`, salience: 3 });
+    return { ok: true, itemId: item.id, title: item.title, detail: `${r.detail}${notes.length ? `；权威降级：${notes.join('，')}（${DOWNGRADE_MEANS}）` : ''}` };
+  });
+  return locked.busy ? { ok: false, itemId: candidate.id, title: candidate.title, detail: ITEM_BUSY } : locked.value;
 }
 
 // 最近一次落地，不管有没有撤销：没有撤销的（R3）也要如实告诉用户，不能悄悄跳过去撤更早的

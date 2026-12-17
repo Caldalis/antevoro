@@ -36,7 +36,7 @@ interface Entry { itemId: string; at: string }
 
 export class Takeover {
   private d: TakeoverDeps;
-  private running: { itemId: string; startedAt: number } | null = null;
+  private running: { itemId: string; startedAt: number; mode: 'now' | 'away' } | null = null;
   private awayAt: number | null = null;    // 这一拍起注意状态连续 away；满 TAKEOVER_AFTER_MS 才动手
   private lastBlocked: string | null = null;
   constructor(deps: TakeoverDeps) { this.d = deps; }
@@ -45,7 +45,7 @@ export class Takeover {
     try { const raw = this.d.store.getChief(QUEUE_KEY); const v = raw ? (JSON.parse(raw) as Entry[]) : []; return Array.isArray(v) ? v : []; } catch { return []; }
   }
   private save(q: Entry[]): void { this.d.store.setChief(QUEUE_KEY, q.length ? JSON.stringify(q) : null); }
-  get current(): { itemId: string; startedAt: number } | null { return this.running; }
+  get current(): { itemId: string; startedAt: number; mode: 'now' | 'away' } | null { return this.running; }
 
   // confirm 了但现在不动手（用户在电脑前，或离开了但屏幕锁着、前台全屏）：进队列、条目带「等你离开」
   enqueue(item: InboxItem, now: Date, why = '你在电脑前'): string {
@@ -115,7 +115,11 @@ export class Takeover {
     if (!away) this.awayAt = null;
     else if (this.awayAt === null) this.awayAt = now.getTime();
     if (this.running) {
-      if (!away) void this.d.gui.stopAll(`用户回来了（注意状态 ${this.d.attention()}${this.d.asleep() ? '，机器睡了' : ''}）`);
+      if (this.running.mode === 'away' && !away) {
+        void this.d.gui.stopAll(`用户回来了（注意状态 ${this.d.attention()}${this.d.asleep() ? '，机器睡了' : ''}）`);
+      } else if (this.running.mode === 'now' && this.d.asleep()) {
+        void this.d.gui.stopAll('机器睡了');
+      }
       return;
     }
     if (!live.length || !away || this.d.halted() || this.d.gui.busy || now.getTime() - this.awayAt! < (this.d.afterMs ?? TAKEOVER_AFTER_MS)) return;
@@ -138,7 +142,7 @@ export class Takeover {
   private async run(item: InboxItem, now: Date, mode: 'now' | 'away'): Promise<{ ok: boolean; detail: string }> {
     const recipe = parseRecipe(item.landing);
     const immediate = mode === 'now';
-    this.running = { itemId: item.id, startedAt: now.getTime() };
+    this.running = { itemId: item.id, startedAt: now.getTime(), mode };
     this.save(this.queue().filter((e) => e.itemId !== item.id));
     this.d.store.updateItem(item.id, { badges: [...item.badges.filter((b) => !TRANSIENT.includes(b)), BADGE_RUNNING] });
     this.d.events?.emit('gui', { phase: 'starting', itemId: item.id, title: item.title, app: recipe?.kind === 'agent' ? recipe.appName : null, mode });
