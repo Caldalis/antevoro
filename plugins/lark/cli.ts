@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { localClock, humanMs } from '../../src/shared/time.ts';
+import { localTime, localClock, humanMs } from '../../src/shared/time.ts';
 
 // lark-cli 的薄封装和输出解析（飞书插件用）。输出形状不锁：找第一个像列表的数组，逐条取能取到的字段
 
@@ -63,12 +63,28 @@ export function findList(data: unknown, like: (x: Record<string, unknown>) => bo
 // 时间字段的几种长相：{timestamp 秒, date 全天, timezone}、ISO 字符串、秒数字
 function pickTime(v: unknown): { iso: string; allDay: boolean } | null {
   if (!v) return null;
-  if (typeof v === 'string') { const d = new Date(/^\d{10}$/.test(v) ? Number(v) * 1000 : v); return Number.isNaN(d.getTime()) ? null : { iso: d.toISOString(), allDay: /^\d{4}-\d{2}-\d{2}$/.test(v) }; }
-  if (typeof v === 'number') return { iso: new Date(v > 1e12 ? v : v * 1000).toISOString(), allDay: false };
+  if (typeof v === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) {
+      const d = new Date(`${v}T00:00:00`);
+      return Number.isNaN(d.getTime()) ? null : { iso: d.toISOString(), allDay: true };
+    }
+    const d = new Date(/^\d{10}$/.test(v) ? Number(v) * 1000 : v);
+    return Number.isNaN(d.getTime()) ? null : { iso: d.toISOString(), allDay: false };
+  }
+  if (typeof v === 'number') {
+    const d = new Date(v > 1e12 ? v : v * 1000);
+    return Number.isNaN(d.getTime()) ? null : { iso: d.toISOString(), allDay: false };
+  }
   if (typeof v === 'object') {
     const o = v as Record<string, unknown>;
-    if (str(o.timestamp)) return { iso: new Date(Number(o.timestamp) * 1000).toISOString(), allDay: false };
-    if (str(o.date)) return { iso: new Date(`${o.date}T00:00:00`).toISOString(), allDay: true };
+    if (str(o.timestamp)) {
+      const d = new Date(Number(o.timestamp) * 1000);
+      return Number.isNaN(d.getTime()) ? null : { iso: d.toISOString(), allDay: false };
+    }
+    if (str(o.date)) {
+      const d = new Date(`${o.date}T00:00:00`);
+      return Number.isNaN(d.getTime()) ? null : { iso: d.toISOString(), allDay: true };
+    }
     if (str(o.iso) ?? str(o.datetime)) return pickTime(str(o.iso) ?? str(o.datetime));
   }
   return null;
@@ -83,7 +99,11 @@ export function isoLocal(d: Date): string {
 }
 
 export function describeWhen(e: CalendarEvent, now: Date): string {
-  if (e.allDay) return `${e.startAt.slice(0, 10) === now.toISOString().slice(0, 10) ? '今天' : e.startAt.slice(5, 10)} 全天`;
+  if (e.allDay) {
+    const day = localTime(e.startAt).slice(0, 10);
+    const today = localTime(now).slice(0, 10);
+    return `${day === today ? '今天' : day.slice(5)} 全天`;
+  }
   const ms = new Date(e.startAt).getTime() - now.getTime();
   return `${localClock(e.startAt)}（${ms >= 0 ? `${humanMs(ms)}后` : `${humanMs(-ms)}前开始`}）`;
 }
