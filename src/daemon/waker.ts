@@ -80,7 +80,8 @@ export class Waker {
 
   // 机器睡醒：之前的出错多半是它睡着了，退避作废。用户解除停止：停着期间排着的立刻补
   release(why: 'woke' | 'resumed'): void {
-    if (why === 'woke') { this.outage.reset(); this.deferredUntil = 0; this.persistPause(); }
+    this.deferredUntil = 0;
+    if (why === 'woke') { this.outage.reset(); this.persistPause(); }
     this.pending.releaseAll();
   }
 
@@ -266,8 +267,11 @@ export class Waker {
     const summary = wakeId ? summarizeWake(store, wakeId, this.d.lang?.() ?? 'en') : { did: [], said: null, items: [] };
     if (endedWith !== 'error' || /用户紧急停止/.test(outcome)) {
       this.pending.settle({ ok: true }, now);
-      // 这次醒成了，说明模型连得上：之前出错排着队的不用等退避走完，下一拍就补
-      if (endedWith !== 'error' && this.pending.releaseRetries()) this.d.soon(1000);
+      // 这次醒成了，说明模型连得上：清掉旧推迟窗口，之前出错排着队的下一拍就补
+      if (endedWith !== 'error') {
+        this.deferredUntil = 0;
+        if (this.pending.releaseRetries()) this.d.soon(1000);
+      }
       const w = wakeId ? store.getWake(wakeId) : null;
       this.tells.finished(endedWith === 'error' ? { state: 'failed', wakeId, error: outcome, retryAt: null, did: summary.did } : { state: 'done', wakeId: wakeId ?? '', seconds: Math.round((w?.durationMs ?? 0) / 1000), ...summary });
       return null;

@@ -236,7 +236,7 @@ export class Perception {
       case 'sleep': {
         this.state.asleep = true; this.state.lastSleepAt = ts;
         this.segment = null; this.state.frontSince = null;
-        this.d.bus.emit({ id: `sleep-${Date.now()}`, ts, source: 'perception', type: 'system.sleep', summary: '电脑睡了', salience: 1 });
+        this.d.bus.emit({ id: `sleep-${Date.now()}-${this.seq++}`, ts, source: 'perception', type: 'system.sleep', summary: '电脑睡了', salience: 1 });
         this.flush(true);
         return;
       }
@@ -244,7 +244,7 @@ export class Perception {
         const asleepMs = this.state.lastSleepAt ? Math.max(0, new Date(ts).getTime() - new Date(this.state.lastSleepAt).getTime()) : 0;
         this.state.asleep = false; this.state.lastWakeAt = ts;
         this.state.frontSince = null;
-        this.d.bus.emit({ id: `wake-${Date.now()}`, ts, source: 'perception', type: 'system.wake', summary: `电脑醒了${asleepMs ? `，睡了 ${Math.round(asleepMs / 60_000)} 分钟` : ''}`, salience: 1 });
+        this.d.bus.emit({ id: `wake-${Date.now()}-${this.seq++}`, ts, source: 'perception', type: 'system.wake', summary: `电脑醒了${asleepMs ? `，睡了 ${Math.round(asleepMs / 60_000)} 分钟` : ''}`, salience: 1 });
         this.d.store.insertAttention({ ts, state: 'gap', source: 'wake', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
         this.d.onWake?.(asleepMs);
         return;
@@ -383,7 +383,7 @@ export class Perception {
     const asleepMs = t.sleep && t.wake > t.sleep ? (t.wake - t.sleep) * 1000 : 0;
     const ts = now.toISOString();
     this.state.lastWakeAt = ts;
-    this.d.bus.emit({ id: `wake-${Date.now()}`, ts, source: 'perception', type: 'system.wake', summary: `电脑醒了${asleepMs ? `，睡了 ${Math.round(asleepMs / 60_000)} 分钟` : ''}（sysctl）`, salience: 1 });
+    this.d.bus.emit({ id: `wake-${Date.now()}-${this.seq++}`, ts, source: 'perception', type: 'system.wake', summary: `电脑醒了${asleepMs ? `，睡了 ${Math.round(asleepMs / 60_000)} 分钟` : ''}（sysctl）`, salience: 1 });
     this.d.store.insertAttention({ ts, state: 'gap', source: 'wake', inboxReadAt: null, nudgeTier: null, nudgeItemId: null, reactedAfterMs: null });
     this.d.onWake?.(asleepMs);
   }

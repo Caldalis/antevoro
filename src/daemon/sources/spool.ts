@@ -9,6 +9,7 @@ import type { Salience, Signal } from '../../shared/types.ts';
 const SOURCES: ReadonlyArray<Signal['source']> = [
   'clock', 'fs', 'git', 'ci', 'user', 'hand', 'codex', 'perception', 'script', 'system',
 ];
+let spoolSigSeq = 0;
 
 export type SpoolSignal = Pick<Signal, 'source' | 'type' | 'summary' | 'salience'> & { key?: string };
 
@@ -182,7 +183,7 @@ function toSignal(raw: unknown, file: string): Signal | null {
   const sal = Number(r.salience);
   if (![0, 1, 2, 3].includes(sal)) return null;
   return {
-    id: `spool-${file.replace(/\.json$/, '')}`,
+    id: `spool-${file.replace(/\.json$/, '')}-${Date.now().toString(36)}-${spoolSigSeq++}`,
     ts: new Date().toISOString(),
     source: r.source as Signal['source'],
     type: r.type,
