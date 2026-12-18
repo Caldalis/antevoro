@@ -20,7 +20,7 @@ import { BOOTSTRAP_TRIGGER_ID, CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIG
 // 主循环只管把这一拍到期的原因交过来；这里永不调模型，只决定此刻叫不叫、叫不醒的排到什么时候。
 
 type WakeInput = Parameters<Chief['wake']>[0];
-export type WakeContext = Omit<WakeInput, 'reasons' | 'flags' | 'guardCtx' | 'terminalAttached' | 'framing'>;
+export type WakeContext = Omit<WakeInput, 'reasons' | 'flags' | 'guardCtx' | 'terminalAttached' | 'framing' | 'onAccepted'>;
 export interface WakerChief { readonly awake: boolean; wake(input: WakeInput): Promise<string> }
 
 export interface WakerDeps {
@@ -228,15 +228,23 @@ export class Waker {
         const attached = this.tells.expecting(said);
         // 现场先取完再入 flying / bound，避免 framing 等待期间正在进行的唤醒结束而误吞这批新原因
         const framing = await this.d.framing(batch.triggers, now, !!(flags.heartbeat || flags.cruise)).catch((e: unknown) => { this.d.log(`[daemon] framing failed: ${e instanceof Error ? e.message : e}`); return []; });
-        try {
+        const wasAwake = chief.awake;
+        let accepted = false;
+        const commit = () => {
+          if (accepted) return;
+          accepted = true;
           this.pending.fly(batch, now);
           this.tells.carried(said);
-          await chief.wake({ ...this.d.context(flags, now), reasons: attached ? [...batch.reasons, TELL_WAITING] : batch.reasons, flags, guardCtx, terminalAttached: attached, ...(framing.length ? { framing } : {}) });
+        };
+        try {
+          if (!wasAwake) commit();
+          await chief.wake({ ...this.d.context(flags, now), reasons: attached ? [...batch.reasons, TELL_WAITING] : batch.reasons, flags, guardCtx, terminalAttached: attached, ...(framing.length ? { framing } : {}), onAccepted: commit });
+          commit();
         } catch (e) {
           const msg = e instanceof Error ? e.message : String(e);
           this.d.log(`[daemon] wake failed: ${msg}`);
-          // 递进醒着的那次时出的错：这批没送到，放回去一分钟后再试。新唤醒起到一半出的错已经由 ended 收过尾；连唤醒都没起来（线程建不了）的在这里收
-          if (chief.awake) this.defer(batch, `递进心智正在进行的唤醒时出错：${msg.slice(0, 80)}`, now.getTime() + 60_000, now);
+          // 递进醒着的那次时出的错（含旧唤醒同时收尾）：这批没送到，放回去一分钟后再试。新唤醒起到一半出的错已经由 ended 收过尾；连唤醒都没起来（线程建不了）的在这里收
+          if (chief.awake || (wasAwake && !accepted)) this.defer(batch, `递进心智正在进行的唤醒时出错：${msg.slice(0, 80)}`, now.getTime() + 60_000, now);
           else if (this.pending.inFlight().length) this.ended(null, 'error', `唤醒没起来：${msg}`, false);
         }
       }
