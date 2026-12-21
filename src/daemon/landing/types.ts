@@ -67,6 +67,67 @@ export function defaultRLevel(r: Recipe): RLevel {
 export const R_RANK: Record<RLevel, number> = { R1: 1, R2: 2, R3: 3 };
 export const maxR = (a: RLevel, b: RLevel): RLevel => (R_RANK[a] >= R_RANK[b] ? a : b);
 
+const PLUGIN_PARAM_HEAD = ['to', 'cc', 'bcc', 'recipient', 'recipients', 'chat', 'chat_id', 'user_id', 'channel', 'subject', 'title'];
+const PLUGIN_PARAM_TAIL = ['body', 'text', 'content', 'message', 'html'];
+
+function pluginParamRank(key: string, value: unknown): [number, number] {
+  const k = key.toLowerCase();
+  const hi = PLUGIN_PARAM_HEAD.indexOf(k);
+  if (hi >= 0) return [0, hi];
+  const ti = PLUGIN_PARAM_TAIL.indexOf(k);
+  if (ti >= 0) return [3, ti];
+  const isLong = typeof value === 'string' ? (value.length > 120 || /[\r\n]/.test(value)) : (value !== null && typeof value === 'object');
+  return [isLong ? 2 : 1, 0];
+}
+
+// 收件人、主题等关键字段排在正文前面，避免摘要或长正文把目标信息挤出视野
+function orderPluginParams(params: Record<string, unknown>): Array<[string, unknown]> {
+  return Object.entries(params)
+    .map((entry, idx) => ({ entry, idx, rank: pluginParamRank(entry[0], entry[1]) }))
+    .sort((a, b) => a.rank[0] - b.rank[0] || a.rank[1] - b.rank[1] || a.idx - b.idx)
+    .map((x) => x.entry);
+}
+
+export function formatPluginParams(params: Record<string, unknown>, lang: Lang = 'en'): string {
+  const entries = orderPluginParams(params);
+  if (!entries.length) return lang === 'zh' ? '（无参数）' : '(no parameters)';
+  const indent = (s: string) => s.split('\n').map((l) => (l ? `  ${l}` : '')).join('\n');
+  return entries.map(([rawKey, value]) => {
+    const key = rawKey.replace(/\r/g, '\\r').replace(/\n/g, '\\n');
+    if (typeof value === 'string') {
+      if (value === '' || value.trim() === '') return `${key}: ${JSON.stringify(value)}`;
+      const text = value.replace(/\r\n/g, '\n').replace(/\r/g, '\\r');
+      if (text.includes('\n')) return `${key}:\n${indent(text)}`;
+      return `${key}: ${text}`;
+    }
+    if (value !== null && typeof value === 'object') {
+      const json = JSON.stringify(value, null, 2);
+      if (json.includes('\n')) return `${key}:\n${indent(json)}`;
+      return `${key}: ${json}`;
+    }
+    return `${key}: ${JSON.stringify(value) ?? 'undefined'}`;
+  }).join('\n');
+}
+
+export function formatPluginAction(r: PluginActionRecipe, lang: Lang = 'en'): string {
+  const zh = lang === 'zh';
+  const head = zh
+    ? `插件：${r.plugin}.${r.op}${r.about ? `（${r.about}）` : ''}`
+    : `Plugin: ${r.plugin}.${r.op}${r.about ? ` (${r.about})` : ''}`;
+  const undoNote = zh
+    ? (r.effect === 'send' && !r.reversible ? '发出去收不回，没有撤销' : r.reversible ? '可撤销' : '无撤销')
+    : (r.effect === 'send' && !r.reversible ? 'Irreversible once sent' : r.reversible ? 'Reversible' : 'No undo');
+  return [head, `${zh ? '撤销：' : 'Undo: '}${undoNote}`, formatPluginParams(r.params, lang)].join('\n');
+}
+
+function previewPluginParams(params: Record<string, unknown>, lang: Lang, cap = 500): string {
+  const full = formatPluginParams(params, lang);
+  if (full.length <= cap) return full;
+  const code = full.charCodeAt(cap - 1);
+  const end = code >= 0xd800 && code <= 0xdbff ? cap - 1 : cap;
+  return `${full.slice(0, end)} …`;
+}
+
 export function describeRecipe(r: Recipe, lang: Lang = 'en'): string {
   if (lang === 'zh') {
     switch (r.kind) {
@@ -77,7 +138,11 @@ export function describeRecipe(r: Recipe, lang: Lang = 'en'): string {
       case 'http': return `${r.method} ${r.url}${r.body ? `\n请求体：${r.body.slice(0, 500)}` : ''}；无撤销`;
       case 'fs.apply': return `把副本里的改动搬回 ${r.to}：改 ${r.modified.length}、新增 ${r.created.length}、删 ${r.deleted.length} 个文件（${[...r.modified, ...r.created, ...r.deleted].slice(0, 8).join('、')}${r.modified.length + r.created.length + r.deleted.length > 8 ? ' …' : ''}）`;
       case 'lark.send': return `以机器人身份发飞书消息给 ${r.toName}（${r.toKind === 'user' ? '私聊' : '群'} ${r.to}）：\n${r.text.slice(0, 500)}${r.text.length > 500 ? ' …' : ''}`;
-      case 'plugin.action': return `用插件 ${r.plugin} 做 ${r.op}（${r.about}）：${JSON.stringify(r.params).slice(0, 500)}${JSON.stringify(r.params).length > 500 ? ' …' : ''}${r.effect === 'send' && !r.reversible ? '\n发出去收不回，没有撤销' : r.reversible ? '\n可撤销' : ''}`;
+      case 'plugin.action': {
+        const body = previewPluginParams(r.params, 'zh');
+        const sep = body.includes('\n') ? '\n' : '';
+        return `用插件 ${r.plugin} 做 ${r.op}${r.about ? `（${r.about}）` : ''}：${sep}${body}${r.effect === 'send' && !r.reversible ? '\n发出去收不回，没有撤销' : r.reversible ? '\n可撤销' : ''}`;
+      }
       case 'agent': return `在 ${r.appName}（${r.app}）里经辅助功能做：${r.task}\n后置条件：界面上出现${r.expectRole ? ` ${r.expectRole}` : ''}含「${r.expect}」的元素；最多 ${r.maxSteps} 步、${r.timeoutSec} 秒；无撤销`;
       case 'goal.patch': return `改目标 ${r.goalId}：${JSON.stringify(r.patch)}`;
       case 'guard.set': return `改守卫 ${r.key} = ${JSON.stringify(r.value)}`;
@@ -97,7 +162,11 @@ export function describeRecipe(r: Recipe, lang: Lang = 'en'): string {
       return `Apply copy changes to ${r.to}: ${r.modified.length} modified, ${r.created.length} created, ${r.deleted.length} deleted (${list}${total > 8 ? ' …' : ''})`;
     }
     case 'lark.send': return `Send Lark message as bot to ${r.toName} (${r.toKind === 'user' ? 'DM' : 'chat'} ${r.to}):\n${r.text.slice(0, 500)}${r.text.length > 500 ? ' …' : ''}`;
-    case 'plugin.action': return `Run plugin ${r.plugin}.${r.op} (${r.about}): ${JSON.stringify(r.params).slice(0, 500)}${JSON.stringify(r.params).length > 500 ? ' …' : ''}${r.effect === 'send' && !r.reversible ? '\nIrreversible once sent' : r.reversible ? '\nReversible' : ''}`;
+    case 'plugin.action': {
+      const body = previewPluginParams(r.params, 'en');
+      const sep = body.includes('\n') ? '\n' : ' ';
+      return `Run plugin ${r.plugin}.${r.op}${r.about ? ` (${r.about})` : ''}:${sep}${body}${r.effect === 'send' && !r.reversible ? '\nIrreversible once sent' : r.reversible ? '\nReversible' : ''}`;
+    }
     case 'agent': return `In ${r.appName} (${r.app}) via Accessibility: ${r.task}\nPostcondition: ${r.expectRole ? `${r.expectRole} ` : ''}element containing "${r.expect}"; max ${r.maxSteps} steps, ${r.timeoutSec}s; irreversible`;
     case 'goal.patch': return `Update goal ${r.goalId}: ${JSON.stringify(r.patch)}`;
     case 'guard.set': return `Update guardrail ${r.key} = ${JSON.stringify(r.value)}`;

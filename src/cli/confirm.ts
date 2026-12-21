@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import type { InboxItem } from '../shared/types.ts';
 import type { Lang } from '../shared/lang.ts';
-import { parseRecipe, describeRecipe, pushPreview } from '../daemon/landing/index.ts';
+import { parseRecipe, describeRecipe, pushPreview, formatPluginAction } from '../daemon/landing/index.ts';
 
 // R3 的单独确认（architecture-v3 §8.3 confirm）：打印配方、改动或正文、对手意见与理由，再读一次 Y 才执行。不接受批量。
 
@@ -17,6 +17,7 @@ export function renderConfirm(item: InboxItem, lang: Lang = 'en'): string {
   if (r?.kind === 'shell') L.push(zh ? '## 命令' : '## Command', `cwd: ${r.cwd}`, `$ ${r.cmd}`, r.undoCmd ? `${zh ? '撤销' : 'Undo'}: $ ${r.undoCmd}` : (zh ? '没有撤销命令' : 'No undo command'), '');
   if (r?.kind === 'http') L.push(zh ? '## 请求' : '## Request', `${r.method} ${r.url}`, r.body ?? (zh ? '（无请求体）' : '(no body)'), '');
   if (r?.kind === 'lark.send') L.push(zh ? '## 消息' : '## Message', `${zh ? '收件人：' : 'To: '}${r.toName} (${r.to})`, r.text, '');
+  if (r?.kind === 'plugin.action') L.push(zh ? '## 插件动作' : '## Plugin action', formatPluginAction(r, lang), '');
   if (r?.kind === 'agent') {
     L.push(
       zh ? '## 桌面操作' : '## Desktop operation',

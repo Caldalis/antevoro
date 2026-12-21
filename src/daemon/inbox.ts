@@ -7,7 +7,7 @@ import type { InboxItem, Attention, Nudge, Capability, RLevel, Level } from '../
 import type { Lang } from '../shared/lang.ts';
 import { BADGE_BYPASS } from '../shared/types.ts';
 import { assessRisk } from './risk.ts';
-import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, validateAgent, pushPreview, parseRecipe, describeRecipe, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
+import { validateBranchDelete, validatePush, validateShell, validateHttp, validateLarkSend, validateAgent, pushPreview, parseRecipe, describeRecipe, formatPluginParams, recipeCapability, defaultRLevel, type Recipe, type LarkRunner } from './landing/index.ts';
 import { describeVerification, verificationBadge } from './verify.ts';
 import { bumpRecord, levelFor, levelNeeded, levelRank, downgrade, consecutiveAccepts } from './record.ts';
 import type { Workspace } from './workspace.ts';
@@ -393,7 +393,7 @@ export class Inbox implements InboxPort {
       const recipe: Recipe = { kind: 'plugin.action', plugin, op, about: decl.about, effect: decl.effect, reversible: decl.reversible, params };
       const rLevel = defaultRLevel(recipe);
       const tail = rLevel === 'R3' ? '\nR3：要你单独 confirm，批量 Y 不执行；发出去收不回，没有撤销；哪怕开着「落地不问」也只会等你点头' : rLevel === 'R2' ? '\n可撤销：antevoro undo' : '\n不改世界（如存草稿），没有可撤的东西也无所谓';
-      return { ok: true, prepared: { recipe, rLevel, capability: 'messaging', badges: [rLevel, `插件 ${info.label}`], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, tail].join('\n').trim(), evidence: { intent, diff: JSON.stringify(params).slice(0, 2000), verification: null, cwd: null } } };
+      return { ok: true, prepared: { recipe, rLevel, capability: 'messaging', badges: [rLevel, `插件 ${info.label}`], detail: [input.detail ?? '', '', `落地：${describeRecipe(recipe)}`, tail].join('\n').trim(), evidence: { intent, diff: formatPluginParams(params), verification: null, cwd: null } } };
     }
     return { ok: false, why: `不认识的 action ${String((a as { kind: string }).kind)}` };
   }

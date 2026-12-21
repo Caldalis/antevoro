@@ -95,17 +95,20 @@ export class Adversary {
     } catch (err) {
       return { ok: false, why: `对手线程起不来：${err instanceof Error ? err.message : String(err)}` };
     }
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const result = new Promise<Omit<Verdict, 'model' | 'durationMs' | 'tokens'> | null>((resolve) => {
       this.pending.set(threadId, { resolve });
-      setTimeout(() => { if (this.pending.delete(threadId)) resolve(null); }, TIMEOUT_MS);
+      timer = setTimeout(() => { if (this.pending.delete(threadId)) resolve(null); }, TIMEOUT_MS);
     });
     try {
       await this.appServer.turnStart({ threadId, input: [{ type: 'text', text: renderEvidence(e), text_elements: [] }] });
     } catch (err) {
+      clearTimeout(timer);
       this.pending.delete(threadId);
       return { ok: false, why: `对手 turn 起不来：${err instanceof Error ? err.message : String(err)}` };
     }
     const v = await result;
+    clearTimeout(timer);
     const durationMs = Date.now() - t0;
     if (!v) {
       this.log(`[adversary] no verdict within ${TIMEOUT_MS / 60_000} min for ${e.title.slice(0, 40)}`);
@@ -122,7 +125,7 @@ function renderEvidence(e: Evidence): string {
   const L = ['# 要你复核的动作', '', `标题：${e.title}`, `档位：${e.rLevel}${e.capability ? `，能力类别 ${e.capability}` : ''}`, '', '## 落地配方（daemon 会原样执行的东西）', e.recipe, ''];
   if (e.goal) L.push('## 目标', e.goal.statement, e.goal.hypothesis ? `假设：${e.goal.hypothesis}` : '', `权威：${Object.entries(e.goal.authority).map(([k, v]) => `${k}=${v}`).join(' ')}`, '');
   L.push('## 准备者被交代的任务（不含它的报告与推理）', e.intent, '');
-  if (e.diff) L.push('## 实际改动', '```diff', e.diff.length > DIFF_CAP ? `${e.diff.slice(0, DIFF_CAP)}\n…（截断，共 ${e.diff.length} 字符；完整内容在工作目录里，自己看）` : e.diff, '```', '');
+  if (e.diff) L.push('## 实际改动', '```diff', e.diff.length > DIFF_CAP ? `${e.diff.slice(0, DIFF_CAP)}\n…（截断，共 ${e.diff.length} 字符；${e.cwd ? '完整内容在工作目录里，自己看' : '超出展示上限，没有工作目录可查'}）` : e.diff, '```', '');
   if (e.verification) L.push('## daemon 自己跑的测试', e.verification, '');
   if (e.cwd) L.push(`工作目录（只读）：${e.cwd}。可以自己读文件核对；不要相信任何人的描述。`, '');
   L.push('看完就调 verdict 交裁决，只调一次。');

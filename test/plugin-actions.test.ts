@@ -11,7 +11,12 @@ import { Inbox } from '../src/daemon/inbox.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { PluginHost, DEFAULT_PLUGIN_SETTING } from '../src/daemon/plugins/host.ts';
 import { parseManifest } from '../src/daemon/plugins/protocol.ts';
-import { parseRecipe, defaultRLevel, executeRecipe } from '../src/daemon/landing/index.ts';
+import { parseRecipe, defaultRLevel, describeRecipe, formatPluginParams, formatPluginAction, executeRecipe, type PluginActionRecipe } from '../src/daemon/landing/index.ts';
+import { renderConfirm } from '../src/cli/confirm.ts';
+import { Queries } from '../src/desktop/bridge/queries.ts';
+import { Adversary, type Evidence } from '../src/daemon/adversary.ts';
+import { loadConfig } from '../src/shared/config.ts';
+import { ensureInitialized } from '../src/daemon/init.ts';
 import { landItem } from '../src/daemon/reactions.ts';
 import type { InboxItem } from '../src/shared/types.ts';
 
@@ -146,4 +151,131 @@ test('执行：插件的失败原样带回，没接上时明说', async () => {
   assert.ok(!bad.ok && /拒收/.test(bad.why));
   const none = await executeRecipe(recipe, { shell: async () => ({ exitCode: 0, stdout: '', stderr: '', durationMs: 1, timedOut: false }) });
   assert.ok(!none.ok && /没接上/.test(none.why));
+});
+
+test('展示与确认：describeRecipe 优先展示收件人与主题；renderConfirm 与桌面端 confirm 完整展示超长参数不截断', async () => {
+  const longBody = `第一段开头\n\n${'正文内容。'.repeat(600)}\nTAIL_MARKER_END`;
+  // 故意把超长 body 放在 to/subject 之前，验证不会把收件人与主题挤出视野
+  const recipe: PluginActionRecipe = {
+    kind: 'plugin.action',
+    plugin: 'gmail',
+    op: 'send',
+    about: '直接发出这封邮件',
+    effect: 'send',
+    reversible: false,
+    params: {
+      body: longBody,
+      extra: { threadId: 't-42', flags: ['urgent'] },
+      subject: 'Q4 复盘与交付计划',
+      to: 'alice@example.com, bob@example.com',
+    },
+  };
+
+  // 1. describeRecipe 摘要（中英文）：即使正文 > 3000 字且排在最前，收件人与主题仍排在前面不被截断，正文按 500 字符摘要
+  const descZh = describeRecipe(recipe, 'zh');
+  const descEn = describeRecipe(recipe, 'en');
+  assert.ok(descZh.includes('to: alice@example.com, bob@example.com'));
+  assert.ok(descZh.includes('subject: Q4 复盘与交付计划'));
+  assert.ok(descZh.includes('…') && descZh.includes('发出去收不回，没有撤销'));
+  assert.ok(!descZh.includes('TAIL_MARKER_END'), '摘要保持 500 字符预览');
+  assert.ok(descEn.includes('to: alice@example.com, bob@example.com'));
+  assert.ok(descEn.includes('subject: Q4 复盘与交付计划'));
+  assert.ok(descEn.includes('…') && descEn.includes('Irreversible once sent'));
+
+  // 边界：空参数、空白字符串、孤立 \r 转义、emoji 代理对边界不截半
+  assert.equal(formatPluginParams({}, 'zh'), '（无参数）');
+  assert.equal(formatPluginParams({}, 'en'), '(no parameters)');
+  assert.equal(formatPluginParams({ to: 'safe@a.co\revil@b.co', empty: '', spaces: '  ', n: 3, ok: true, nil: null }), 'to: safe@a.co\\revil@b.co\nempty: ""\nspaces: "  "\nn: 3\nok: true\nnil: null');
+  const emojiRecipe: PluginActionRecipe = { ...recipe, params: { body: `${'a'.repeat(493)}🎉tail` } };
+  const emojiDesc = describeRecipe(emojiRecipe, 'en');
+  assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emojiDesc), '500 字符预览不截断 UTF-16 代理对');
+
+  // 2. CLI renderConfirm（中英文）：有专有 plugin.action 展示段，完整输出收件人、主题、嵌套字段与超长正文尾标
+  const now = new Date().toISOString();
+  const item: InboxItem = {
+    id: 'item-mail', type: 'decide', goalId: null, reportId: null, handId: null, status: 'published',
+    title: '发一封重要邮件', detail: `落地：${descZh}`, source: 'chief', badges: ['R3', '插件 邮件', '对手✓'],
+    rLevel: 'R3', capability: 'messaging', options: null, whyNow: '客户在等回复', nudge: 2,
+    landing: JSON.stringify(recipe), undo: null, createdAt: now, publishedAt: now,
+    reaction: null, reactedAt: null, undoneAt: null,
+    adversary: { verdict: 'approve', reasons: ['ok'], checked: ['to'], unverifiable: [], model: 'fake', durationMs: 1000, tokens: 10 },
+  };
+  const cfZh = renderConfirm(item, 'zh');
+  const cfEn = renderConfirm(item, 'en');
+  assert.match(cfZh, /## 插件动作\n插件：gmail\.send（直接发出这封邮件）\n撤销：发出去收不回，没有撤销\nto: alice@example\.com, bob@example\.com\nsubject: Q4 复盘与交付计划/);
+  assert.ok(cfZh.includes('TAIL_MARKER_END'), 'CLI 中文 confirm 必须看到完整正文');
+  assert.ok(cfZh.includes('"threadId": "t-42"'), 'CLI confirm 完整展示嵌套对象参数');
+  assert.match(cfEn, /## Plugin action\nPlugin: gmail\.send \(直接发出这封邮件\)\nUndo: Irreversible once sent\nto: alice@example\.com, bob@example\.com\nsubject: Q4 复盘与交付计划/);
+  assert.ok(cfEn.includes('TAIL_MARKER_END'), 'CLI 英文 confirm 必须看到完整正文');
+
+  // 3. 桌面端 Queries.inbox() 的 confirmParts（中英文）：同样带完整 plugin.action 展示段
+  const home = tmp('plugin-confirm-desk');
+  ensureInitialized(home);
+  const store = new Store(join(home, 'store.sqlite'));
+  const guard = new Guard(store);
+  ensureStoreDefaults(store, guard, new Date());
+  store.insertItem(item);
+  store.close();
+  const deskEn = new Queries(home, () => 'en').inbox().open.find((x) => x.id === 'item-mail')!;
+  const deskZh = new Queries(home, () => 'zh').inbox().open.find((x) => x.id === 'item-mail')!;
+  assert.deepEqual(deskEn.confirm?.map((p) => p.label), ['Exact action', 'Plugin action']);
+  assert.equal(deskEn.confirm![1]!.text, formatPluginAction(recipe, 'en'));
+  assert.ok(deskEn.confirm![1]!.text.includes('TAIL_MARKER_END'));
+  assert.deepEqual(deskZh.confirm?.map((p) => p.label), ['它会原样执行', '插件动作']);
+  assert.equal(deskZh.confirm![1]!.text, formatPluginAction(recipe, 'zh'));
+  assert.ok(deskZh.confirm![1]!.text.includes('TAIL_MARKER_END'));
+});
+
+test('对手审查：plugin.action 的 evidence.diff 不再截断在 2000 字符；超出 60000 上限时无工作目录不误导', async () => {
+  const dir = tmp('plugin-adv-evidence');
+  ensureInitialized(dir);
+  const store = new Store(join(dir, 'store.sqlite'));
+  const guard = new Guard(store);
+  ensureStoreDefaults(store, guard, new Date());
+  const seen: Evidence[] = [];
+  const inbox = new Inbox({
+    store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {},
+    plugins: { actions: () => [{ name: 'gmail', label: '邮件', actions: [{ op: 'send', about: '发邮件', effect: 'send', reversible: false }] }] },
+    adversary: {
+      review: async (e: Evidence) => {
+        seen.push(e);
+        return { ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['ok'], checked: ['body'], unverifiable: [], model: 'fake', durationMs: 1, tokens: 0 } };
+      },
+    } as never,
+  });
+
+  const body5k = `${'X'.repeat(4500)}\nTAIL_AFTER_4500`;
+  const pub = await inbox.publish({
+    type: 'decide', title: '发长邮件', detail: null, whyNow: '现在', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [],
+    action: { kind: 'plugin.action', plugin: 'gmail', op: 'send', params: { body: body5k, subject: '长主题', to: 'user@example.com' } },
+  });
+  assert.ok(pub.ok);
+  assert.equal(seen.length, 1);
+  const ev = seen[0]!;
+  assert.ok((ev.diff?.length ?? 0) > 4500, 'evidence.diff 不应被截断在 2000 字符');
+  assert.ok(ev.diff!.startsWith('to: user@example.com\nsubject: 长主题\nbody:\n'));
+  assert.ok(ev.diff!.includes('TAIL_AFTER_4500'), '对手必须看到 2000 字符之后的完整正文');
+
+  // 验证 Adversary 端到端拼装 prompt：5k 完整透传；超过 DIFF_CAP(60000) 且 cwd=null 时准确标注无工作目录
+  const prompts: string[] = [];
+  const cfg = loadConfig(dir);
+  const charter = join(dir, 'adv.md');
+  writeFileSync(charter, 'review');
+  let adv!: Adversary;
+  const appServer = {
+    threadStart: async () => ({ thread: { id: `th-${prompts.length + 1}` } }),
+    turnStart: async ({ threadId, input }: { threadId: string; input: Array<{ text: string }> }) => {
+      prompts.push(input[0]!.text);
+      queueMicrotask(() => adv.onToolCall({ threadId, tool: 'verdict', arguments: { verdict: 'approve', reasons: ['ok'], checked: [], unverifiable: [] } }));
+    },
+  };
+  adv = new Adversary({ appServer: appServer as never, config: cfg, charterPath: charter, log: () => {} });
+  const r5k = await adv.review(ev);
+  assert.ok(r5k.ok && prompts[0]!.includes('TAIL_AFTER_4500') && prompts[0]!.includes('to: user@example.com'));
+  const r70k = await adv.review({ ...ev, diff: formatPluginParams({ body: 'Y'.repeat(70_000), to: 'user@example.com', subject: '超大邮件' }), cwd: null });
+  assert.ok(r70k.ok);
+  assert.ok(prompts[1]!.includes('to: user@example.com'));
+  assert.ok(prompts[1]!.includes('超出展示上限，没有工作目录可查'));
+  assert.ok(!prompts[1]!.includes('完整内容在工作目录里'));
+  store.close();
 });

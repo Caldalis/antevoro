@@ -15,7 +15,7 @@ import { computeMetrics } from '../../daemon/metrics.ts';
 import { reviewMemory } from '../../daemon/memory-review.ts';
 import { isLive, nextDue, parseDuration } from '../../daemon/triggers.ts';
 import { Workspace } from '../../daemon/workspace.ts';
-import { parseRecipe, describeRecipe, pushPreview, type Recipe } from '../../daemon/landing/index.ts';
+import { parseRecipe, describeRecipe, pushPreview, formatPluginAction, type Recipe } from '../../daemon/landing/index.ts';
 import { byUrgency, seenSinceAsk } from '../../daemon/delivery.ts';
 import { levelNeeded, levelRank } from '../../daemon/record.ts';
 import { listReplays, renderReplay } from '../../daemon/replay/index.ts';
@@ -61,6 +61,7 @@ function confirmParts(r: Recipe, lang: Lang): Array<{ label: string; text: strin
   }
   if (r.kind === 'http') parts.push({ label: zh ? '请求' : 'Request', text: `${r.method} ${r.url}\n${r.body ?? (zh ? '（无请求体）' : '(no body)')}` });
   if (r.kind === 'lark.send') parts.push({ label: zh ? '消息' : 'Message', text: zh ? `收件人：${r.toName}（${r.to}）\n${r.text}` : `Recipient: ${r.toName} (${r.to})\n${r.text}` });
+  if (r.kind === 'plugin.action') parts.push({ label: zh ? '插件动作' : 'Plugin action', text: formatPluginAction(r, lang) });
   if (r.kind === 'agent') {
     parts.push({
       label: zh ? '桌面操作' : 'Desktop action',
