@@ -40,7 +40,12 @@ func axFrame(_ el: AXUIElement) -> CGRect? {
 
 final class Desktop {
   let bundle: String
-  var app: NSRunningApplication? { NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == bundle } }
+  // 命令行助手不跑 RunLoop：用 LaunchServices 实时查进程，避免 NSWorkspace.runningApplications 缓存过期
+  var app: NSRunningApplication? {
+    NSRunningApplication.runningApplications(withBundleIdentifier: bundle).first {
+      !$0.isTerminated && (kill($0.processIdentifier, 0) == 0 || errno != ESRCH)
+    }
+  }
   init(bundle: String) { self.bundle = bundle }
 
   func root() -> AXUIElement? { app.map { AXUIElementCreateApplication($0.processIdentifier) } }
@@ -119,32 +124,40 @@ final class Desktop {
     }
   }
 
-  // 键盘事件只发给这个应用（CGEvent 按 pid 投递），别的应用收不到
-  func post(_ ev: CGEvent) { if let a = app { ev.postToPid(a.processIdentifier) } else { ev.post(tap: .cghidEventTap) } }
-  // 一个字一个字投；stop 说停就停（用户回来了），打到哪算哪
-  func typeText(_ text: String, stop: () -> Bool = { false }) -> (ok: Bool, typed: Int, stopped: Bool) {
-    guard app != nil else { return (false, 0, false) }
+  // 键盘事件只发给目标应用的当前 pid（CGEvent 按 pid 投递），应用退出时绝不退回全局 .cghidEventTap
+  func post(_ ev: CGEvent, pid: pid_t) -> Bool {
+    guard let a = app, a.processIdentifier == pid else { return false }
+    ev.postToPid(pid)
+    return true
+  }
+  // 一个字一个字投；stop 说停就停（用户回来了），目标应用退出也立刻停
+  func typeText(_ text: String, stop: () -> Bool = { false }) -> (ok: Bool, typed: Int, stopped: Bool, exited: Bool) {
+    guard let target = app else { return (false, 0, false, true) }
+    let pid = target.processIdentifier
     var n = 0
     for ch in text.unicodeScalars {
-      if stop() { return (false, n, true) }
+      if stop() { return (false, n, true, false) }
       var c = [UniChar(ch.value & 0xffff)]
-      guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return (false, n, false) }
+      guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: false) else { return (false, n, false, false) }
       down.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c); up.keyboardSetUnicodeString(stringLength: 1, unicodeString: &c)
-      post(down); post(up)
+      guard post(down, pid: pid), post(up, pid: pid) else { return (false, n, false, true) }
       n += 1
       usleep(12_000)
     }
-    return (true, n, false)
+    return (true, n, false, false)
   }
   static let keys: [String: CGKeyCode] = ["return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53, "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126, "a": 0, "c": 8, "v": 9, "x": 7, "z": 6, "s": 1, "f": 3, "l": 37, "n": 45, "w": 13, "q": 12, "t": 17, "r": 15, "=": 24, "-": 27]
-  func key(_ name: String, modifiers: [String]) -> Bool {
-    guard app != nil, let code = Desktop.keys[name.lowercased()] else { return false }
+  func key(_ name: String, modifiers: [String]) -> (ok: Bool, error: String?) {
+    guard let code = Desktop.keys[name.lowercased()] else { return (false, "不认识的按键") }
+    guard let target = app else { return (false, "\(bundle) 已退出，未发送按键") }
+    let pid = target.processIdentifier
     var flags: CGEventFlags = []
     for m in modifiers { switch m.lowercased() { case "cmd", "command": flags.insert(.maskCommand); case "shift": flags.insert(.maskShift); case "alt", "option": flags.insert(.maskAlternate); case "ctrl", "control": flags.insert(.maskControl); default: break } }
-    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return false }
+    guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true), let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { return (false, "构造按键事件失败") }
     down.flags = flags; up.flags = flags
-    post(down); post(up)
-    return true
+    guard post(down, pid: pid) else { return (false, "\(bundle) 已退出，未发送按键") }
+    guard post(up, pid: pid) else { return (false, "\(bundle) 已退出，按键未完整送达") }
+    return (true, nil)
   }
 
   // 后置条件：树里有没有一个元素的标签或值含这段文字（可限 role）
@@ -211,13 +224,14 @@ func runDesktop(bundle: String) {
       reply(id, ["ok": ok, "detail": msg])
     case "type":
       let r = d.typeText(req["text"] as? String ?? "", stop: { g.userActive })
-      usleep(200_000)
+      if r.ok { usleep(200_000) }
       if r.stopped { reply(id, ["ok": false, "error": "user-active", "typed": r.typed]) }
+      else if r.exited { reply(id, ["ok": false, "error": "\(bundle) 已退出，停止输入", "typed": r.typed]) }
       else { reply(id, ["ok": r.ok, "detail": r.ok ? "typed" : "type 失败"]) }
     case "key":
-      let ok = d.key(req["key"] as? String ?? "", modifiers: req["modifiers"] as? [String] ?? [])
-      usleep(250_000)
-      reply(id, ["ok": ok, "detail": ok ? "sent" : "不认识的按键"])
+      let (ok, err) = d.key(req["key"] as? String ?? "", modifiers: req["modifiers"] as? [String] ?? [])
+      if ok { usleep(250_000) }
+      reply(id, ok ? ["ok": true, "detail": "sent"] : ["ok": false, "error": err ?? "发送按键失败"])
     case "check":
       if let n = d.check(contains: req["contains"] as? String ?? "", role: req["role"] as? String) { reply(id, ["ok": true, "found": true, "ref": n.ref, "role": n.role, "label": n.label, "value": n.value]) }
       else { reply(id, ["ok": true, "found": false]) }
