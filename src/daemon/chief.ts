@@ -51,7 +51,15 @@ export interface ChiefDeps {
   observe?: ObservePort;
   docs?: DocsPort;
   plugins?: PluginsPort;
+  halted?: () => boolean;
   log: (line: string) => void;
+}
+
+export class WakeHaltedError extends Error {
+  constructor(message = '紧急停止中，取消唤醒') {
+    super(message);
+    this.name = 'WakeHaltedError';
+  }
 }
 
 interface EarlyTurnCompletion { status: string; error?: string }
@@ -78,6 +86,7 @@ interface ActiveWake {
   reconnects: number;               // 引擎自上次有进展以来报了几次"连不上、在重试"
   commands: CommandRun[];           // 心智在只读沙箱里自己跑的命令（git log 之类）：回放时对照用
   transcript: WakeTranscript | null;   // 第 0 层：这次唤醒的可核转录（wakes/<id>/transcript.jsonl）
+  interrupting?: boolean;
   interruptTimer?: NodeJS.Timeout;
 }
 
@@ -193,10 +202,13 @@ export class Chief extends EventEmitter {
   }
 
   // 一次唤醒。心智醒着就把原因递进当前 turn；否则起新 turn。
-  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; memoryIndex?: MemoryIndex | null; docs?: DocScan | null; pluginLines?: string[]; framing?: string[]; onAccepted?: () => void }): Promise<string> {
+  async wake(input: { reasons: string[]; flags: WakeFlags; attention: { state: Attention; idleMinutes: number | null }; guardCtx: GuardContext; terminalAttached: boolean; repos?: RepoSnapshot[]; goalReview?: GoalReview; activity?: ActivitySummary | null; perception?: PerceptionSnapshot | null; memoryReview?: MemoryReview | null; introspection?: Introspection | null; memoryIndex?: MemoryIndex | null; docs?: DocScan | null; pluginLines?: string[]; framing?: string[]; injectOnly?: boolean; onAccepted?: () => void }): Promise<string> {
     this.requireModel();
+    if (this.d.halted?.()) throw new WakeHaltedError();
     if (this.threadOp) await this.threadOp;
+    if (this.d.halted?.()) throw new WakeHaltedError();
     if (!this.threadId) await this.ensureThread();
+    if (this.d.halted?.()) throw new WakeHaltedError();
     const now = new Date();
     const lang = this.lang();
     const langNotice = this.lastWakeLang && this.lastWakeLang !== lang
@@ -208,6 +220,7 @@ export class Chief extends EventEmitter {
     if (this.active) {
       // 醒着时递进来的是新消息：标记 pendingTurns 防旧 turn 在 turnStart 期间提前收尾
       const target = this.active;
+      if (target.interrupting) throw new Error('目标唤醒正在结束，新消息未递入');
       const appServer = this.d.appServer;
       const threadId = this.threadId!;
       target.pendingTurns++;
@@ -216,8 +229,9 @@ export class Chief extends EventEmitter {
       let early: { turnId: string; completion: EarlyTurnCompletion } | null = null;
       try {
         const r = await appServer.turnStart({ threadId, input: [{ type: 'text', text: text + hint, text_elements: [] }] });
-        if (this.active !== target) {
+        if (this.active !== target || target.interrupting || this.d.halted?.()) {
           this.abandonTurn(appServer, threadId, r.turn, target.earlyCompleted);
+          if (this.d.halted?.()) throw new WakeHaltedError();
           throw new Error('目标唤醒已结束，新消息未递入');
         }
         // 确认递入当前唤醒后再提交调用方挂账与重置 asleep，避免 turnStart 失败时旧唤醒收尾误吞新消息
@@ -237,10 +251,12 @@ export class Chief extends EventEmitter {
         if (early) {
           this.settleEarlyCompletion(target, early.turnId, early.completion);
         } else if (this.active === target && target.activeTurns.size === 0 && target.pendingTurns === 0) {
-          this.finish(target.ctx.asleep ? 'sleep' : 'no_sleep', target.ctx.asleep ? `sleep：${target.sleepWhy ?? ''}` : '没调 sleep 就结束了');
+          if (target.interrupting) this.finish('error', `turn interrupted；最后的错误：${target.lastError ?? '被打断'}`);
+          else this.finish(target.ctx.asleep ? 'sleep' : 'no_sleep', target.ctx.asleep ? `sleep：${target.sleepWhy ?? ''}` : '没调 sleep 就结束了');
         }
       }
     }
+    if (input.injectOnly) throw new Error('目标唤醒已结束，新消息未递入');
     const wakeId = `wake-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const flags: WakeFlags = { ...input.flags, rebuilt: this.pendingRebuilt || input.flags.rebuilt };
     this.pendingRebuilt = false;
@@ -279,9 +295,10 @@ export class Chief extends EventEmitter {
     };
     try {
       const r = await appServer.turnStart({ threadId, input: [{ type: 'text', text: langNotice + digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
-      if (this.active !== current) {
+      if (this.active !== current || current.interrupting || this.d.halted?.()) {
         this.abandonTurn(appServer, threadId, r.turn, current.earlyCompleted);
         releasePending();
+        if (this.active === current) this.finish('error', current.lastError ?? '被打断：用户紧急停止');
         return wakeId;
       }
       current.turnId = r.turn.id;
@@ -536,6 +553,7 @@ export class Chief extends EventEmitter {
     const a = this.active;
     if (!a) return;
     this.d.log(`[chief] interrupting wake ${a.wakeId}: ${why}`);
+    a.interrupting = true;
     a.lastError = `被打断：${why}`;
     const threadId = this.threadId;
     const appServer = this.d.appServer;

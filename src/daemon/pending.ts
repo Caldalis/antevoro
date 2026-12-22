@@ -128,6 +128,14 @@ export class PendingWakes {
     this.save();
   }
 
+  // 异步门禁期间遇到紧急停止：将原本从队列取出的原因原样归还 queue，不改 tries/why/notBefore
+  restore(entries: WakeReason[]): void {
+    if (!entries.length) return;
+    this.unfly(entries);
+    for (const e of entries) this.put({ ...e });
+    this.save();
+  }
+
   // 从一批里拿掉某个触发器的原因（今天已经整理过，同一批里别的原因照常叫醒）；拿完没剩的返回 null
   without(batch: WakeBatch, trigger: string, now: Date): WakeBatch | null {
     const entries = this.entriesOf(batch, now);

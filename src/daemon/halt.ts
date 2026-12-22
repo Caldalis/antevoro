@@ -26,13 +26,14 @@ export interface HaltDeps {
   chief: { awake: boolean; interrupt(why: string): Promise<void> } | null | undefined;
   hands: { stopAll(why: string): Promise<string[]> } | null | undefined;
   current: HaltState | null;
+  state?: HaltState;
 }
 
 // 停：打断正在进行的唤醒、停全部在跑的手、状态入库、收件箱一条带「停止」徽章的状态。主循环按 state 挡唤醒，派手与落地按 halted() 挡
 export async function halt(d: HaltDeps, why: string): Promise<{ ok: boolean; detail: string; state: HaltState }> {
   const now = new Date();
   if (d.current) return { ok: true, detail: `已经停着了（${localTime(d.current.at)} 起：${d.current.why}）。解除：antevoro resume`, state: d.current };
-  const state: HaltState = { at: now.toISOString(), why: why || '用户没说原因', by: 'user' };
+  const state: HaltState = d.state ?? { at: now.toISOString(), why: why || '用户没说原因', by: 'user' };
   writeHalt(d.store, state);
   const chiefWas = d.chief?.awake ?? false;
   if (chiefWas) await d.chief!.interrupt('用户紧急停止');

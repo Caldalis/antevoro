@@ -53,7 +53,7 @@ import type { HandGrant } from '../shared/types.ts';
 import { announceCeilingLifted } from './announce.ts';
 import { reviewGoals } from './goals-review.ts';
 import { reviewMemory } from './memory-review.ts';
-import { readHalt, halt, resume, type HaltState } from './halt.ts';
+import { readHalt, writeHalt, halt, resume, type HaltState } from './halt.ts';
 import { introspect } from './introspection.ts';
 import { ensureStoreDefaults, syncConsolidationTrigger, syncCharter, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE, DESKTOP_CHARTER_SOURCE } from './init.ts';
 import { readLanguage } from '../shared/locale.ts';
@@ -199,6 +199,7 @@ export class Daemon {
       store: this.store, memory: this.memory, guard: this.guard, appServer: this.appServer, config: this.cfg,
       charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), workspace: this.workspace,
       wakesDir: join(this.home, 'wakes'), hands: this.hands, inbox: this.inbox, wakes: this.triggers, web: this.web, log: this.log,
+      halted: () => this.halt !== null,
       look: this.look,
       observe: this.observer,
       docs: { read: (a) => readDoc({ workspace: this.workspace, pdfText: (f) => pdfText(this.perception.helperPath(), f) }, a) },
@@ -429,10 +430,16 @@ export class Daemon {
   }
 
   private async applyHalt(why: string): Promise<{ ok: boolean; detail: string }> {
+    const prev = this.halt;
+    const pendingState: HaltState | null = prev ? null : { at: new Date().toISOString(), why: why || '用户没说原因', by: 'user' };
+    if (pendingState) {
+      this.halt = pendingState;
+      writeHalt(this.store, pendingState);
+    }
     await this.gui?.stopAll();
     const cleared = this.takeover?.clear('用户紧急停止') ?? [];
-    const r = await halt({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: this.halt }, why);
-    this.halt = r.state;
+    const r = await halt({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: prev, state: pendingState ?? undefined }, why);
+    if (!prev && this.halt === pendingState) this.halt = r.state;
     this.inbox.renderBadge();
     this.events.emit('halt', { halted: true, why, at: r.state?.at ?? null, clearedTakeover: cleared });
     return { ...r, detail: cleared.length ? `${r.detail}；取消了 ${cleared.length} 条排队的桌面操作` : r.detail };
