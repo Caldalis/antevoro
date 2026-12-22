@@ -128,9 +128,20 @@ let browsers: [String: String] = [
   "company.thebrowser.Browser": "tell application id \"company.thebrowser.Browser\" to if (count of windows) > 0 then get {title, URL} of active tab of front window",
   "com.apple.Safari": "tell application id \"com.apple.Safari\" to if (count of windows) > 0 then get {name, URL} of current tab of front window",
 ]
-var permissionCache: [String: String] = [:]   // bundle → granted | denied | not-running
+struct PermCacheEntry {
+  let state: String
+  let expiresAt: TimeInterval
+}
+let PERM_TTL_GRANTED: TimeInterval = 60
+let PERM_TTL_RETRY: TimeInterval = 15
+var permissionCache: [String: PermCacheEntry] = [:]   // 只做短期缓存；not-running 不缓存
+var lastBrowserStates: [String: String] = [:]
+var lastBrowserSweep: TimeInterval = 0
+var daemonMode = false
+
 func automationPermission(bundle: String, ask: Bool) -> String {
-  if !ask, let c = permissionCache[bundle] { return c }
+  let now = ProcessInfo.processInfo.systemUptime
+  if !ask, let c = permissionCache[bundle], now < c.expiresAt { return c.state }
   var desc = AEAddressDesc()
   let data = bundle.data(using: .utf8)!
   let status: OSErr = data.withUnsafeBytes { (p: UnsafeRawBufferPointer) -> OSErr in
@@ -147,27 +158,66 @@ func automationPermission(bundle: String, ask: Bool) -> String {
   case -1744: s = "would-prompt"   // errAEEventWouldRequireUserConsent
   default: s = "error:\(r)"
   }
-  permissionCache[bundle] = s
+  if s == "not-running" {
+    permissionCache.removeValue(forKey: bundle)
+  } else {
+    let ttl = s == "granted" ? PERM_TTL_GRANTED : PERM_TTL_RETRY
+    permissionCache[bundle] = PermCacheEntry(state: s, expiresAt: now + ttl)
+  }
   return s
 }
+
+func browserPresent(_ bundle: String) -> Bool {
+  NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) != nil || !NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty
+}
+
+func collectBrowserStates() -> [String: String] {
+  var states: [String: String] = [:]
+  for b in browsers.keys where browserPresent(b) {
+    states[b] = opts.browser ? automationPermission(bundle: b, ask: false) : "off"
+  }
+  return states
+}
+
+func emitBrowsersIfChanged(_ states: [String: String]) {
+  guard daemonMode, states != lastBrowserStates else { return }
+  lastBrowserStates = states
+  emit("browsers", ["browsers": states])
+}
+
+func noteBrowserState(bundle: String, state: String) {
+  guard daemonMode, lastBrowserStates[bundle] != state else { return }
+  guard browserPresent(bundle) else { return }
+  lastBrowserStates[bundle] = state
+  emit("browsers", ["browsers": lastBrowserStates])
+}
+
 func browserTab(bundle: String) -> [String: String]? {
   guard opts.browser, let script = browsers[bundle] else { return nil }
   let perm = automationPermission(bundle: bundle, ask: false)
+  noteBrowserState(bundle: bundle, state: perm)
   guard perm == "granted" else { return nil }
   var err: NSDictionary?
   guard let r = NSAppleScript(source: script)?.executeAndReturnError(&err), r.numberOfItems == 2,
-        let title = r.atIndex(1)?.stringValue, let url = r.atIndex(2)?.stringValue else { return nil }
+        let title = r.atIndex(1)?.stringValue, let url = r.atIndex(2)?.stringValue else {
+    if let code = err?[NSAppleScript.errorNumber] as? Int, code == Int(errAEEventNotPermitted) || code == Int(procNotFound) {
+      permissionCache.removeValue(forKey: bundle)
+      noteBrowserState(bundle: bundle, state: automationPermission(bundle: bundle, ask: false))
+    }
+    return nil
+  }
   return ["title": title, "url": url]
 }
 
 // 用户主动要求授权：这时才允许系统弹窗，对每个装了的浏览器问一次。launchd 下权限记在助手自己名下，所以要由在跑的这个进程来问
 func grantBrowsers() {
-  for bundle in browsers.keys where NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) != nil {
+  var states: [String: String] = [:]
+  for bundle in browsers.keys where browserPresent(bundle) {
     let r = automationPermission(bundle: bundle, ask: true)
+    states[bundle] = r
     emit("grant", ["bundle": bundle, "result": r])
   }
-  var states: [String: String] = [:]
-  for b in browsers.keys where NSWorkspace.shared.urlForApplication(withBundleIdentifier: b) != nil { states[b] = permissionCache[b] ?? "unknown" }
+  lastBrowserStates = states
   emit("browsers", ["browsers": states])
 }
 // web_fetch 抓到的 PDF：PDFKit 取文字，打印到 stdout。不碰任何权限
@@ -271,13 +321,29 @@ dist.addObserver(forName: NSNotification.Name("com.apple.screenIsLocked"), objec
 dist.addObserver(forName: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main) { _ in emit("unlock") }
 center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
   guard let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+  if opts.browser, let b = app.bundleIdentifier, browsers[b] != nil, permissionCache[b]?.state != "granted" {
+    permissionCache.removeValue(forKey: b)
+  }
   if isExcluded(name: app.localizedName, bundle: app.bundleIdentifier) { emit("front", ["excluded": true]); return }
   emit("front", ["app": app.localizedName ?? "", "bundle": app.bundleIdentifier ?? ""])
 }
+center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { n in
+  guard opts.browser, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        let b = app.bundleIdentifier, browsers[b] != nil else { return }
+  permissionCache.removeValue(forKey: b)
+  noteBrowserState(bundle: b, state: automationPermission(bundle: b, ask: false))
+}
+center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { n in
+  guard opts.browser, let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+        let b = app.bundleIdentifier, browsers[b] != nil else { return }
+  permissionCache.removeValue(forKey: b)
+  noteBrowserState(bundle: b, state: automationPermission(bundle: b, ask: false))
+}
 
-var browserStates: [String: String] = [:]
-for b in browsers.keys where ws.urlForApplication(withBundleIdentifier: b) != nil { browserStates[b] = opts.browser ? automationPermission(bundle: b, ask: false) : "off" }
-emit("hello", ["pid": ProcessInfo.processInfo.processIdentifier, "sample_ms": opts.sampleMs, "excluded": opts.excluded.count, "browsers": browserStates, "locked": screenLocked(), "ax": axTrusted()])
+daemonMode = true
+lastBrowserStates = collectBrowserStates()
+lastBrowserSweep = ProcessInfo.processInfo.systemUptime
+emit("hello", ["pid": ProcessInfo.processInfo.processIdentifier, "sample_ms": opts.sampleMs, "excluded": opts.excluded.count, "browsers": lastBrowserStates, "locked": screenLocked(), "ax": axTrusted()])
 
 func sample() {
   var f: [String: Any] = ["idle_s": Int(idleSeconds()), "locked": screenLocked(), "asleep": asleep, "ax": axTrusted()]
@@ -294,6 +360,11 @@ func sample() {
     }
   }
   emit("sample", f)
+  let nowUptime = ProcessInfo.processInfo.systemUptime
+  if opts.browser && nowUptime - lastBrowserSweep >= PERM_TTL_RETRY {
+    lastBrowserSweep = nowUptime
+    emitBrowsersIfChanged(collectBrowserStates())
+  }
 }
 sample()
 Timer.scheduledTimer(withTimeInterval: Double(opts.sampleMs) / 1000.0, repeats: true) { _ in sample() }
