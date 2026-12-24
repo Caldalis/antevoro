@@ -10,6 +10,7 @@ import { SignalBus } from '../src/daemon/bus.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { WorktreeManager } from '../src/daemon/worktree.ts';
 import { CopyManager } from '../src/daemon/copydir.ts';
+import { SidecarManager } from '../src/daemon/sidecar.ts';
 import { HandManager } from '../src/daemon/hands.ts';
 import type { Hand, Signal } from '../src/shared/types.ts';
 
@@ -144,6 +145,100 @@ test('Issue 1: launch() 期间早到的工具调用、token、agentMessage 与 t
   store.close();
 });
 
+test('Issue 2: stop/stopAll/reconcile 在 turnInterrupt 返回前收到 turn/completed 时不触发 complete/commit/verify 或唤醒心智', async () => {
+  const dir = tmp('hand-race-stop');
+  const repo = makeRepo(dir);
+  const store = new Store(join(dir, 's.sqlite'));
+  const bus = new SignalBus();
+  const signals: Signal[] = [];
+  bus.subscribe((s) => signals.push(s));
+  const charter = join(dir, 'hand.md');
+  writeFileSync(charter, '# hand');
+  const worktrees = new WorktreeManager(join(dir, 'wts'), () => [repo]);
+  const sidecars = new SidecarManager(join(dir, 'scs'), () => [repo]);
+
+  let hm!: HandManager;
+  const app = {
+    threadStart: async () => ({ thread: { id: 'thr-x' } }),
+    threadResume: async (p: { threadId: string }) => ({ thread: { id: p.threadId } }),
+    turnStart: async () => ({ turn: { id: 'turn-x', status: 'inProgress' } }),
+    turnInterrupt: async (threadId: string, turnId: string) => {
+      hm.onNotification('turn/completed', { threadId, turn: { id: turnId, status: 'interrupted' } });
+      await sleep(20);
+      return {};
+    },
+  };
+
+  hm = new HandManager({
+    store, appServer: app as never, config: { home: dir, models: { hand: { model: 'm', provider: 'p' } } } as never,
+    worktrees, copies: new CopyManager(join(dir, 'cps'), () => [repo]), sidecars,
+    workspace: new Workspace([repo]), codexHome: dir, charterPath: charter, bus, guard: new Guard(store),
+    attention: () => 'gap', log: () => {},
+  });
+
+  const sc = sidecars.create(repo, 'h-side');
+  store.insertHand(makeHand('h-side', { isolation: 'sidecar', threadId: 'thr-side', turnId: 'tu-side', repo, worktree: sc.path, baseBranch: sc.branch }));
+  await hm.stopAll('用户回来了', (h) => h.isolation === 'sidecar', true);
+  await sleep(30);
+  assert.equal(store.getHand('h-side')?.state, 'stopped');
+  assert.equal(store.getHand('h-side')?.disposed, true);
+  assert.equal(existsSync(sc.path), false);
+  assert.equal(signals.filter((s) => s.key === 'h-side').length, 0, '静默停旁路手不得发任何信号唤醒心智');
+
+  const wt1 = worktrees.create(repo, 'h-halt');
+  const head1 = git(wt1.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(wt1.path, 'dirty.txt'), 'uncommitted\n');
+  store.insertHand(makeHand('h-halt', {
+    isolation: 'worktree', threadId: 'thr-halt', turnId: 'tu-halt', repo, worktree: wt1.path,
+    branch: wt1.workBranch, baseBranch: wt1.baseBranch, baseSha: wt1.baseSha, verifyCmd: 'echo should-not-run > verified.flag',
+  }));
+  await hm.stopAll('用户紧急停止');
+  await sleep(40);
+  assert.equal(store.getHand('h-halt')?.state, 'stopped');
+  assert.equal(git(wt1.path, 'rev-parse', 'HEAD'), head1, 'HALT 时绝不能走 complete() 补提交');
+  assert.equal(existsSync(join(wt1.path, 'verified.flag')), false, 'HALT 时绝不能跑 verify');
+  assert.equal(signals.filter((s) => s.key === 'h-halt').length, 1, '只应有 stopAll 的一条停止信号，不能再发 hand.failed');
+
+  const wt2 = worktrees.create(repo, 'h-manual');
+  const head2 = git(wt2.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(wt2.path, 'dirty2.txt'), 'wip\n');
+  store.insertHand(makeHand('h-manual', {
+    isolation: 'worktree', threadId: 'thr-manual', turnId: 'tu-manual', repo, worktree: wt2.path,
+    branch: wt2.workBranch, baseBranch: wt2.baseBranch, baseSha: wt2.baseSha, verifyCmd: 'echo bad > verified2.flag',
+  }));
+  const stopRes = await hm.stop('h-manual', '改方向了');
+  await sleep(40);
+  assert.equal(stopRes.ok, true);
+  assert.equal(store.getHand('h-manual')?.state, 'stopped');
+  assert.equal(git(wt2.path, 'rev-parse', 'HEAD'), head2, '手动停止绝不能走 complete() 补提交');
+  assert.equal(existsSync(join(wt2.path, 'verified2.flag')), false);
+  assert.equal(signals.filter((s) => s.key === 'h-manual').length, 0);
+
+  const wt3 = worktrees.create(repo, 'h-stall');
+  const head3 = git(wt3.path, 'rev-parse', 'HEAD');
+  writeFileSync(join(wt3.path, 'dirty3.txt'), 'wip\n');
+  store.insertHand(makeHand('h-stall', {
+    isolation: 'worktree', threadId: 'thr-stall', turnId: 'tu-stall', repo, worktree: wt3.path,
+    branch: wt3.workBranch, baseBranch: wt3.baseBranch, baseSha: wt3.baseSha, verifyCmd: 'echo bad > verified3.flag',
+  }));
+  await hm.reconcile(true);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 60 * 60_000;
+  try {
+    await hm.reconcile();
+  } finally {
+    Date.now = realNow;
+  }
+  await sleep(40);
+  const stalled = store.getHand('h-stall')!;
+  assert.equal(stalled.state, 'failed');
+  assert.match(stalled.report ?? '', /没有任何进展/);
+  assert.equal(git(wt3.path, 'rev-parse', 'HEAD'), head3, '超时停手绝不能补提交');
+  assert.equal(existsSync(join(wt3.path, 'verified3.flag')), false);
+  assert.equal(signals.filter((s) => s.key === 'h-stall').length, 1);
+  store.close();
+});
+
 test('Issue 3: steer() 严格校验 turnId，旧 turn 结束不触发 complete() 或清理新 turn 正在写入的 worktree', async () => {
   const dir = tmp('hand-race-steer');
   const repo = makeRepo(dir);
@@ -157,6 +252,7 @@ test('Issue 3: steer() 严格校验 turnId，旧 turn 结束不触发 complete()
   let holdSteer = false;
   let failSteer = false;
   let releaseSteer: (() => void) | undefined;
+  const interrupted: Array<{ threadId: string; turnId: string }> = [];
   const app = {
     threadStart: async () => ({ thread: { id: 'thr-1' } }),
     threadResume: async (p: { threadId: string }) => ({ thread: { id: p.threadId } }),
@@ -171,7 +267,10 @@ test('Issue 3: steer() 严格校验 turnId，旧 turn 结束不触发 complete()
       }
       return { turn: { id: `turn-s${++turnN}`, status: 'inProgress' } };
     },
-    turnInterrupt: async () => ({}),
+    turnInterrupt: async (threadId: string, turnId: string) => {
+      interrupted.push({ threadId, turnId });
+      return {};
+    },
   };
 
   const hm = new HandManager({
@@ -232,6 +331,13 @@ test('Issue 3: steer() 严格校验 turnId，旧 turn 结束不触发 complete()
   releaseSteer = undefined;
   await assert.rejects(failingSteer, /steer rpc failed/);
   await until(() => store.getHand('h-wt2')?.state === 'finished');
+
+  store.insertHand(makeHand('h-both', { threadId: 'thr-both', turnId: 'turn-orig' }));
+  await hm.steer('h-both', '补一句');
+  const newTid = store.getHand('h-both')!.turnId!;
+  await hm.stop('h-both', '不需要了');
+  const stoppedTurns = interrupted.filter((x) => x.threadId === 'thr-both').map((x) => x.turnId);
+  assert.ok(stoppedTurns.includes('turn-orig') && stoppedTurns.includes(newTid), 'stop() 应打断新旧全部活跃 turn');
 
   store.insertHand(makeHand('h-fast-steer', { threadId: 'thr-fast', turnId: 'turn-prev' }));
   const origTurnStart = app.turnStart;

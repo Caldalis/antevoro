@@ -341,6 +341,9 @@ export class HandManager implements HandsPort {
   async onToolCall(p: DynamicToolCallParams): Promise<DynamicToolCallResponse | null> {
     const hand = this.d.store.findHandByThread(p.threadId);
     if (!hand) return null;
+    if (this.d.halted?.()) {
+      return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: false, rejected: HALT_DENIAL }) }], success: true };
+    }
     const active = (hand.state === 'working' && !this.completing.has(hand.id)) || (hand.state === 'queued' && this.hasPendingTurn(hand.id));
     if (!active) {
       return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: false, rejected: `手 ${hand.id} 不在工作中（${hand.state}）` }) }], success: true };
@@ -452,7 +455,7 @@ export class HandManager implements HandsPort {
   }
 
   private triggerComplete(handId: string, status: string, error: string | null): void {
-    if (this.completing.has(handId)) return;
+    if (this.completing.has(handId) || this.d.halted?.()) return;
     const hand = this.d.store.getHand(handId);
     if (!hand || hand.state !== 'working') return;
     this.completing.add(handId);
@@ -507,6 +510,12 @@ export class HandManager implements HandsPort {
     s.add(turnId);
   }
 
+  private turnsToInterrupt(hand: Hand): string[] {
+    const s = new Set<string>(this.activeTurns.get(hand.id));
+    if (hand.turnId) s.add(hand.turnId);
+    return [...s];
+  }
+
   private clearHandRuntime(handId: string, threadId?: string | null): void {
     this.activeTurns.delete(handId);
     this.earlyCompleted.delete(handId);
@@ -542,9 +551,10 @@ export class HandManager implements HandsPort {
 
   private fail(handId: string, why: string): void {
     const hand = this.d.store.getHand(handId);
-    if (!hand || hand.state === 'failed' || hand.state === 'finished') return;
+    if (!hand || (hand.state !== 'working' && hand.state !== 'queued')) return;
     const now = new Date();
     this.d.store.updateHand(handId, { state: 'failed', finishedAt: now.toISOString(), report: why });
+    this.clearHandRuntime(handId, hand.threadId);
     this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'report', refId: handId, text: `手 ${handId} 失败：${why}`, meta: {} });
     this.emitSignal({ ...hand, report: why }, 'failed', null);
   }
@@ -600,25 +610,50 @@ export class HandManager implements HandsPort {
   async stop(handId: string, why: string) {
     const h = this.d.store.getHand(handId);
     if (!h) return { ok: false as const, rejected: `手 ${handId} 不存在` };
-    if (h.state !== 'working' || !h.threadId || !h.turnId) return { ok: false as const, rejected: `手 ${handId} 不在工作中（${h.state}）` };
-    try { await this.d.appServer.turnInterrupt(h.threadId, h.turnId); } catch (e) { return { ok: false as const, rejected: `interrupt 失败：${e instanceof Error ? e.message : e}` }; }
+    if (h.state !== 'working' && h.state !== 'queued') return { ok: false as const, rejected: `手 ${handId} 不在工作中（${h.state}）` };
+    const turns = h.state === 'working' && h.threadId && !this.completing.has(handId) ? this.turnsToInterrupt(h) : [];
+    const appServer = this.d.appServer;
+    // 先落库为 stopped，避免 await turnInterrupt 期间早到的 turn/completed 走入 complete()
     this.d.store.updateHand(handId, { state: 'stopped', finishedAt: new Date().toISOString(), report: `被心智停掉：${why}` });
+    this.clearHandRuntime(handId, h.threadId);
+    this.noteState(h, 'stopped');
     this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: handId, text: `心智停掉了手 ${handId}：${why}`, meta: {} });
+    if (h.threadId) {
+      for (const tid of turns) {
+        try { await appServer.turnInterrupt(h.threadId, tid); } catch (e) {
+          this.d.log(`[hand] ${handId} interrupt failed (${tid}): ${e instanceof Error ? e.message : e}`);
+        }
+      }
+    }
     return { ok: true as const };
   }
 
   // 把在跑的手都停下（紧急停止），或只停满足条件的（用户回来了：正在跑的旁路手）。返回停掉的 id。
   // quiet：不发 hand.finished（不叫醒心智），旁路手的快照当场清掉并标已处置；用户回来那一刻不该为此多一次唤醒
   async stopAll(why: string, pick: (h: Hand) => boolean = () => true, quiet = false): Promise<string[]> {
+    const now = new Date().toISOString();
+    const targets = this.d.store.listHands({ state: ['working', 'queued'] }).filter(pick);
+    const toInterrupt: Array<{ threadId: string; turns: string[] }> = [];
     const out: string[] = [];
-    for (const h of this.d.store.listHands({ state: ['working', 'queued'] })) {
-      if (!pick(h)) continue;
-      if (h.state === 'working' && h.threadId && h.turnId) { try { await this.d.appServer.turnInterrupt(h.threadId, h.turnId); } catch { /* 可能已结束 */ } }
-      this.d.store.updateHand(h.id, { state: 'stopped', finishedAt: new Date().toISOString(), report: `被停掉：${why}` });
-      this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: h.id, text: `手 ${h.id} 被停掉：${why}`, meta: {} });
+    // 先同步将全部目标标为 stopped，再打断 turn，防止任一早到 turn/completed 触发 complete()
+    for (const h of targets) {
+      const turns = h.state === 'working' && h.threadId && !this.completing.has(h.id) ? this.turnsToInterrupt(h) : [];
+      if (h.threadId && turns.length) toInterrupt.push({ threadId: h.threadId, turns });
+      this.d.store.updateHand(h.id, { state: 'stopped', finishedAt: now, report: `被停掉：${why}` });
+      this.clearHandRuntime(h.id, h.threadId);
+      this.d.store.appendEpisode({ ts: now, kind: 'system', refId: h.id, text: `手 ${h.id} 被停掉：${why}`, meta: {} });
+      if (quiet) this.noteState(h, 'stopped');
+      out.push(h.id);
+    }
+    const appServer = this.d.appServer;
+    for (const t of toInterrupt) {
+      for (const tid of t.turns) {
+        try { await appServer.turnInterrupt(t.threadId, tid); } catch { /* 可能已结束 */ }
+      }
+    }
+    for (const h of targets) {
       if (h.isolation === 'sidecar') this.discard(h.id, why);
       if (!quiet) this.emitSignal({ ...this.d.store.getHand(h.id)! }, 'stopped', null);
-      out.push(h.id);
     }
     return out;
   }
@@ -642,7 +677,9 @@ export class HandManager implements HandsPort {
     const g = this.d.guard.values();
     const stallMs = g.handStallMinutes * 60_000;
     const maxMs = g.handMaxHours * 3_600_000;
-    for (const h of this.d.store.listHands({ state: ['working', 'queued'] })) {
+    for (const row of this.d.store.listHands({ state: ['working', 'queued'] })) {
+      const h = this.d.store.getHand(row.id);
+      if (!h || (h.state !== 'working' && h.state !== 'queued')) continue;
       if (h.state === 'queued') {
         if (startup) this.fail(h.id, 'daemon 重启时还没起来');
         else if (h.startedAt && Date.now() - new Date(h.startedAt).getTime() > LAUNCH_TIMEOUT_MS) this.fail(h.id, `派出 ${LAUNCH_TIMEOUT_MS / 60_000} 分钟还没起来`);
@@ -657,8 +694,13 @@ export class HandManager implements HandsPort {
       const stalledMs = Date.now() - active;
       const totalMs = Date.now() - since;
       if (stalledMs > stallMs || totalMs > maxMs) {
-        try { await this.d.appServer.turnInterrupt(h.threadId, h.turnId ?? ''); } catch { /* 忽略 */ }
+        const turns = this.turnsToInterrupt(h);
+        const appServer = this.d.appServer;
+        // 先落库为 failed 再打断 turn，防止早到的 turn/completed 误触发 complete()
         this.fail(h.id, stalledMs > stallMs ? `${g.handStallMinutes} 分钟没有任何进展（工具调用、token 进账都没有），daemon 停掉了它` : `跑了超过 ${g.handMaxHours} 小时，daemon 停掉了它`);
+        for (const tid of turns) {
+          try { await appServer.turnInterrupt(h.threadId, tid); } catch { /* 忽略 */ }
+        }
       }
     }
   }
