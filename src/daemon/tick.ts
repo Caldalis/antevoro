@@ -299,7 +299,8 @@ export class Daemon {
     }
     if (this.replay) this.replay.swap(this.appServer);
     else this.replay = new Replay({ appServer: this.appServer, store: this.store, memory: this.memory, guard: this.guard, config: this.cfg, charterPath: join(this.home, 'memory', 'charter.md'), memoryDir: join(this.home, 'memory'), wakesDir: join(this.home, 'wakes'), log: this.log, repos: () => this.workspace.repos().map((r) => r.path) });
-    this.hands = new HandManager({
+    if (this.hands) this.hands.swap(this.appServer);
+    else this.hands = new HandManager({
       store: this.store, appServer: this.appServer, config: this.cfg, worktrees: this.worktrees, copies: this.copies, sidecars: this.sidecars, scratches: this.scratches, workspace: this.workspace, codexHome: join(this.home, 'codex'),
       charterPath: HAND_CHARTER_SOURCE, bus: this.bus, guard: this.guard, attention: () => this.attentionCache.state, halted: () => this.halt !== null, log: this.log, events: this.events, web: this.web,
     });
