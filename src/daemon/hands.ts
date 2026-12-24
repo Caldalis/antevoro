@@ -58,6 +58,9 @@ export interface HandsDeps {
 
 const LAUNCH_TIMEOUT_MS = 10 * 60_000;      // 派出之后起线程、装依赖的上限。跑起来之后按"没进展"判超时（守卫 handStallMinutes），不再按总时长
 
+interface EarlyCompletion { status: string; error: string | null }
+const isTerminalTurnStatus = (status: unknown): boolean => status === 'completed' || status === 'interrupted' || status === 'failed';
+
 export class HandManager implements HandsPort {
   private d: HandsDeps;
   private lastMessage = new Map<string, string>();   // threadId → 手最后一条消息
@@ -68,6 +71,9 @@ export class HandManager implements HandsPort {
   private launching = new Set<string>();          // 正在起线程的手：平时对账别把它当成重启残留
   private completing = new Set<string>();         // 正在跑收尾分析与机器验证的手：防重复收尾与验证期被对账误杀
   private attached = new Set<string>();           // 这个进程里起过或接回过线程的手
+  private activeTurns = new Map<string, Set<string>>();              // 每只手当前 app-server 上仍活跃的 turnId
+  private pendingTurns = new Map<string, number>();                  // 在途 turnStart 计数（launch / steer / reattach）
+  private earlyCompleted = new Map<string, Map<string, EarlyCompletion>>(); // await turnStart 期间早到的 turn/completed
   private resumedAt = new Map<string, number>();  // 接回之后超时从这一刻重新算
   private lastActivity = new Map<string, number>();   // 手最近一次有进展（token 进账、工具事件）：没进展超时用它
 
@@ -225,18 +231,36 @@ export class HandManager implements HandsPort {
         ...(this.d.web ? { dynamicTools: [SEARCH_SPEC, FETCH_SPEC] } : {}),
       });
       if (!stillQueued()) { cleanupIsolated(); return; }
+      // turnStart 之前先落库 threadId 并挂起早到通知缓冲，避免早到的工具调用或 turn/completed 查不到手而丢弃
+      this.d.store.updateHand(hand.id, { threadId: t.thread.id });
       const prompt = this.renderAssignment(hand, wt, cp, sc, cwd, depsNote, fresh);
-      const r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
+      this.beginPendingTurn(hand.id);
+      let r;
+      try {
+        r = await this.d.appServer.turnStart({ threadId: t.thread.id, input: [{ type: 'text', text: prompt, text_elements: [] }] });
+      } catch (e) {
+        this.endPendingTurn(hand.id, false, false);
+        throw e;
+      }
+      const alreadyDone = this.isEarlyDone(hand.id, r.turn, true);
       if (!stillQueued()) {
-        try { await this.d.appServer.turnInterrupt(t.thread.id, r.turn.id); } catch { /* ignore */ }
+        this.endPendingTurn(hand.id, false, false);
+        if (!alreadyDone) {
+          try { await this.d.appServer.turnInterrupt(t.thread.id, r.turn.id); } catch { /* ignore */ }
+        }
         cleanupIsolated();
         return;
+      }
+      if (isTerminalTurnStatus(r.turn.status) && !this.earlyCompleted.get(hand.id)?.has(r.turn.id)) {
+        this.recordEarlyCompletion(hand.id, r.turn.id, r.turn.status, r.turn.error?.message ?? null);
       }
       this.d.store.updateHand(hand.id, { state: 'working', threadId: t.thread.id, turnId: r.turn.id });
       this.noteState(hand, 'working');
       this.attached.add(hand.id);
+      if (!alreadyDone) this.trackActiveTurn(hand.id, r.turn.id);
       this.lastActivity.set(hand.id, Date.now());
       this.d.log(`[hand] ${hand.id} working on thread ${t.thread.id}${wt || cp || sc || sx ? ` in ${cwd}` : ` (read-only, ${cwd})`}`);
+      this.endPendingTurn(hand.id, true, true);
     } catch (e) {
       cleanupIsolated();
       throw e;
@@ -273,13 +297,19 @@ export class HandManager implements HandsPort {
   onNotification(method: string, params: any): void {
     const threadId: string | undefined = params?.threadId;
     if (!threadId) return;
-    if (method === 'item/completed' && params.item?.type === 'agentMessage') {
-      this.lastMessage.set(threadId, params.item.text);
-      return;
-    }
     const hand = this.d.store.findHandByThread(threadId);
     if (!hand) return;
-    if (method === 'item/completed' || method === 'item/started' || method === 'thread/tokenUsage/updated') this.lastActivity.set(hand.id, Date.now());
+    const active = hand.state === 'working' || (hand.state === 'queued' && this.hasPendingTurn(hand.id));
+    if (method === 'item/completed' && params.item?.type === 'agentMessage') {
+      const notifTurnId = typeof params.turnId === 'string' && params.turnId ? params.turnId : null;
+      const stale = !!hand.turnId && !!notifTurnId && notifTurnId !== hand.turnId && !this.hasPendingTurn(hand.id);
+      if (active && !stale) this.lastMessage.set(threadId, params.item.text);
+      if (active) this.lastActivity.set(hand.id, Date.now());
+      return;
+    }
+    if (active && (method === 'item/completed' || method === 'item/started' || method === 'thread/tokenUsage/updated')) {
+      this.lastActivity.set(hand.id, Date.now());
+    }
     if (method === 'thread/tokenUsage/updated') {
       const n = this.meter.delta(params);
       if (n > 0) {
@@ -287,16 +317,21 @@ export class HandManager implements HandsPort {
         this.d.store.updateHand(hand.id, { tokensUsed: hand.tokensUsed + n });
       }
     }
-    if (method === 'turn/completed' && hand.state === 'working' && !this.completing.has(hand.id)) {
-      this.completing.add(hand.id);
-      void this.complete(hand, params.turn?.status ?? 'completed', params.turn?.error?.message ?? null)
-        .catch((e) => {
-          this.d.log(`[hand] ${hand.id} complete failed: ${e instanceof Error ? e.message : e}`);
-          this.fail(hand.id, `收尾失败：${e instanceof Error ? e.message : String(e)}`);
-        })
-        .finally(() => this.completing.delete(hand.id));
+    if (method === 'turn/completed') {
+      const completedId = typeof params.turn?.id === 'string' && params.turn.id ? params.turn.id : null;
+      if (completedId) this.activeTurns.get(hand.id)?.delete(completedId);
+      if (!active || this.completing.has(hand.id)) return;
+      const status = typeof params.turn?.status === 'string' ? params.turn.status : 'completed';
+      const error = typeof params.turn?.error?.message === 'string' ? params.turn.error.message : null;
+      if (this.hasPendingTurn(hand.id)) {
+        this.recordEarlyCompletion(hand.id, completedId ?? '', status, error);
+        return;
+      }
+      if (hand.state !== 'working') return;
+      if (completedId && hand.turnId && completedId !== hand.turnId) return;
+      this.triggerComplete(hand.id, status, error);
     }
-    if (method === 'thread/status/changed' && params.status?.type === 'systemError' && hand.state === 'working') {
+    if (method === 'thread/status/changed' && params.status?.type === 'systemError' && active && !this.completing.has(hand.id)) {
       this.fail(hand.id, '线程 systemError');
     }
   }
@@ -306,6 +341,10 @@ export class HandManager implements HandsPort {
   async onToolCall(p: DynamicToolCallParams): Promise<DynamicToolCallResponse | null> {
     const hand = this.d.store.findHandByThread(p.threadId);
     if (!hand) return null;
+    const active = (hand.state === 'working' && !this.completing.has(hand.id)) || (hand.state === 'queued' && this.hasPendingTurn(hand.id));
+    if (!active) {
+      return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: false, rejected: `手 ${hand.id} 不在工作中（${hand.state}）` }) }], success: true };
+    }
     this.lastActivity.set(hand.id, Date.now());
     const a = (p.arguments ?? {}) as Record<string, unknown>;
     const s = (v: unknown) => (typeof v === 'string' ? v : null);
@@ -399,7 +438,7 @@ export class HandManager implements HandsPort {
       }
     }
     const latest = this.d.store.getHand(hand.id);
-    if (latest && latest.state !== 'working') return;
+    if (!latest || latest.state !== 'working') return;
     const failed = status !== 'completed';
     const state: Hand['state'] = failed ? 'failed' : 'finished';
     const reportId = `rep-${now.getTime().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -408,8 +447,76 @@ export class HandManager implements HandsPort {
     this.d.store.updateHand(hand.id, { state, finishedAt: now.toISOString(), report: body, changes, risk, verification, scale: hand.scale ?? null });
     if (hand.goalId) this.d.store.updateGoal(hand.goalId, { lastReportAt: now.toISOString() });
     this.d.store.appendEpisode({ ts: now.toISOString(), kind: 'report', refId: hand.id, text: `手 ${hand.id} ${state}：${hand.what.slice(0, 80)}。${summarizeChanges(changes)}${hand.scale ? `（${describeScale(hand.scale)}${hand.scale.drift ? `；${hand.scale.drift}` : ''}）` : ''}${verification ? `。${describeVerification(verification)}` : ''}。报告：${body.replace(/\s+/g, ' ').slice(0, 600)}`, meta: { goalId: hand.goalId, state, verified: verification?.ok ?? null, scale: hand.scale ?? null } });
-    this.emitSignal({ ...hand, verification }, state, changes);
+    this.emitSignal({ ...latest, verification }, state, changes);
     this.d.log(`[hand] ${hand.id} ${state}: ${summarizeChanges(changes)}${hand.scale ? `; ${describeScale(hand.scale)}` : ''}${verification ? `; ${describeVerification(verification)}` : ''}`);
+  }
+
+  private triggerComplete(handId: string, status: string, error: string | null): void {
+    if (this.completing.has(handId)) return;
+    const hand = this.d.store.getHand(handId);
+    if (!hand || hand.state !== 'working') return;
+    this.completing.add(handId);
+    void this.complete(hand, status, error)
+      .catch((e) => {
+        this.d.log(`[hand] ${handId} complete failed: ${e instanceof Error ? e.message : e}`);
+        this.fail(handId, `收尾失败：${e instanceof Error ? e.message : String(e)}`);
+      })
+      .finally(() => {
+        this.completing.delete(handId);
+        const latest = this.d.store.getHand(handId);
+        if (!latest || latest.state !== 'working') this.clearHandRuntime(handId, latest?.threadId ?? hand.threadId);
+      });
+  }
+
+  private hasPendingTurn(handId: string): boolean { return (this.pendingTurns.get(handId) ?? 0) > 0; }
+
+  private beginPendingTurn(handId: string): void {
+    this.pendingTurns.set(handId, (this.pendingTurns.get(handId) ?? 0) + 1);
+  }
+
+  private recordEarlyCompletion(handId: string, turnId: string, status: string, error: string | null): void {
+    let m = this.earlyCompleted.get(handId);
+    if (!m) { m = new Map(); this.earlyCompleted.set(handId, m); }
+    m.set(turnId, { status, error });
+  }
+
+  private isEarlyDone(handId: string, turn: { id: string; status?: string }, allowIdless: boolean): boolean {
+    const m = this.earlyCompleted.get(handId);
+    return !!(m?.has(turn.id) || (allowIdless && m?.has(''))) || isTerminalTurnStatus(turn.status);
+  }
+
+  private endPendingTurn(handId: string, replayCurrent: boolean, allowIdless: boolean): void {
+    const left = (this.pendingTurns.get(handId) ?? 1) - 1;
+    if (left > 0) {
+      this.pendingTurns.set(handId, left);
+      return;
+    }
+    this.pendingTurns.delete(handId);
+    const map = this.earlyCompleted.get(handId);
+    this.earlyCompleted.delete(handId);
+    if (!replayCurrent || !map) return;
+    const cur = this.d.store.getHand(handId);
+    if (!cur || cur.state !== 'working') return;
+    const early = (cur.turnId ? map.get(cur.turnId) : undefined) ?? (allowIdless ? map.get('') : undefined);
+    if (early) this.triggerComplete(cur.id, early.status, early.error);
+  }
+
+  private trackActiveTurn(handId: string, turnId: string): void {
+    let s = this.activeTurns.get(handId);
+    if (!s) { s = new Set(); this.activeTurns.set(handId, s); }
+    s.add(turnId);
+  }
+
+  private clearHandRuntime(handId: string, threadId?: string | null): void {
+    this.activeTurns.delete(handId);
+    this.earlyCompleted.delete(handId);
+    this.attached.delete(handId);
+    this.resumedAt.delete(handId);
+    this.lastActivity.delete(handId);
+    if (threadId) {
+      this.lastMessage.delete(threadId);
+      this.meter.forget(threadId);
+    }
   }
 
   // 机器验证：在手的 worktree 和沙箱里跑验证命令。心智派手时声明的 verify_cmd 优先（子目录的项目根目录探测不到），
@@ -456,12 +563,37 @@ export class HandManager implements HandsPort {
   }
 
   async steer(handId: string, message: string) {
+    if (this.d.halted?.()) return { ok: false as const, rejected: HALT_DENIAL };
     const h = this.d.store.getHand(handId);
     if (!h) return { ok: false as const, rejected: `手 ${handId} 不存在` };
     if (h.state !== 'working' || !h.threadId) return { ok: false as const, rejected: `手 ${handId} 不在工作中（${h.state}）` };
-    const r = await this.d.appServer.turnStart({ threadId: h.threadId, input: [{ type: 'text', text: `## 心智的补充\n${message}`, text_elements: [] }] });
+    if (this.completing.has(handId)) return { ok: false as const, rejected: `手 ${handId} 正在收尾验证中，不能递话` };
+    if (h.turnId) this.trackActiveTurn(handId, h.turnId);
+    this.beginPendingTurn(handId);
+    let r;
+    try {
+      r = await this.d.appServer.turnStart({ threadId: h.threadId, input: [{ type: 'text', text: `## 心智的补充\n${message}`, text_elements: [] }] });
+    } catch (e) {
+      this.endPendingTurn(handId, true, false);
+      throw e;
+    }
+    const cur = this.d.store.getHand(handId);
+    const alreadyDone = this.isEarlyDone(handId, r.turn, false);
+    if (!cur || cur.state !== 'working' || this.completing.has(handId) || this.d.halted?.()) {
+      this.endPendingTurn(handId, false, false);
+      if (!alreadyDone) {
+        try { await this.d.appServer.turnInterrupt(h.threadId, r.turn.id); } catch { /* ignore */ }
+      }
+      return { ok: false as const, rejected: this.d.halted?.() ? HALT_DENIAL : `手 ${handId} 不在工作中（${cur?.state ?? '已删除'}）` };
+    }
+    if (isTerminalTurnStatus(r.turn.status) && !this.earlyCompleted.get(handId)?.has(r.turn.id)) {
+      this.recordEarlyCompletion(handId, r.turn.id, r.turn.status, r.turn.error?.message ?? null);
+    }
+    if (!alreadyDone) this.trackActiveTurn(handId, r.turn.id);
     this.d.store.updateHand(handId, { turnId: r.turn.id });
+    this.lastActivity.set(handId, Date.now());
     this.d.store.appendEpisode({ ts: new Date().toISOString(), kind: 'system', refId: handId, text: `心智给手 ${handId} 递话：${message}`, meta: {} });
+    this.endPendingTurn(handId, true, false);
     return { ok: true as const };
   }
 
@@ -552,12 +684,33 @@ export class HandManager implements HandsPort {
         threadId: h.threadId!, excludeTurns: true, cwd, ...ta,
         config: { ...ta.config, 'shell_environment_policy.set': handEnv() }, developerInstructions: this.charter(),
       });
-      const r = await this.d.appServer.turnStart({ threadId: h.threadId!, input: [{ type: 'text', text: '## daemon 重启了\n你上一个 turn 被打断了。工作目录和你已经做的改动都还在。从停下的地方接着完成任务，完成后照常报告。', text_elements: [] }] });
+      this.beginPendingTurn(h.id);
+      let r;
+      try {
+        r = await this.d.appServer.turnStart({ threadId: h.threadId!, input: [{ type: 'text', text: '## daemon 重启了\n你上一个 turn 被打断了。工作目录和你已经做的改动都还在。从停下的地方接着完成任务，完成后照常报告。', text_elements: [] }] });
+      } catch (e) {
+        this.endPendingTurn(h.id, false, false);
+        throw e;
+      }
+      const cur = this.d.store.getHand(h.id);
+      const alreadyDone = this.isEarlyDone(h.id, r.turn, true);
+      if (!cur || cur.state !== 'working' || this.completing.has(h.id) || this.d.halted?.()) {
+        this.endPendingTurn(h.id, false, false);
+        if (!alreadyDone) {
+          try { await this.d.appServer.turnInterrupt(h.threadId!, r.turn.id); } catch { /* ignore */ }
+        }
+        return;
+      }
+      if (isTerminalTurnStatus(r.turn.status) && !this.earlyCompleted.get(h.id)?.has(r.turn.id)) {
+        this.recordEarlyCompletion(h.id, r.turn.id, r.turn.status, r.turn.error?.message ?? null);
+      }
       this.d.store.updateHand(h.id, { turnId: r.turn.id });
       this.attached.add(h.id);
+      if (!alreadyDone) this.trackActiveTurn(h.id, r.turn.id);
       this.resumedAt.set(h.id, Date.now());
       this.lastActivity.set(h.id, Date.now());
       this.d.log(`[hand] ${h.id} resumed, continuing`);
+      this.endPendingTurn(h.id, true, true);
     } catch (e) {
       const why = e instanceof Error ? e.message : String(e);
       if (h.isolation === 'worktree' && h.worktree && existsSync(h.worktree)) {
