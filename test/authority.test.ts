@@ -39,7 +39,7 @@ test('点头就是授权：等级不够的 Y 照样落地、等级跟着升；E 
   assert.deepEqual(downgrade(store, DEFAULT_GOAL_ID, 'terminal', '测试', now), [`${DEFAULT_GOAL_ID} 的 terminal：L2 → L1`]);
   assert.equal(store.listItems().filter((i) => i.type === 'status').length, 0, '不是从 L4 降下来的不占收件箱：用户什么都不用做');
   const reviewed: string[] = [];
-  const adversary = { review: async (e: { title: string }) => { reviewed.push(e.title); return { ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['没找到反例'], checked: [], unverifiable: [], model: 'fake', durationMs: 1, tokens: null } }; } };
+  const adversary = { review: async (e: { title: string }) => { reviewed.push(e.title); return { ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['没找到反例'], checked: [], unverifiable: [], model: 'fake', durationMs: 1 } }; } };
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {}, adversary: adversary as never });
   guard.set('adversaryR2Rate', 0);
   const shell = (title: string) => ({ type: 'decide' as const, title, detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [], action: { kind: 'shell' as const, cwd: dir, cmd: 'true', undo_cmd: 'true' } });

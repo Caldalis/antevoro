@@ -136,6 +136,7 @@ export class Inbox implements InboxPort {
     // 等级不拦准备，也不拦用户的点头（D73）。等级不够这个动作要的那一级，说明这个目标第一次要做这类动作、或上次出过事被降了级：
     // 端给用户之前先过对手（§7.2）。此外 R3 必过，R2 抽检，R1 只在该目标快要升级时
     let adversary: InboxItem['adversary'] = null;
+    const spent = (tokens: number): void => this.d.store.insertLedgerEntry(new Date().toISOString(), 'tokens', goalId, tokens, `adversary:${input.title.trim().slice(0, 40)}`);   // 对手花的，来一笔记一笔
     if (prepared && rLevel && capability) {
       const promotable = consecutiveAccepts(this.d.store, goalId ?? 'goal-help') >= PROMOTE_AFTER - 1;
       const probation = levelRank(levelFor(this.d.store, goalId, capability).own) < levelRank(levelNeeded(rLevel));
@@ -144,13 +145,12 @@ export class Inbox implements InboxPort {
           if (rLevel === 'R3') return bad('R3 的动作必须经对手复核，但对手还没接上');
         } else {
           const g = goalId ? this.d.store.getGoal(goalId) : this.d.store.getGoal('goal-help');
-          const r = await this.d.adversary.review({ title: input.title.trim(), goal: g ? { statement: g.statement, hypothesis: g.hypothesis, authority: g.authority } : null, recipe: describeRecipe(prepared.recipe), rLevel, capability, ...prepared.evidence });
+          const r = await this.d.adversary.review({ title: input.title.trim(), goal: g ? { statement: g.statement, hypothesis: g.hypothesis, authority: g.authority } : null, recipe: describeRecipe(prepared.recipe), rLevel, capability, ...prepared.evidence }, spent);
           if (!r.ok) {
             if (rLevel === 'R3') return bad(`R3 的动作必须经对手复核，这次没复核成：${r.why}。稍后再 publish 一次`);
             badges.push('对手未裁');
           } else {
             adversary = r.verdict;
-            if (r.verdict.tokens) this.d.store.insertLedgerEntry(now.toISOString(), 'tokens', goalId, r.verdict.tokens, `adversary:${input.title.trim().slice(0, 40)}`);
             badges.push(r.verdict.verdict === 'approve' ? '对手✓' : '对手✗');
             detail = `${detail ?? ''}\n\n对手（${r.verdict.model}，${Math.round(r.verdict.durationMs / 1000)} 秒${probation && rLevel !== 'R3' ? '；这个目标第一次要做这类动作，或上次出过事，所以先过对手' : ''}）：${r.verdict.verdict === 'approve' ? '通过' : '不通过'}\n${r.verdict.reasons.map((x) => `- ${x}`).join('\n')}${r.verdict.unverifiable.length ? `\n验不了：${r.verdict.unverifiable.join('；')}` : ''}`.trim();
             if (r.verdict.verdict === 'reject') {
@@ -176,10 +176,9 @@ export class Inbox implements InboxPort {
         if (!this.d.adversary) return bad('凭据类放行必须经对手复核，但对手还没接上');
         const gh = this.d.store.getHand(gr.handId);
         const gg = goalId ? this.d.store.getGoal(goalId) : this.d.store.getGoal('goal-help');
-        const rv = await this.d.adversary.review({ title: input.title.trim(), goal: gg ? { statement: gg.statement, hypothesis: gg.hypothesis, authority: gg.authority } : null, recipe: describeRecipe(gr), rLevel: 'R3', capability: null, intent: `${gh?.what ?? ''}\n为什么：${gh?.why ?? ''}`, diff: `被挡住的手的报告：\n${(gh?.report ?? '').slice(0, 1500)}`, verification: null, cwd: null });
+        const rv = await this.d.adversary.review({ title: input.title.trim(), goal: gg ? { statement: gg.statement, hypothesis: gg.hypothesis, authority: gg.authority } : null, recipe: describeRecipe(gr), rLevel: 'R3', capability: null, intent: `${gh?.what ?? ''}\n为什么：${gh?.why ?? ''}`, diff: `被挡住的手的报告：\n${(gh?.report ?? '').slice(0, 1500)}`, verification: null, cwd: null }, spent);
         if (!rv.ok) return bad(`凭据类放行必须经对手复核，这次没复核成：${rv.why}。稍后再申请一次`);
         adversary = rv.verdict;
-        if (rv.verdict.tokens) this.d.store.insertLedgerEntry(now.toISOString(), 'tokens', goalId, rv.verdict.tokens, `adversary:${input.title.trim().slice(0, 40)}`);
         badges.push(rv.verdict.verdict === 'approve' ? '对手✓' : '对手✗');
         detail = `${detail ?? ''}\n\n对手（${rv.verdict.model}，${Math.round(rv.verdict.durationMs / 1000)} 秒）：${rv.verdict.verdict === 'approve' ? '通过' : '不通过'}\n${rv.verdict.reasons.map((x) => `- ${x}`).join('\n')}${rv.verdict.unverifiable.length ? `\n验不了：${rv.verdict.unverifiable.join('；')}` : ''}`.trim();
         if (rv.verdict.verdict === 'reject') return { ok: false as const, rejected: `对手复核不过，没有端给用户：${rv.verdict.reasons.join('；').slice(0, 600)}`, adversary: rv.verdict };

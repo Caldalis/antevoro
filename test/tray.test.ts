@@ -209,7 +209,7 @@ test('桥接层：tray.state 读取真实收件箱、tray.opened 仅在 daemon �
   const guard = new Guard(store);
   ensureStoreDefaults(store, guard, new Date());
   guard.set('adversaryR2Rate', 0);
-  const approve = { review: async () => ({ ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['ok'], checked: [], unverifiable: [], model: 'fake', durationMs: 10, tokens: null } }) };
+  const approve = { review: async () => ({ ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['ok'], checked: [], unverifiable: [], model: 'fake', durationMs: 10 } }) };
   const inbox = new Inbox({ store, guard, attention: () => 'gap', workspace: new Workspace([ws]), stateDir: join(home, 'state'), allowedHosts: [], log: () => {}, adversary: approve as never });
   await inbox.publish({ detail: null, whyNow: 'now', nudge: 0, goalId: null, handId: null, source: null, memoryIds: [], type: 'finding', title: 'Quiet finding' });
   await inbox.publish({ detail: null, whyNow: 'now', nudge: 1, goalId: null, handId: null, source: null, memoryIds: [], type: 'finding', title: 'Ambient finding' });

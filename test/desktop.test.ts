@@ -21,7 +21,7 @@ import { needsDesktopBuild, openRunningDesktop } from '../src/cli/desktop.ts';
 
 // 桌面端的桥接层：读出来的形状对不对，发给 daemon 的请求过不过它自己的校验，配置文件改得对不对。
 
-const approve = { review: async () => ({ ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['没找到反例'], checked: ['命令只读'], unverifiable: [], model: 'fake', durationMs: 1200, tokens: null } }) };
+const approve = { review: async () => ({ ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['没找到反例'], checked: ['命令只读'], unverifiable: [], model: 'fake', durationMs: 1200 } }) };
 
 async function seeded() {
   const home = tmp('desk');

@@ -123,7 +123,7 @@ const item = (id: string, over: Partial<InboxItem>): InboxItem => {
     createdAt: ts, publishedAt: ts, reaction: null, reactedAt: null, undoneAt: null, adversary: null, delivered: 0, seenAt: null, seeBy: null, nudgedAt: ts, heldUntil: null, ...over,
   };
 };
-const approve = { verdict: 'approve' as const, reasons: [], checked: [], unverifiable: [], model: 'm', durationMs: 1, tokens: null };
+const approve = { verdict: 'approve' as const, reasons: [], checked: [], unverifiable: [], model: 'm', durationMs: 1 };
 
 test('点 Y 放行：调续做；续做失败条目留着；凭据类（R3）Y 不执行，confirm 要对手通过才执行', async () => {
   const store = new Store(join(tmp('grant-react'), 's.sqlite'));

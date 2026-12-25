@@ -125,7 +125,7 @@ export interface InboxItem {
   adversary?: AdversaryVerdict | null;   // 对手复核的裁决（R3 必有，R2 抽检）
 }
 
-export interface AdversaryVerdict { verdict: 'approve' | 'reject'; reasons: string[]; checked: string[]; unverifiable: string[]; model: string; durationMs: number; tokens: number | null }
+export interface AdversaryVerdict { verdict: 'approve' | 'reject'; reasons: string[]; checked: string[]; unverifiable: string[]; model: string; durationMs: number }
 
 
 export interface AttentionEntry {

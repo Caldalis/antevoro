@@ -56,7 +56,7 @@ function setup(actions: unknown = ACTIONS) {
   const inbox = new Inbox({
     store, guard, attention: () => 'gap', workspace: new Workspace([dir]), stateDir: join(dir, 'state'), allowedHosts: [], log: () => {},
     plugins: { actions: () => host.catalog().map((p) => ({ name: p.name, label: p.label, actions: p.actions })) },
-    adversary: { review: async () => ({ ok: true, verdict: { verdict: 'approve', reasons: ['测试里总是通过'], unverifiable: [], model: 'fake', durationMs: 1, tokens: 0 } }) } as never,
+    adversary: { review: async () => ({ ok: true, verdict: { verdict: 'approve', reasons: ['测试里总是通过'], unverifiable: [], model: 'fake', durationMs: 1 } }) } as never,
   });
   return { dir, store, guard, bus, host, inbox, calls };
 }
@@ -198,7 +198,7 @@ test('展示与确认：describeRecipe 优先展示收件人与主题；renderCo
     rLevel: 'R3', capability: 'messaging', options: null, whyNow: '客户在等回复', nudge: 2,
     landing: JSON.stringify(recipe), undo: null, createdAt: now, publishedAt: now,
     reaction: null, reactedAt: null, undoneAt: null,
-    adversary: { verdict: 'approve', reasons: ['ok'], checked: ['to'], unverifiable: [], model: 'fake', durationMs: 1000, tokens: 10 },
+    adversary: { verdict: 'approve', reasons: ['ok'], checked: ['to'], unverifiable: [], model: 'fake', durationMs: 1000 },
   };
   const cfZh = renderConfirm(item, 'zh');
   const cfEn = renderConfirm(item, 'en');
@@ -239,7 +239,7 @@ test('对手审查：plugin.action 的 evidence.diff 不再截断在 2000 字符
     adversary: {
       review: async (e: Evidence) => {
         seen.push(e);
-        return { ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['ok'], checked: ['body'], unverifiable: [], model: 'fake', durationMs: 1, tokens: 0 } };
+        return { ok: true as const, verdict: { verdict: 'approve' as const, reasons: ['ok'], checked: ['body'], unverifiable: [], model: 'fake', durationMs: 1 } };
       },
     } as never,
   });
@@ -271,9 +271,9 @@ test('对手审查：plugin.action 的 evidence.diff 不再截断在 2000 字符
     },
   };
   adv = new Adversary({ appServer: appServer as never, config: cfg, charterPath: charter, log: () => {} });
-  const r5k = await adv.review(ev);
+  const r5k = await adv.review(ev, () => {});
   assert.ok(r5k.ok && prompts[0]!.includes('TAIL_AFTER_4500') && prompts[0]!.includes('to: user@example.com'));
-  const r70k = await adv.review({ ...ev, diff: formatPluginParams({ body: 'Y'.repeat(70_000), to: 'user@example.com', subject: '超大邮件' }), cwd: null });
+  const r70k = await adv.review({ ...ev, diff: formatPluginParams({ body: 'Y'.repeat(70_000), to: 'user@example.com', subject: '超大邮件' }), cwd: null }, () => {});
   assert.ok(r70k.ok);
   assert.ok(prompts[1]!.includes('to: user@example.com'));
   assert.ok(prompts[1]!.includes('超出展示上限，没有工作目录可查'));

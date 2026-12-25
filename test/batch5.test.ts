@@ -41,7 +41,7 @@ function agentItem(store: Store, id: string, extra: Partial<InboxItem> = {}): In
   const item: InboxItem = {
     id, type: 'decide', goalId: DEFAULT_GOAL_ID, reportId: null, handId: null, status: 'published', title: `在假应用里打 36（${id}）`, detail: '细节', source: 'chief', badges: ['R3', '桌面', '对手✓'], rLevel: 'R3', capability: 'desktop_gui',
     options: null, whyNow: 'w', nudge: 1, landing: JSON.stringify(RECIPE), undo: null, createdAt: now, publishedAt: now, reaction: null, reactedAt: null, undoneAt: null,
-    adversary: { verdict: 'approve', reasons: ['只碰一个输入框'], checked: [], unverifiable: [], model: 'm', durationMs: 1, tokens: null }, ...extra,
+    adversary: { verdict: 'approve', reasons: ['只碰一个输入框'], checked: [], unverifiable: [], model: 'm', durationMs: 1 }, ...extra,
   };
   store.insertItem(item);
   return item;

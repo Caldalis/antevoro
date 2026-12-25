@@ -131,7 +131,7 @@ test('对手抽检规则：R3 必过、等级不够的必过、R2 按比例、R1
   assert.equal(needsReview('R2', 0, false, true, () => 0.99), true);
 });
 
-const fakeAdversary = (verdict: 'approve' | 'reject', reasons: string[]) => ({ review: async () => ({ ok: true as const, verdict: { verdict, reasons, checked: ['x'], unverifiable: [], model: 'fake', durationMs: 1, tokens: null } }) }) as unknown as Adversary;
+const fakeAdversary = (verdict: 'approve' | 'reject', reasons: string[]) => ({ review: async () => ({ ok: true as const, verdict: { verdict, reasons, checked: ['x'], unverifiable: [], model: 'fake', durationMs: 1 } }) }) as unknown as Adversary;
 
 test('R3 走对手与 confirm：推主分支要 git ≥ L3、对手通过才端出、批量 Y 被拒、confirm 才执行；对手否决则不端出并降级', async () => {
   const { root, repo } = repoWithRemote();

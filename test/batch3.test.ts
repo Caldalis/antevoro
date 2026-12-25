@@ -140,7 +140,7 @@ test('紧急停止：状态在库里；Y 与 confirm 不执行、N 照常；派�
   const deps = { store, bus, guard, executors: EXEC, halted: () => halted };
   const now = new Date().toISOString();
   const item = (id: string, extra: Partial<InboxItem> = {}): InboxItem => ({ id, type: 'decide', goalId: DEFAULT_GOAL_ID, reportId: null, handId: null, status: 'published', title: id, detail: null, source: null, badges: [], rLevel: 'R1', capability: 'git', options: null, whyNow: 'w', nudge: 1, landing: JSON.stringify({ kind: 'guard.set', key: 'minTrialDays', value: 1 }), undo: null, createdAt: now, publishedAt: now, reaction: null, reactedAt: null, undoneAt: null, adversary: null, ...extra });
-  store.insertItem(item('d1')); store.insertItem(item('d2')); store.insertItem(item('d3', { rLevel: 'R3', adversary: { verdict: 'approve', reasons: [], checked: [], unverifiable: [], model: 'm', durationMs: 1, tokens: null } }));
+  store.insertItem(item('d1')); store.insertItem(item('d2')); store.insertItem(item('d3', { rLevel: 'R3', adversary: { verdict: 'approve', reasons: [], checked: [], unverifiable: [], model: 'm', durationMs: 1 } }));
   let out = await applyReactions(deps, { kind: 'react', id: 'r1', note: '', picks: [{ itemId: 'd1', reaction: 'Y' }, { itemId: 'd2', reaction: 'N' }] });
   assert.equal(out[0]!.ok, false); assert.match(out[0]!.detail, /紧急停止中/);
   assert.equal(out[1]!.ok, true, 'N 照常');
