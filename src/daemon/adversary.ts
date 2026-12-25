@@ -25,6 +25,10 @@ export interface Evidence {
 export interface Verdict { verdict: 'approve' | 'reject'; reasons: string[]; checked: string[]; unverifiable: string[]; model: string; durationMs: number; tokens: number | null }
 export type ReviewResult = { ok: true; verdict: Verdict } | { ok: false; why: string };
 
+type Ruling = Omit<Verdict, 'model' | 'durationMs' | 'tokens'>;
+type Ending = { ruling: Ruling } | { why: string };   // 交了裁决，或者为什么没有
+interface Waiting { settle: (e: Ending) => void; tokens: number | null }
+
 const TIMEOUT_MS = 4 * 60_000;
 const DIFF_CAP = 60_000;
 
@@ -48,14 +52,17 @@ export class Adversary {
   private charterPath: string;
   private log: (l: string) => void;
   private repos: () => string[];
-  private pending = new Map<string, { resolve: (v: Omit<Verdict, 'model' | 'durationMs' | 'tokens'>) => void }>();
-  private tokens = new Map<string, number>();
+  private pending = new Map<string, Waiting>();
 
   constructor(deps: { appServer: AppServer; config: AntevoroConfig; charterPath: string; log: (l: string) => void; repos?: () => string[] }) {
     this.appServer = deps.appServer; this.config = deps.config; this.charterPath = deps.charterPath; this.log = deps.log; this.repos = deps.repos ?? (() => []);
   }
 
-  swap(appServer: AppServer): void { this.appServer = appServer; }
+  // 引擎重拉后旧线程已经没了：在等的复核当场收场，不等满 4 分钟
+  swap(appServer: AppServer): void {
+    this.appServer = appServer;
+    for (const w of [...this.pending.values()]) w.settle({ why: '引擎重启，复核中断' });
+  }
 
   // app-server 的 item/tool/call 路由到这里：只认自己线程的 verdict
   onToolCall(p: { threadId: string; tool: string; arguments: unknown }): { contentItems: Array<{ type: 'inputText'; text: string }>; success: boolean } | null {
@@ -66,17 +73,22 @@ export class Adversary {
     const verdict = a.verdict === 'approve' || a.verdict === 'reject' ? a.verdict : null;
     if (!verdict) return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: false, rejected: 'verdict 只能是 approve 或 reject' }) }], success: true };
     const strs = (x: unknown) => (Array.isArray(x) ? x.map((s) => String(s).slice(0, 500)).slice(0, 20) : []);
-    waiter.resolve({ verdict, reasons: strs(a.reasons), checked: strs(a.checked), unverifiable: strs(a.unverifiable) });
-    this.pending.delete(p.threadId);
+    waiter.settle({ ruling: { verdict, reasons: strs(a.reasons), checked: strs(a.checked), unverifiable: strs(a.unverifiable) } });
     return { contentItems: [{ type: 'inputText', text: JSON.stringify({ ok: true, note: '裁决已收到，可以结束' }) }], success: true };
   }
 
   onNotification(method: string, params: any): void {
-    const threadId: string | undefined = params?.threadId;
-    if (!threadId || !this.pending.has(threadId)) return;
+    const waiter = this.pending.get(params?.threadId);
+    if (!waiter) return;
     if (method === 'thread/tokenUsage/updated') {
       const total = params?.tokenUsage?.total?.totalTokens ?? params?.tokenUsage?.total?.total_tokens ?? null;
-      if (typeof total === 'number') this.tokens.set(threadId, total);
+      if (typeof total === 'number') waiter.tokens = total;
+    } else if (method === 'turn/completed') {
+      // 交过裁决的已经不在等：turn 结束了还在等，就是没交
+      const status = params?.turn?.status, err = params?.turn?.error?.message;
+      waiter.settle({ why: status === 'completed' ? '对手没调 verdict 就结束了' : `对手 turn ${String(status ?? '出错')}${err ? `：${String(err).slice(0, 200)}` : ''}` });
+    } else if (method === 'thread/status/changed' && params?.status?.type === 'systemError') {
+      waiter.settle({ why: '对手线程 systemError' });
     }
   }
 
@@ -95,27 +107,29 @@ export class Adversary {
     } catch (err) {
       return { ok: false, why: `对手线程起不来：${err instanceof Error ? err.message : String(err)}` };
     }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const result = new Promise<Omit<Verdict, 'model' | 'durationMs' | 'tokens'> | null>((resolve) => {
-      this.pending.set(threadId, { resolve });
-      timer = setTimeout(() => { if (this.pending.delete(threadId)) resolve(null); }, TIMEOUT_MS);
+    let turnId: string | null = null;
+    const waiter: Waiting = { settle: () => {}, tokens: null };
+    const ended = new Promise<Ending>((resolve) => {
+      const timer = setTimeout(() => {
+        // 不等了就打断：不然它在后台接着烧 token，交来的裁决也没人收
+        if (turnId) void this.appServer.turnInterrupt(threadId, turnId).catch(() => undefined);
+        waiter.settle({ why: `对手 ${TIMEOUT_MS / 60_000} 分钟内没有交出裁决` });
+      }, TIMEOUT_MS);
+      waiter.settle = (end) => { clearTimeout(timer); this.pending.delete(threadId); resolve(end); };
     });
+    this.pending.set(threadId, waiter);
     try {
-      await this.appServer.turnStart({ threadId, input: [{ type: 'text', text: renderEvidence(e), text_elements: [] }] });
+      turnId = (await this.appServer.turnStart({ threadId, input: [{ type: 'text', text: renderEvidence(e), text_elements: [] }] })).turn.id;
     } catch (err) {
-      clearTimeout(timer);
-      this.pending.delete(threadId);
-      return { ok: false, why: `对手 turn 起不来：${err instanceof Error ? err.message : String(err)}` };
+      waiter.settle({ why: `对手 turn 起不来：${err instanceof Error ? err.message : String(err)}` });
     }
-    const v = await result;
-    clearTimeout(timer);
+    const end = await ended;
     const durationMs = Date.now() - t0;
-    if (!v) {
-      this.log(`[adversary] no verdict within ${TIMEOUT_MS / 60_000} min for ${e.title.slice(0, 40)}`);
-      return { ok: false, why: `对手 ${TIMEOUT_MS / 60_000} 分钟内没有交出裁决` };
+    if ('why' in end) {
+      this.log(`[adversary] no verdict after ${Math.round(durationMs / 1000)}s for ${e.title.slice(0, 40)}: ${end.why}`);
+      return { ok: false, why: end.why };
     }
-    const verdict: Verdict = { ...v, model: model.model, durationMs, tokens: this.tokens.get(threadId) ?? null };
-    this.tokens.delete(threadId);
+    const verdict: Verdict = { ...end.ruling, model: model.model, durationMs, tokens: waiter.tokens };
     this.log(`[adversary] ${verdict.verdict} in ${Math.round(durationMs / 1000)}s: ${e.title.slice(0, 50)}${verdict.reasons.length ? ` — ${verdict.reasons[0]!.slice(0, 100)}` : ''}`);
     return { ok: true, verdict };
   }

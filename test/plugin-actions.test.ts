@@ -267,6 +267,7 @@ test('对手审查：plugin.action 的 evidence.diff 不再截断在 2000 字符
     turnStart: async ({ threadId, input }: { threadId: string; input: Array<{ text: string }> }) => {
       prompts.push(input[0]!.text);
       queueMicrotask(() => adv.onToolCall({ threadId, tool: 'verdict', arguments: { verdict: 'approve', reasons: ['ok'], checked: [], unverifiable: [] } }));
+      return { turn: { id: 'turn-1', status: 'inProgress' } };
     },
   };
   adv = new Adversary({ appServer: appServer as never, config: cfg, charterPath: charter, log: () => {} });
