@@ -129,3 +129,30 @@ test('scratch 手交付：不给 files 仍搬全部新增文件，条目里没�
   assert.doesNotMatch(item.detail ?? '', /不交付/);
   store.close();
 });
+
+test('scratch 手分两批交付：后一批落地不影响前一批的核对，用户改过的那批不撤、文件留着，没改过的照样能撤', async () => {
+  const { out, store, made, pub, deps } = setup();
+  const h = made('hand-sx6', { 'a.txt': 'A\n', 'b.txt': 'B\n' });
+  const land = async (file: string): Promise<string> => {
+    const p = await pub(h.id, [file]);
+    assert.ok(p.ok, (p as { rejected?: string }).rejected ?? '');
+    const itemId = p.ok ? p.itemId : '';
+    const y = await applyReactions(deps, { kind: 'react', id: `r-${file}`, note: '', picks: [{ itemId, reaction: 'Y' }] });
+    assert.ok(y[0]!.ok, y[0]!.detail);
+    return itemId;
+  };
+  const undo = (itemId: string) => applyUndo(deps, { kind: 'undo', id: `u-${itemId}`, itemId, note: '' });
+  const first = await land('a.txt');
+  const second = await land('b.txt');
+  writeFileSync(join(out, 'a.txt'), 'A\n用户加的一段\n');
+  const no = await undo(first);
+  assert.ok(!no.ok && /又改过 a\.txt/.test(no.detail), no.detail);
+  assert.equal(readFileSync(join(out, 'a.txt'), 'utf8'), 'A\n用户加的一段\n');
+  const yes = await undo(second);
+  assert.ok(yes.ok, yes.detail);
+  assert.deepEqual([existsSync(join(out, 'a.txt')), existsSync(join(out, 'b.txt'))], [true, false]);
+  writeFileSync(join(out, 'a.txt'), 'A\n');
+  const later = await undo(first);
+  assert.ok(later.ok && !existsSync(join(out, 'a.txt')), later.detail);
+  store.close();
+});

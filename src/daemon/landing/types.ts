@@ -29,7 +29,8 @@ export interface GitResetUndo { kind: 'git.reset'; repo: string; branch: string;
 export interface BranchRestoreUndo { kind: 'git.branch.restore'; repo: string; branch: string; sha: string }
 export interface RemoteResetUndo { kind: 'git.remote.reset'; repo: string; remote: string; branch: string; to: string | null; from: string }   // to=null：远端原本没有这条分支，撤销即删
 export interface ShellUndo { kind: 'shell.undo'; cwd: string; cmd: string; network: boolean }
-export interface FsRestoreUndo { kind: 'fs.restore'; dir: string; snapshotDir: string; files: Array<{ path: string; was: 'present' | 'absent' }> }
+// after：落地之后这个文件该是什么样，哈希，或 null（落地把它删了）；旧条目没有这一项
+export interface FsRestoreUndo { kind: 'fs.restore'; dir: string; snapshotDir: string; files: Array<{ path: string; was: 'present' | 'absent'; after?: string | null }> }
 export interface LarkRecallUndo { kind: 'lark.recall'; messageId: string; to: string; toName: string; sentAt: string }
 export type Undo = GitResetUndo | BranchRestoreUndo | RemoteResetUndo | ShellUndo | FsRestoreUndo | LarkRecallUndo;
 
@@ -249,7 +250,7 @@ export function parseUndo(raw: string | null | undefined): Undo | null {
     case 'git.branch.restore': return s('repo') && s('branch') && s('sha') ? { kind: 'git.branch.restore', repo: s('repo')!, branch: s('branch')!, sha: s('sha')! } : null;
     case 'git.remote.reset': return s('repo') && s('remote') && s('branch') && s('from') ? { kind: 'git.remote.reset', repo: s('repo')!, remote: s('remote')!, branch: s('branch')!, to: s('to'), from: s('from')! } : null;
     case 'shell.undo': return s('cwd') && s('cmd') ? { kind: 'shell.undo', cwd: s('cwd')!, cmd: s('cmd')!, network: !!u.network } : null;
-    case 'fs.restore': return s('dir') && s('snapshotDir') && Array.isArray(u.files) ? { kind: 'fs.restore', dir: s('dir')!, snapshotDir: s('snapshotDir')!, files: (u.files as Array<{ path: string; was: 'present' | 'absent' }>).filter((f) => f && typeof f.path === 'string' && (f.was === 'present' || f.was === 'absent')) } : null;
+    case 'fs.restore': return s('dir') && s('snapshotDir') && Array.isArray(u.files) ? { kind: 'fs.restore', dir: s('dir')!, snapshotDir: s('snapshotDir')!, files: (u.files as FsRestoreUndo['files']).filter((f) => f && typeof f.path === 'string' && (f.was === 'present' || f.was === 'absent')) } : null;
     case 'lark.recall': return s('messageId') && s('to') && s('toName') && s('sentAt') ? { kind: 'lark.recall', messageId: s('messageId')!, to: s('to')!, toName: s('toName')!, sentAt: s('sentAt')! } : null;
     default: return null;
   }
