@@ -261,7 +261,7 @@ test('查询：缺授权给出怎么授，别的失败原样带回', async () =>
   assert.ok(!r2.ok && r2.error === '网络不通');
 });
 
-test('飞书插件进程：说 hello、init 之后能答查询；参数不合规的查询不碰 lark-cli，stop 就退出', async () => {
+test('飞书插件进程：说 hello、init 之后能答查询；参数不合规的查询不碰 lark-cli，处理时抛异常也有答复，stop 就退出', async () => {
   const dir = fileURLToPath(new URL('../plugins/lark/', import.meta.url));
   const proc = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', 'main.ts'], { cwd: dir, stdio: ['pipe', 'pipe', 'inherit'] });
   const got: Msg[] = [];
@@ -277,6 +277,9 @@ test('飞书插件进程：说 hello、init 之后能答查询；参数不合规
     const r = got.find((m) => m.t === 'result')!;
     assert.deepEqual([r.id, r.ok], ['q1', false]);
     assert.ok(String(r.error).includes('格式不对'));
+    send({ t: 'query', id: 'q2', op: 'chats', params: { query: '带\u0000的' } });   // execFile 不收 NUL，当场抛
+    await until(() => got.some((m) => m.id === 'q2'));
+    assert.equal(got.find((m) => m.id === 'q2')!.ok, false);
     send({ t: 'stop' });
     assert.equal(await exited, 0);
   } finally { proc.kill(); }

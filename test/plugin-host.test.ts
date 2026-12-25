@@ -28,12 +28,14 @@ createInterface({ input: process.stdin }).on('line', (l) => {
   if (m.t === 'query' && m.op === 'auth') out({ t: 'health', status: 'needs_auth', detail: '缺授权 demo:read', hint: '跑一次 demo login' });
   if (m.t === 'query' && m.op === 'fix') out({ t: 'health', status: 'ok', detail: '', hint: null });
   if (m.t === 'query' && m.op === 'env') out({ t: 'result', id: m.id, ok: true, data: { electronAsNode: process.env.ELECTRON_RUN_AS_NODE ?? null, path: process.env.PATH ?? '', secretLeak: process.env.ANTEVORO_TEST_SECRET ?? null } });
-  if (m.t === 'query' && m.op !== 'env') out({ t: 'result', id: m.id, ok: true, data: { echo: m.params } });
+  if (m.t === 'query' && m.op === 'long') out({ t: 'result', id: m.id, ok: true, data: m.params.unit.repeat(m.params.times) });
+  if (m.t === 'query' && m.op === 'chatty') out({ t: 'signal', type: 'demo.long', key: 'l1', summary: 'x'.repeat(300 * 1024), salience: 1 });
+  if (m.t === 'query' && !['env', 'long'].includes(m.op)) out({ t: 'result', id: m.id, ok: true, data: { echo: m.params } });
   if (m.t === 'stop') process.exit(0);
 });
 `;
 
-const OPS = ['echo', 'burst', 'auth', 'fix', 'env'];
+const OPS = ['echo', 'burst', 'auth', 'fix', 'env', 'long', 'chatty'];
 const until = async (f: () => boolean, ms = 8000): Promise<void> => { const t0 = Date.now(); while (!f()) { if (Date.now() - t0 > ms) throw new Error('等超时了'); await new Promise((r) => setTimeout(r, 40)); } };
 
 function setup(settings: Record<string, PluginSetting> = {}, where: 'bundled' | 'user' = 'bundled', extra: Record<string, unknown> = {}) {
@@ -49,8 +51,9 @@ function setup(settings: Record<string, PluginSetting> = {}, where: 'bundled' | 
   const bus = new SignalBus();
   const signals: Signal[] = [];
   bus.subscribe((s) => signals.push(s));
-  const host = new PluginHost({ home: dir, bundledDir: bundled, settings, store, bus, log: () => {}, onInbox: () => {} });
-  return { store, host, signals };
+  const logs: string[] = [];
+  const host = new PluginHost({ home: dir, bundledDir: bundled, settings, store, bus, log: (l) => logs.push(l), onInbox: () => {} });
+  return { store, host, signals, logs };
 }
 const ready = (host: PluginHost): Promise<void> => until(() => host.snapshot()[0]?.health === 'ok');
 
@@ -74,6 +77,39 @@ test('宿主：信号盖章成 plugin:<名字>，显著度封顶，同 key 去�
     assert.ok(!no.ok && /没有叫 send/.test(no.rejected));
     const gone = await host.query('mail', 'x', {});
     assert.ok(!gone.ok && /没有在跑的插件/.test(gone.rejected));
+  } finally { host.stop(); store.close(); }
+});
+
+test('宿主：查询结果有多长都马上有答复：大的截短、超过上限的说明原因；插件主动说的长行照旧丢掉', async () => {
+  const { store, host, signals, logs } = setup();
+  host.start();
+  try {
+    await ready(host);
+    const ask = async (unit: string, times: number) => { const t0 = Date.now(); const r = await host.query('demo', 'long', { unit, times }); return { r, ms: Date.now() - t0 }; };
+    const big = await ask('消息正文', 256 * 1024);   // 约 100 万字
+    assert.ok(big.r.ok && big.r.truncated && big.r.text === '消息正文'.repeat(3000), JSON.stringify(big.r).slice(0, 200));
+    const huge = await ask('x', 17 * 1024 * 1024);
+    assert.ok(!huge.r.ok && /有 17\.0 MB，超过上限 16\.0 MB/.test(huge.r.rejected), JSON.stringify(huge.r).slice(0, 200));
+    assert.ok(big.ms < 10_000 && huge.ms < 10_000, `没有等到 30 秒超时：${big.ms}、${huge.ms}`);
+    assert.ok((await host.query('demo', 'chatty', {})).ok, '夹着一条过长的信号，不耽误答查询');
+    assert.equal(signals.filter((s) => s.type === 'demo.long').length, 0);
+    assert.equal(logs.filter((l) => /一行太长/.test(l)).length, 2);
+  } finally { host.stop(); store.close(); }
+});
+
+test('宿主：长结果先切后脱敏，切口处的半个密钥不漏出去；特制的长文本不会卡住', async () => {
+  const { store, host } = setup();
+  host.start();
+  try {
+    await ready(host);
+    const key = `-----BEGIN PRIVATE KEY-----\\n${'K'.repeat(1600)}\\n-----END PRIVATE KEY-----\\n`;
+    for (const times of [1, 18, 19, 20, 60]) {
+      const r = await host.query('demo', 'long', { unit: key, times });
+      assert.ok(r.ok && !r.text.includes('KKKK'), `${times} 个私钥`);
+    }
+    const t0 = Date.now();
+    const r = await host.query('demo', 'long', { unit: 'eyJ-', times: 60 * 1024 });   // 整份去扫要十几秒
+    assert.ok(r.ok && r.truncated && Date.now() - t0 < 5000, `用了 ${Date.now() - t0} 毫秒`);
   } finally { host.stop(); store.close(); }
 });
 

@@ -9,7 +9,8 @@ import { withUserBin } from '../launchd.ts';
 const RESTART_BACKOFF_MS = [5_000, 30_000, 120_000, 300_000];
 const STABLE_MS = 60_000;          // 活过这么久才算稳，崩溃计数清零
 const QUERY_TIMEOUT_MS = 30_000;
-const MAX_LINE = 256 * 1024;       // 过长的一行丢掉
+const MAX_LINE = 256 * 1024;       // 插件主动说的话：过长的一行丢掉
+const MAX_RESULT = 16 * 1024 * 1024;   // 我们问出来的结果可以长，宿主那层再截短；上限和 lark-cli 一次的输出一样
 
 export type QueryResult = { ok: true; data: unknown } | { ok: false; error: string };
 export type Said = Exclude<PluginMsg, { t: 'result' }>;
@@ -74,7 +75,7 @@ export class Runner {
 
   private gone(proc: ChildProcess, note: string): void {
     if (this.proc === proc) this.proc = null;
-    for (const [id, w] of this.waiting) { clearTimeout(w.timer); w.done({ ok: false, error: '插件退出了' }); this.waiting.delete(id); }
+    for (const id of [...this.waiting.keys()]) this.settle(id, { ok: false, error: '插件退出了' });
     if (this.stopped) return;
     if (Date.now() - this.startedAt > STABLE_MS) this.crashes = 0;
     const wait = RESTART_BACKOFF_MS[Math.min(this.crashes, RESTART_BACKOFF_MS.length - 1)]!;
@@ -87,19 +88,29 @@ export class Runner {
 
   private line(raw: string): void {
     if (!raw.trim()) return;
-    if (raw.length > MAX_LINE) { this.d.onBad('一行太长，丢掉'); return; }
+    if (raw.length > MAX_LINE) {
+      const id = [...this.waiting.keys()].find((x) => raw.includes(`"${x}"`));   // 长的一行只收在等的那个结果
+      if (!id || raw.length > MAX_RESULT) {
+        const mb = (n: number): string => `${(n / 1024 / 1024).toFixed(1)} MB`;
+        this.d.onBad(`一行太长（${mb(raw.length)}），丢掉`);
+        // 答了但收不下：当场告诉等的人，不让它白等到超时
+        if (id) this.settle(id, { ok: false, error: `插件答了，但结果有 ${mb(raw.length)}，超过上限 ${mb(MAX_RESULT)}，没收` });
+        return;
+      }
+    }
     const p = parseLine(raw);
     if (!p.ok) { this.d.onBad(p.why); return; }
     const m = p.msg;
-    if (m.t === 'result') {
-      const w = this.waiting.get(m.id);
-      if (!w) return;
-      clearTimeout(w.timer);
-      this.waiting.delete(m.id);
-      w.done(m.ok ? { ok: true, data: m.data } : { ok: false, error: m.error ?? '插件没说原因' });
-      return;
-    }
-    this.d.onMsg(m);
+    if (m.t === 'result') this.settle(m.id, m.ok ? { ok: true, data: m.data } : { ok: false, error: m.error ?? '插件没说原因' });
+    else this.d.onMsg(m);
+  }
+
+  private settle(id: string, r: QueryResult): void {
+    const w = this.waiting.get(id);
+    if (!w) return;
+    clearTimeout(w.timer);
+    this.waiting.delete(id);
+    w.done(r);
   }
 
   send(m: HostMsg): boolean {

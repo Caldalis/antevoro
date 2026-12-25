@@ -20,6 +20,8 @@ import { renderTellReply } from './reply.ts';
 const HOUR = 3_600_000;
 const MAX_KEYS = 5000;
 const QUERY_CHARS = 12_000;
+const SCRUB_CHARS = 32_000;          // 查询结果只洗开头这么多再截短
+const SCRUB_TAIL = 8_000;            // 切口处可能留着半个密钥，切过的丢掉这么长的尾巴（RSA-8192 的私钥约 6400 字）
 const QUERIES_PER_HOUR = 60;
 const CRASHES_BEFORE_NOTICE = 3;
 const TELLS_PER_HOUR = 20;           // 经插件对它说的话，每小时最多这么多句
@@ -39,6 +41,14 @@ const rememberMap = <V>(map: Map<string, V>, key: string, value: V, max: number)
   map.set(key, value);
 };
 const clipChars = (s: string, max: number): string => (s.length <= max ? s : [...s].slice(0, max).join(''));
+
+// 洗掉密钥再截短。结果可能有十几 MB，先切后洗：脱敏的正则碰上特制文本是平方级的，整份去扫会卡住主循环
+function excerpt(full: string): { text: string; truncated: boolean } {
+  const cut = full.length > SCRUB_CHARS;
+  const clean = redactSecrets(cut ? full.slice(0, SCRUB_CHARS) : full);
+  const keep = cut ? Math.max(0, clean.length - SCRUB_TAIL) : clean.length;
+  return { text: clean.slice(0, Math.min(QUERY_CHARS, keep)), truncated: cut || clean.length > QUERY_CHARS };
+}
 
 export const BUNDLED_PLUGINS = fileURLToPath(new URL('../../../plugins', import.meta.url));   // 仓库自带的插件，默认开
 export type PluginSetting = PluginConfig;
@@ -147,8 +157,7 @@ export class PluginHost {
     l.queried++;
     const r = await l.runner.request(op, params);
     if (!r.ok) return { ok: false, rejected: `插件 ${name} 查询失败：${r.error}` };
-    const text = redactSecrets(typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 1) ?? '');
-    return { ok: true, plugin: name, op, text: text.slice(0, QUERY_CHARS), truncated: text.length > QUERY_CHARS };
+    return { ok: true, plugin: name, op, ...excerpt(typeof r.data === 'string' ? r.data : JSON.stringify(r.data, null, 1) ?? '') };
   }
 
   private handle(l: Live, m: Said): void {
