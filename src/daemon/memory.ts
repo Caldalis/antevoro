@@ -76,13 +76,12 @@ export class Memory {
 
     const wantMemory = layers.filter((l): l is MemoryLayer => l === 'fact' || l === 'experience');
     if (wantMemory.length) {
-      const ranked = new Map<string, number>();
-      if (q.query?.trim()) for (const r of this.store.searchMemory(q.query, limit * 5)) ranked.set(r.id, r.rank);
+      const only = { layer: wantMemory.length === 1 ? wantMemory[0] : undefined, status: statuses, since: q.since, until: q.until };
+      const ranked = new Map(q.query?.trim() ? this.store.searchMemory(q.query, limit * 5, only).map((r) => [r.id, r.rank]) : []);
       const candidates = q.query?.trim()
         ? [...ranked.keys()].map((id) => this.store.getMemory(id)).filter((m): m is MemoryEntry => !!m)
-        : this.store.listMemory({ status: statuses, limit: limit * 5 });
+        : this.store.listMemory({ ...only, limit: limit * 5 });
       for (const m of candidates) {
-        if (!wantMemory.includes(m.layer) || !statuses.includes(m.status) || !inRange(m.createdAt)) continue;
         const rel = q.query?.trim() ? Math.max(0.05, -(ranked.get(m.id) ?? -0.05)) : 1;
         const score = rel * (0.4 + 0.6 * recency(m.createdAt)) * (0.5 + 0.5 * m.confidence) * (m.status === 'active' ? 1 : 0.6);
         hits.push({
@@ -93,12 +92,9 @@ export class Memory {
     }
     if (layers.includes('episode')) {
       const eps: Episode[] = q.query?.trim()
-        ? this.store.searchEpisodes(q.query, limit * 3).map((r) => this.store.getEpisode(r.id)).filter((e): e is Episode => !!e)
+        ? this.store.searchEpisodes(q.query, limit * 3, { since: q.since, until: q.until }).map((r) => this.store.getEpisode(r.id)).filter((e): e is Episode => !!e)
         : this.store.listEpisodes({ since: q.since, until: q.until, limit: limit * 3 });
-      for (const e of eps) {
-        if (!inRange(e.ts)) continue;
-        hits.push({ id: e.id, layer: 'episode', text: e.text, ts: e.ts, kind: e.kind, score: 0.3 + 0.7 * recency(e.ts) });
-      }
+      for (const e of eps) hits.push({ id: e.id, layer: 'episode', text: e.text, ts: e.ts, kind: e.kind, score: 0.3 + 0.7 * recency(e.ts) });
     }
     if (layers.includes('goal')) {
       const needle = (q.query ?? '').trim().toLowerCase();
@@ -109,12 +105,12 @@ export class Memory {
     }
     if (q.query?.trim()) this.expandRelated(hits, wantMemory, statuses, inRange);
     hits.sort((a, b) => b.score - a.score);
-    const kept: RecallHit[] = [];
+    const out: RecallHit[] = [];
     for (const h of hits) {
-      if ((h.layer === 'fact' || h.layer === 'experience') && kept.some((k) => k.layer === h.layer && k.status === h.status && textSimilarity(k.text, h.text) >= 0.9)) continue;
-      kept.push(h);
+      if (out.length >= limit) break;
+      if ((h.layer === 'fact' || h.layer === 'experience') && out.some((k) => k.layer === h.layer && k.status === h.status && textSimilarity(k.text, h.text) >= 0.9)) continue;
+      out.push(h);
     }
-    const out = kept.slice(0, limit);
     const ts = now.toISOString();
     for (const h of out) {
       if (opts.touch !== false && (h.layer === 'fact' || h.layer === 'experience')) {
@@ -155,9 +151,10 @@ export class Memory {
     if (!text) return reject('text 不能为空');
     if ([...text].length > MAX_TEXT) return reject(`text 超过 ${MAX_TEXT} 字`);
     // 缺来源缺可信度不拒（模型常忘，拒了只是白费一轮）：按推断处理，可信度封顶 0.7
-    const source = input.source && SOURCE_TYPES.includes(input.source.type) ? input.source : { type: 'inferred' as const, ref: null };
+    const sourced = !!input.source && SOURCE_TYPES.includes(input.source.type);
+    const source = sourced ? input.source! : { type: 'inferred' as const, ref: null };
     const rawConf = typeof input.confidence === 'number' && input.confidence >= 0 && input.confidence <= 1 ? input.confidence : 0.6;
-    const confidence = (input.source ? rawConf : Math.min(rawConf, 0.7));
+    const confidence = sourced ? rawConf : Math.min(rawConf, 0.7);
     let superseded: string | null = null;
     if (input.supersedes) {
       const old = this.store.getMemory(input.supersedes);
@@ -280,9 +277,19 @@ export class Memory {
   // 没有未收下的用户改动、且内容有变化时才写文件
   renderViews(now: Date = new Date()): string[] {
     const texts = this.renderAll(now);
+    // 主题没了：先删掉我们渲染过、用户没动过的旧页再写新的（只换了大小写的旧名，在 macOS 上就是新页那个文件）；用户动过的等收下后再删
+    const next = [...texts.keys()].filter((f) => f.startsWith(`${PAGE_DIR}/`));
+    const keepPending: string[] = [];
+    for (const f of this.renderedPages()) {
+      if (next.includes(f)) continue;
+      if (this.store.getChief(`view_pending:${f}`)) { keepPending.push(f); continue; }
+      rmSync(this.viewPath(f), { force: true });
+      this.store.setChief(`view_hash:${f}`, null);
+      this.store.setChief(`view_text:${f}`, null);
+    }
     const written: string[] = [];
     for (const [f, text] of texts) {
-      if (this.store.getChief(`view_pending:${f}`)) continue;
+      if (this.store.getChief(`view_pending:${f}`) || keepPending.some((p) => foldName(p) === foldName(f))) continue;
       const path = this.viewPath(f);
       const h = sha(text);
       if (existsSync(path) && this.store.getChief(`view_hash:${f}`) === h && sha(readFileSync(path, 'utf8')) === h) continue;
@@ -291,17 +298,6 @@ export class Memory {
       this.store.setChief(`view_hash:${f}`, h);
       this.store.setChief(`view_text:${f}`, text);
       written.push(f);
-    }
-    // 主题没了：删掉我们渲染过、用户没动过的旧页；用户动过的等收下后再删
-    const prev = this.renderedPages();
-    const next = [...texts.keys()].filter((f) => f.startsWith(`${PAGE_DIR}/`));
-    const keepPending: string[] = [];
-    for (const f of prev) {
-      if (next.includes(f)) continue;
-      if (this.store.getChief(`view_pending:${f}`)) { keepPending.push(f); continue; }
-      rmSync(this.viewPath(f), { force: true });
-      this.store.setChief(`view_hash:${f}`, null);
-      this.store.setChief(`view_text:${f}`, null);
     }
     this.store.setChief('view_pages', JSON.stringify([...next, ...keepPending]));
     this.store.setChief('views_dirty', null);
@@ -517,15 +513,18 @@ function sanitizeTag(s: string): string {
   return s.trim().replace(/[\/\\:：]+/g, '-').replace(/\s+/g, '-').replace(/[^\p{L}\p{N}._-]/gu, '').replace(/^\.+/, '').slice(0, 60);
 }
 
+// macOS 的文件名不分大小写、也不分 Unicode 的组合写法：API.md 和 api.md 是同一个文件
+const foldName = (name: string): string => name.normalize('NFC').toLowerCase();
+
 function pageNames(tags: string[]): Map<string, string> {
   const out = new Map<string, string>();
   const used = new Set<string>();
   for (const tag of [...new Set(tags)].sort((a, b) => a.localeCompare(b, 'zh'))) {
     const base = sanitizeTag(tag) || '其他';
     let name = base;
-    if (used.has(name)) name = `${base}-${sha(tag).slice(0, 6)}`;
-    while (used.has(name)) name = `${base}-${sha(`${tag}:${name}`).slice(0, 6)}`;
-    used.add(name);
+    if (used.has(foldName(name))) name = `${base}-${sha(tag).slice(0, 6)}`;
+    while (used.has(foldName(name))) name = `${base}-${sha(`${tag}:${name}`).slice(0, 6)}`;
+    used.add(foldName(name));
     out.set(tag, `${PAGE_DIR}/${name}.md`);
   }
   return out;

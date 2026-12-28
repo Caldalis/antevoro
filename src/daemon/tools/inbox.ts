@@ -102,6 +102,6 @@ export const nudgeItem: ToolDef = {
   },
   handle(a, ctx) {
     if (!ctx.inbox) return { ok: false, rejected: '收件箱还没接上' };
-    return ctx.inbox.nudge(a.item_id, Math.round(a.nudge), a.see_by === undefined ? undefined : a.see_by, String(a.why ?? ''));
+    return ctx.inbox.nudge(a.item_id, Math.round(a.nudge), a.see_by ?? undefined, String(a.why ?? ''));
   },
 };

@@ -248,10 +248,10 @@ export class Queries {
     return this.read((store) => {
       const status: MemoryEntry['status'][] = includeInactive ? ['active', 'superseded', 'archived'] : ['active'];
       const q = query.trim();
-      const rows = q
-        ? store.searchMemory(q, 80).map((r) => store.getMemory(r.id)).filter((m): m is MemoryEntry => m !== null && status.includes(m.status))
-        : store.listMemory({ status, limit: 300 });
-      return rows.filter((m) => layer === 'all' || m.layer === layer);
+      const only = { status, layer: layer === 'all' ? undefined : layer };
+      return q
+        ? store.searchMemory(q, 80, only).map((r) => store.getMemory(r.id)).filter((m): m is MemoryEntry => m !== null)
+        : store.listMemory({ ...only, limit: 300 });
     }, []);
   }
 

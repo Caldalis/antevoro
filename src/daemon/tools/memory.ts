@@ -44,7 +44,7 @@ export const remember: ToolDef = {
   },
   handle(a, ctx) {
     const r = ctx.memory.remember({
-      layer: a.layer, text: a.text, source: { type: a.source?.type, ref: a.source?.ref ?? null }, confidence: a.confidence,
+      layer: a.layer, text: a.text, source: a.source ? { type: a.source.type, ref: a.source.ref ?? null } : undefined, confidence: a.confidence,
       supersedes: a.supersedes ?? null, tags: a.tags ?? [], goalId: a.goal_id ?? null, volatile: a.volatile === true,
     }, 'chief', ctx.now());
     return r;

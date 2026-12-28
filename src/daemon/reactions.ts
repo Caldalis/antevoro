@@ -184,11 +184,14 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       if (recipe.kind === 'goal.patch') {
         const g = store.getGoal(recipe.goalId);
         if (!g) return { ok: false, detail: `目标 ${recipe.goalId} 不存在了` };
-        const merged = recipe.patch.scopes && typeof recipe.patch.scopes === 'object' ? { ...recipe.patch, scopes: { ...(g.scopes ?? {}), ...(recipe.patch.scopes as object) } } : recipe.patch;
-        store.updateGoal(g.id, { ...merged, history: [...g.history, { ts: now, by: 'user', patch: recipe.patch, why: '用户 Y 了心智的提议' }] } as Partial<Goal>);
+        const change = proposedChange(recipe.patch);
+        store.updateGoal(g.id, {
+          ...change, ...(change.authority ? { authority: { ...g.authority, ...change.authority } } : {}), ...(change.scopes ? { scopes: { ...g.scopes, ...change.scopes } } : {}),
+          history: [...g.history, { ts: now, by: 'user', patch: change, why: '用户 Y 了心智的提议' }],
+        } as Partial<Goal>);
         close('Y');
-        const notes = recipe.patch.authority ? propagateAuthority(store, g.id, now, '用户 Y 了升级提议') : [];
-        return { ok: true, detail: `目标已改：${JSON.stringify(recipe.patch)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
+        const notes = change.authority ? propagateAuthority(store, g.id, now, '用户 Y 了升级提议') : [];
+        return { ok: true, detail: `目标已改：${JSON.stringify(change)}${notes.length ? `；小目标跟着升：${notes.join('；')}` : ''}` };
       }
       if (recipe.kind === 'guard.set') {
         const invalid = validateGuardValue(recipe.key, recipe.value);
@@ -290,6 +293,15 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
   const said = remark ? `答：${answer}（备注：${remark}）` : `答：${answer}`;
   close(k === 0 ? `=0:${answer.slice(0, 200)}` : p.reaction, { detail: `${item.detail ?? ''}\n\n${said}`.trim() });
   return { ok: true, detail: said };
+}
+
+// 一条改目标的提议真正要改的：null 是没给；等级只认它点名的那几类（早先的条目存着提议时的整张等级表，给了范围的才是它要升的）
+type GoalChange = Record<string, unknown> & { authority?: Partial<Goal['authority']>; scopes?: Goal['scopes'] };
+function proposedChange(patch: Record<string, unknown>): GoalChange {
+  const change: GoalChange = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== null));
+  const { authority, scopes } = change;
+  if (authority && scopes) change.authority = Object.fromEntries(Object.entries(authority).filter(([cap]) => cap in scopes));
+  return change;
 }
 
 // L4 自治：daemon 替用户 Y。走和 Y 一样的路，反应记 'auto'

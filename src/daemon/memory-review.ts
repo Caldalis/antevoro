@@ -34,7 +34,6 @@ const VOLATILE_SIGNALS: Array<{ re: RegExp; weight: number }> = [
   { re: /(?:^|[^0-9A-Za-z])v?\d+\.\d+(?:\.\d+)?(?:[^0-9A-Za-z]|$)/g, weight: 1 },
   { re: /\bPR\s*#?\d+|\bissue\s*#?\d+/gi, weight: 1 },
 ];
-const USER_SIGNAL_TYPES = new Set(['user.told', 'user.reacted']);
 const ID_RE = /\b(mem|hand|item|ep|wake|goal|trg)-[a-z0-9]+(?:-[a-z0-9]+)?\b/g;
 const PATH_RE = /(?:^|[\s,，、;；(（「"'`])((?:~|\/|\.{1,2}\/)?[\w.@-]+(?:\/[\w.@-]+)+)/g;
 const NEGATION = /(不再|没有|并非|不是|无法|未|没|非|不)/g;
@@ -73,9 +72,7 @@ export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf
     .map((x) => ({ id: x.m.id, text: x.m.text.slice(0, 160), why: [...new Set(x.v.hits)].slice(0, 3).join('/').slice(0, 24) }));
 
   // 信任审计：声称 user_said，但创建前后 24 小时找不到用户说过话或做过反应的记录。只列，不拦截
-  const since30 = new Date(nowMs - 30 * 86_400_000).toISOString();
-  const eps = store.listEpisodes({ since: since30, until: asOf ?? undefined, kinds: ['signal', 'edit', 'reaction'], limit: 5000 });
-  const userEps = eps.filter((e) => (e.kind === 'signal' && USER_SIGNAL_TYPES.has(String(e.meta?.type ?? ''))) || e.kind === 'edit' || e.kind === 'reaction');
+  const userEps = store.listUserEpisodes(new Date(nowMs - 31 * 86_400_000).toISOString(), asOf ?? undefined);   // 三十天前记的要往前再看一天
   const userTimes = userEps.map((e) => Date.parse(e.ts)).filter((x) => Number.isFinite(x));
   const userIds = new Set(userEps.map((e) => e.id));
   const unsupportedUserSaid: MemoryReview['unsupportedUserSaid'] = [];

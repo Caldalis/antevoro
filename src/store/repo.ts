@@ -44,6 +44,7 @@ export class Store {
   private migrate(): void {
     const version = this.db.pragma('user_version', { simple: true }) as number;
     if (version >= SCHEMA_VERSION) return;
+    const hadDelivery = this.columns('items').includes('delivered');   // 先看清楚：下面修外键会按现行 schema 重建 items，之后就分不出是不是旧库了
     this.db.pragma('foreign_keys = OFF');
     this.db.pragma('legacy_alter_table = ON');
     try {
@@ -63,7 +64,7 @@ export class Store {
           this.addColumn('hands', 'base_sha', 'TEXT');
         }
         if (version < 12) this.addColumn('triggers', 'latched', 'INTEGER NOT NULL DEFAULT 0');   // v12：state/script 触发器的闩，重启不丢
-        if (version < 13) this.migrateV12();                                                     // v13：投递队列（想要的档与已投的档分开、看到时刻、最晚时限、压后到期）
+        if (version < 13) this.migrateV12(!hadDelivery);                                         // v13：投递队列（想要的档与已投的档分开、看到时刻、最晚时限、压后到期）
         if (version < 15) this.addColumn('triggers', 'on_wake', 'TEXT');                          // v15：醒来时先取好的现场（D79）
         if (version < 16) this.migrateV15();                                                     // v16：hands.isolation 的 CHECK 加 scratch
         if (version < 17) { this.addColumn('hands', 'origin', 'TEXT'); this.addColumn('hands', 'access', 'TEXT'); }                               // v17：手的来源
@@ -168,15 +169,14 @@ export class Store {
   }
 
   // v12 → v13：旧条目按发布那一刻截断后的档位算"已投"；还开着的按之后第一次看收件箱算"看到"；压后的从细节里把时限捞出来
-  private migrateV12(): void {
+  private migrateV12(backfill: boolean): void {
     if (!this.hasTable('items')) return;
-    const fresh = !this.columns('items').includes('delivered');
     this.addColumn('items', 'delivered', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumn('items', 'seen_at', 'TEXT');
     this.addColumn('items', 'see_by', 'TEXT');
     this.addColumn('items', 'nudged_at', 'TEXT');
     this.addColumn('items', 'held_until', 'TEXT');
-    if (!fresh) return;
+    if (!backfill) return;
     this.db.exec(`UPDATE items SET delivered = COALESCE(nudge, 0), nudged_at = published_at`);
     if (this.hasTable('signals')) this.db.exec(`UPDATE items SET seen_at = (SELECT MIN(s.ts) FROM signals s WHERE s.type = 'inbox.read' AND s.ts >= items.published_at) WHERE status IN ('pending', 'published', 'held')`);
     this.db.exec(`UPDATE items SET seen_at = reacted_at WHERE status = 'reacted' AND seen_at IS NULL`);
@@ -266,8 +266,7 @@ export class Store {
       sets.push(`${col} = ?`);
       params.push(this.serialize(v));
     }
-    params.push(id);
-    this.db.prepare(`UPDATE goals SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    this.applyPatch('goals', id, sets, params);
   }
 
   // ---- Triggers ----
@@ -304,8 +303,7 @@ export class Store {
       sets.push(`${col} = ?`);
       params.push(this.serialize(v));
     }
-    params.push(id);
-    this.db.prepare(`UPDATE triggers SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    this.applyPatch('triggers', id, sets, params);
   }
 
   deleteTrigger(id: string): void {
@@ -416,8 +414,7 @@ export class Store {
       sets.push(`${col} = ?`);
       params.push(this.serialize(v));
     }
-    params.push(id);
-    this.db.prepare(`UPDATE items SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    this.applyPatch('items', id, sets, params);
   }
 
   // ---- Wakes ----
@@ -489,58 +486,47 @@ export class Store {
       if (k === 'volatile') { sets.push('volatile = ?'); params.push(v ? 1 : 0); continue; }
       sets.push(`${this.camelToSnake(k)} = ?`); params.push(this.serialize(v));
     }
-    if (!sets.length) return;
-    params.push(id);
-    this.db.prepare(`UPDATE memory SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    this.applyPatch('memory', id, sets, params);
   }
 
-  listMemory(filter: { layer?: MemoryLayer; status?: MemoryEntry['status'][]; goalId?: string; limit?: number } = {}): MemoryEntry[] {
-    let sql = 'SELECT * FROM memory WHERE 1=1'; const params: any[] = [];
-    if (filter.layer) { sql += ' AND layer = ?'; params.push(filter.layer); }
-    if (filter.status) { sql += ` AND status IN (${filter.status.map(() => '?').join(',')})`; params.push(...filter.status); }
-    if (filter.goalId) { sql += ' AND goal_id = ?'; params.push(filter.goalId); }
-    sql += ' ORDER BY created_at DESC';
-    if (filter.limit) { sql += ' LIMIT ?'; params.push(filter.limit); }
-    return (this.db.prepare(sql).all(...params) as any[]).map((r) => this.rowToMemory(r));
+  listMemory(filter: MemoryFilter & { limit?: number } = {}): MemoryEntry[] {
+    const only = memoryWhere(filter);
+    return (this.db.prepare(`SELECT * FROM memory t WHERE 1=1${only.sql} ORDER BY t.created_at DESC LIMIT ?`).all(...only.params, filter.limit || -1) as any[]).map((r) => this.rowToMemory(r));
   }
 
   // 全文检索：返回 id 与 bm25 分（越小越相关）。心智的查询多半是一串关键词，按词匹配：先要全部命中，没有就退到任一命中。
-  // trigram 索引下短于 3 个字符的词不命中（中文两字词很多）：这些词走 LIKE，和长词的结果取交或并。
-  searchMemory(query: string, limit: number): Array<{ id: string; rank: number }> {
-    return this.ftsSearch('memory', 'memory_fts', query, limit);
+  // trigram 索引下短于 3 个字符的词不命中（中文两字词很多）：这些词走 LIKE，和长词在同一条 SQL 里取交。
+  // 筛选条件也在这条 SQL 里：拿到前几名再筛，够格的会被不够格的挤掉。
+  searchMemory(query: string, limit: number, filter: MemoryFilter = {}): Hit[] {
+    return this.ftsSearch('memory', query, limit, memoryWhere(filter));
   }
 
-  private ftsSearch(table: 'memory' | 'episodes', fts: string, query: string, limit: number): Array<{ id: string; rank: number }> {
+  private ftsSearch(table: 'memory' | 'episodes', query: string, limit: number, only: Where): Hit[] {
+    const fts = `${table}_fts`;
     const words = query.trim().split(/\s+/).filter(Boolean);
     if (!words.length) return [];
     const long = words.filter((w) => [...w].length >= 3), short = words.filter((w) => [...w].length < 3);
     const tsCol = table === 'memory' ? 'created_at' : 'ts';
-    const fetch = (mode: 'AND' | 'OR') => {
-      let ids: Map<string, number> | null = null;
-      if (long.length) {
-        const rows = this.db.prepare(`SELECT id, bm25(${fts}) rank FROM ${fts} WHERE ${fts} MATCH ? ORDER BY rank LIMIT ?`).all(long.map(ftsQuote).join(` ${mode} `), limit * 4) as Array<{ id: string; rank: number }>;
-        ids = new Map(rows.map((r) => [r.id, r.rank]));
-      }
-      if (short.length) {
-        const rows = this.db.prepare(`SELECT id FROM ${table} WHERE ${short.map(() => 'text LIKE ?').join(` ${mode} `)} ORDER BY ${tsCol} DESC LIMIT ?`).all(...short.map((w) => `%${w}%`), limit * 4) as Array<{ id: string }>;
-        const liked = new Set(rows.map((r) => r.id));
-        if (!ids) ids = new Map([...liked].map((id) => [id, -1]));
-        else if (mode === 'AND') { for (const id of [...ids.keys()]) if (!liked.has(id)) ids.delete(id); }
-        else { for (const id of liked) if (!ids.has(id)) ids.set(id, -1); }
-      }
-      return [...(ids ?? new Map<string, number>()).entries()].map(([id, rank]) => ({ id, rank })).sort((a, b) => a.rank - b.rank).slice(0, limit);
-    };
-    const strict = fetch('AND');
+    // 短词：正文里含有就算，记忆还看标签（长词的索引本来就带着标签）
+    const has = table === 'memory' ? `(t.text LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(t.tags) WHERE value LIKE ? ESCAPE '\\'))` : `t.text LIKE ? ESCAPE '\\'`;
+    const hasArgs = short.flatMap((w) => (table === 'memory' ? [likeAnywhere(w), likeAnywhere(w)] : [likeAnywhere(w)]));
+    const hasShort = (mode: 'AND' | 'OR') => `(${short.map(() => has).join(` ${mode} `)})`;
+    const byIndex = (mode: 'AND' | 'OR', andShort: boolean): Hit[] => this.db.prepare(`SELECT t.id, bm25(${fts}) rank FROM ${fts} JOIN ${table} t ON t.id = ${fts}.id WHERE ${fts} MATCH ?${andShort ? ` AND ${hasShort('AND')}` : ''}${only.sql} ORDER BY rank LIMIT ?`)
+      .all(long.map(ftsQuote).join(` ${mode} `), ...(andShort ? hasArgs : []), ...only.params, limit) as Hit[];
+    const byLike = (mode: 'AND' | 'OR'): Hit[] => this.db.prepare(`SELECT t.id, -1 rank FROM ${table} t WHERE ${hasShort(mode)}${only.sql} ORDER BY t.${tsCol} DESC LIMIT ?`).all(...hasArgs, ...only.params, limit) as Hit[];
+
+    const strict = long.length ? byIndex('AND', short.length > 0) : byLike('AND');
     if (strict.length) return strict;
     if (words.length > 1) {
-      const broad = fetch('OR');
-      if (broad.length) return broad;
+      const broad = new Map<string, Hit>();
+      for (const h of [...(long.length ? byIndex('OR', false) : []), ...(short.length ? byLike('OR') : [])]) if (!broad.has(h.id)) broad.set(h.id, h);
+      if (broad.size) return [...broad.values()].sort((x, y) => x.rank - y.rank).slice(0, limit);
     }
     // 整句中文没有字面命中：退到二字片段 OR，按命中的片段数排。只在前面都没结果时兜底，宁可多给几条候选
-    return this.bigramSearch(table, tsCol, words, limit);
+    return this.bigramSearch(table, tsCol, words, limit, only);
   }
 
-  private bigramSearch(table: 'memory' | 'episodes', tsCol: string, words: string[], limit: number): Array<{ id: string; rank: number }> {
+  private bigramSearch(table: 'memory' | 'episodes', tsCol: string, words: string[], limit: number, only: Where): Hit[] {
     const grams: string[] = [];
     for (const w of words) {
       const chars = [...w];
@@ -554,11 +540,8 @@ export class Store {
     }
     const uniq = [...new Set(grams)].slice(0, 16);
     if (!uniq.length) return [];
-    const rows = this.db.prepare(`SELECT id, text FROM ${table} WHERE ${uniq.map(() => 'text LIKE ?').join(' OR ')} ORDER BY ${tsCol} DESC LIMIT ?`)
-      .all(...uniq.map((g) => `%${g}%`), limit * 6) as Array<{ id: string; text: string }>;
-    const scored = rows.map((r) => ({ id: r.id, score: uniq.reduce((n, g) => n + (r.text.includes(g) ? 1 : 0), 0) })).filter((x) => x.score > 0);
-    scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
-    return scored.slice(0, limit).map((x) => ({ id: x.id, rank: -x.score }));
+    return this.db.prepare(`SELECT t.id, -(${uniq.map(() => '(t.text LIKE ?)').join(' + ')}) rank FROM ${table} t WHERE rank < 0${only.sql} ORDER BY rank, t.${tsCol} DESC LIMIT ?`)
+      .all(...uniq.map((g) => `%${g}%`), ...only.params, limit) as Hit[];
   }
 
   // ---- Episodes：经历，只追加（§3.1）----
@@ -571,17 +554,20 @@ export class Store {
     return id;
   }
 
-  listEpisodes(filter: { since?: string; until?: string; kinds?: EpisodeKind[]; limit?: number } = {}): Episode[] {
-    let sql = 'SELECT * FROM episodes WHERE 1=1'; const params: any[] = [];
-    if (filter.since) { sql += ' AND ts >= ?'; params.push(filter.since); }
-    if (filter.until) { sql += ' AND ts <= ?'; params.push(filter.until); }
-    if (filter.kinds?.length) { sql += ` AND kind IN (${filter.kinds.map(() => '?').join(',')})`; params.push(...filter.kinds); }
-    sql += ' ORDER BY ts DESC, rowid DESC LIMIT ?'; params.push(filter.limit ?? 50);   // 同一毫秒的按写入顺序
-    return (this.db.prepare(sql).all(...params) as any[]).map((r) => ({ id: r.id, ts: r.ts, kind: r.kind, refId: r.ref_id, text: r.text, meta: JSON.parse(r.meta) }));
+  listEpisodes(filter: EpisodeFilter & { limit?: number } = {}): Episode[] {
+    const only = episodeWhere(filter);
+    return (this.db.prepare(`SELECT * FROM episodes t WHERE 1=1${only.sql} ORDER BY t.ts DESC, t.rowid DESC LIMIT ?`).all(...only.params, filter.limit ?? 50) as any[])   // 同一毫秒的按写入顺序
+      .map((r) => ({ id: r.id, ts: r.ts, kind: r.kind, refId: r.ref_id, text: r.text, meta: JSON.parse(r.meta) }));
   }
 
-  searchEpisodes(query: string, limit: number): Array<{ id: string; rank: number }> {
-    return this.ftsSearch('episodes', 'episodes_fts', query, limit);
+  // 用户说过话、反应过、亲手改过的那些：在库里按类型挑，不和满屏的文件信号一起受条数限制
+  listUserEpisodes(since: string, until?: string): Array<{ id: string; ts: string }> {
+    return this.db.prepare(`SELECT id, ts FROM episodes WHERE ts >= ? AND ts <= ? AND (kind IN ('edit', 'reaction') OR (kind = 'signal' AND json_extract(meta, '$.type') IN ('user.told', 'user.reacted'))) ORDER BY ts`)
+      .all(since, until ?? '9999') as Array<{ id: string; ts: string }>;
+  }
+
+  searchEpisodes(query: string, limit: number, filter: EpisodeFilter = {}): Hit[] {
+    return this.ftsSearch('episodes', query, limit, episodeWhere(filter));
   }
 
 
@@ -632,9 +618,7 @@ export class Store {
       sets.push(`${this.camelToSnake(k)} = ?`);
       params.push(typeof v === 'boolean' ? (v ? 1 : 0) : this.serialize(v));
     }
-    if (!sets.length) return;
-    params.push(id);
-    this.db.prepare(`UPDATE hands SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    this.applyPatch('hands', id, sets, params);
   }
 
   listHands(filter: { state?: Hand['state'][]; goalId?: string; disposed?: boolean; limit?: number } = {}): Hand[] {
@@ -927,6 +911,11 @@ export class Store {
     };
   }
 
+  private applyPatch(table: 'goals' | 'triggers' | 'items' | 'memory' | 'hands', id: string, sets: string[], params: any[]): void {
+    if (!sets.length) return;   // 空补丁：没有要改的
+    this.db.prepare(`UPDATE ${table} SET ${sets.join(', ')} WHERE id = ?`).run(...params, id);
+  }
+
   private camelToSnake(s: string): string {
     return s.replace(/[A-Z]/g, m => '_' + m.toLowerCase());
   }
@@ -947,4 +936,23 @@ export class Store {
 function ftsQuote(q: string): string {
   return '"' + q.replace(/"/g, '""') + '"';
 }
+
+type Hit = { id: string; rank: number };
+export interface MemoryFilter { layer?: MemoryLayer; status?: MemoryEntry['status'][]; goalId?: string; since?: string; until?: string }
+export interface EpisodeFilter { since?: string; until?: string; kinds?: EpisodeKind[] }
+
+// 筛选条件，列表和检索共用；没给的（null）不限
+type Cond = [sql: string, params: string[]] | null;
+interface Where { sql: string; params: string[] }
+const where = (...conds: Cond[]): Where => {
+  const given = conds.filter((c) => c !== null);
+  return { sql: given.map(([sql]) => ` AND ${sql}`).join(''), params: given.flatMap(([, params]) => params) };
+};
+const is = (expr: string, value?: string): Cond => (value ? [`${expr} ?`, [value]] : null);
+const oneOf = (col: string, values?: string[]): Cond => (values ? [`${col} IN (${values.map(() => '?').join(', ')})`, values] : null);
+const memoryWhere = (f: MemoryFilter): Where => where(is('t.layer =', f.layer), oneOf('t.status', f.status), is('t.goal_id =', f.goalId), is('t.created_at >=', f.since), is('t.created_at <=', f.until));
+const episodeWhere = (f: EpisodeFilter): Where => where(is('t.ts >=', f.since), is('t.ts <=', f.until), oneOf('t.kind', f.kinds?.length ? f.kinds : undefined));
+
+// LIKE 的 % 和 _ 是通配符：要查的就是这两个字符时按字面匹配
+const likeAnywhere = (w: string): string => `%${w.replace(/[\\%_]/g, '\\$&')}%`;
 

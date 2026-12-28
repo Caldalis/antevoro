@@ -64,6 +64,7 @@ CREATE TABLE IF NOT EXISTS signals (
 );
 CREATE INDEX IF NOT EXISTS idx_signals_ts ON signals(ts DESC);
 CREATE INDEX IF NOT EXISTS idx_signals_type ON signals(type);
+CREATE INDEX IF NOT EXISTS idx_signals_key ON signals(key);
 
 CREATE TABLE IF NOT EXISTS reports (
   id TEXT PRIMARY KEY,

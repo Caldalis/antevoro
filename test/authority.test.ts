@@ -10,7 +10,7 @@ import { Workspace } from '../src/daemon/workspace.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
 import { observeOnly, downgrade, levelFor, grantOnNod, ceilingBlocks, levelNeeded } from '../src/daemon/record.ts';
-import { applyGoalPatch } from '../src/daemon/reactions.ts';
+import { applyGoalPatch, applyReactions } from '../src/daemon/reactions.ts';
 import { dispatchToolCall } from '../src/daemon/tools/index.ts';
 import { Memory } from '../src/daemon/memory.ts';
 import { DEFAULT_GUARD, type InboxItem } from '../src/shared/types.ts';
@@ -33,7 +33,6 @@ const hand = (id: string, extra: object = {}) => ({ id, goalId: DEFAULT_GOAL_ID,
 test('点头就是授权：等级不够的 Y 照样落地、等级跟着升；E 不降级；准备与发现从不看等级；只有从 L4 降下来才在收件箱留说明', async () => {
   const { dir, store, guard } = fresh();
   const now = new Date().toISOString();
-  const { applyReactions } = await import('../src/daemon/reactions.ts');
   const deps = { store, bus: new SignalBus(), guard, executors: EXEC };
   assert.equal(levelNeeded('R1'), 'L2'); assert.equal(levelNeeded('R2'), 'L3'); assert.equal(levelNeeded('R3'), 'L3');
   assert.deepEqual(downgrade(store, DEFAULT_GOAL_ID, 'terminal', '测试', now), [`${DEFAULT_GOAL_ID} 的 terminal：L2 → L1`]);
@@ -203,5 +202,63 @@ test('总目标升权限，服务于它的小目标跟着升到总目标的最�
   assert.equal(store.getGoal('s1')!.authority.files_code, 'L2');
   assert.equal(store.getGoal('s2')!.authority.files_code, 'L1', '归档的不动');
   assert.equal(store.getGoal('s1')!.history.at(-1)!.by, 'system');
+  store.close();
+});
+
+function tools() {
+  const w = fresh();
+  const inbox = new Inbox({ store: w.store, guard: w.guard, attention: () => 'gap', workspace: new Workspace([w.dir]), stateDir: join(w.dir, 'state'), allowedHosts: [], log: () => {} });
+  const ctx: ToolContext = { store: w.store, memory: new Memory(w.store, w.dir), guard: DEFAULT_GUARD, wakeId: 'w', now: () => new Date(), workspace: new Workspace([w.dir]), terminalAttached: false, toolCallCount: 0, asleep: false, inbox };
+  const call = async (tool: string, args: unknown) => JSON.parse(getTextContent((await dispatchToolCall({ threadId: 't', turnId: 'u', callId: 'c', namespace: null, tool, arguments: args as never }, ctx)).contentItems));
+  const react = (itemId: string, reaction: string) => applyReactions({ store: w.store, bus: new SignalBus(), guard: w.guard, executors: EXEC }, { kind: 'react', id: 'r', note: '', picks: [{ itemId, reaction }] }).then((o) => o[0]!);
+  return { ...w, inbox, call, react };
+}
+const NULLS = { state: null, statement: null, hypothesis: null, serves: null, priority: null, roots: null, authority: null };
+
+test('update_goal：可选字段给 null 等于没给——小目标照改不崩，总目标不会端出"改成 null"的决定', async () => {
+  const { store, call, react } = tools();
+  const made = await call('propose_goal', { kind: 'small', statement: '补测试', hypothesis: '测试多了他更敢点头', serves: [DEFAULT_GOAL_ID], tags: null, roots: null, why: 'x' });
+  assert.ok(made.ok, made.rejected);
+  const r = await call('update_goal', { id: made.goal_id, patch: { ...NULLS, state: 'paused' }, scope: null, why: '先放一放' });
+  assert.equal(r.ok, true, r.rejected);
+  assert.deepEqual(r.applied, { state: 'paused' });
+  assert.equal(store.getGoal(made.goal_id)!.statement, '补测试');
+
+  const before = store.listItems().length;
+  const top = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { ...NULLS, priority: 3 }, why: '往前排' });
+  assert.equal(top.ok, true, top.rejected);
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.priority, 3);
+  assert.equal(store.listItems().length, before, '只改优先级，不用问用户');
+  assert.match((await call('update_goal', { id: DEFAULT_GOAL_ID, patch: NULLS, why: 'x' })).rejected, /patch 为空/);
+
+  // 修之前端出去、还躺在收件箱里的那种：点头不能把 null 写进必填列
+  const ask = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { ...NULLS, state: 'done' }, why: '做完了' });
+  store.updateItem(ask.item_id, { landing: JSON.stringify({ kind: 'goal.patch', goalId: DEFAULT_GOAL_ID, patch: { statement: null, state: 'done' } }) });
+  assert.equal((await react(ask.item_id, 'Y')).ok, true);
+  assert.equal(store.getGoal(DEFAULT_GOAL_ID)!.state, 'done');
+  store.close();
+});
+
+test('升级提议只动它点名的那一类：等点头的几天里别的能力升过降过，都不被提议时的旧表盖回去', async () => {
+  const { store, call, react } = tools();
+  const now = new Date().toISOString();
+  for (let k = 0; k < 5; k++) store.insertItem({ id: `d${k}`, type: 'decide', goalId: DEFAULT_GOAL_ID, reportId: null, handId: null, status: 'reacted', title: `d${k}`, detail: null, source: null, badges: [], rLevel: 'R1', capability: 'files_code', options: null, whyNow: 'w', nudge: 1, landing: null, undo: null, createdAt: now, publishedAt: now, reaction: 'Y', reactedAt: new Date(Date.now() + k).toISOString(), undoneAt: null });
+  const before = { ...store.getGoal(DEFAULT_GOAL_ID)!.authority };
+  const p = await call('update_goal', { id: DEFAULT_GOAL_ID, patch: { ...NULLS, authority: { files_code: 'L4' } }, scope: { paths: ['docs/**'] }, why: '连着五次' });
+  assert.ok(p.ok, p.rejected);
+  assert.deepEqual(JSON.parse(store.getItem(p.item_id)!.landing!).patch.authority, { files_code: 'L4' }, '提议里只写它要升的');
+
+  downgrade(store, DEFAULT_GOAL_ID, 'git', '一次撤销', now);                               // L2 → L1
+  grantOnNod(store, DEFAULT_GOAL_ID, 'terminal', 'L3', '用户对一条命令点了头', now);        // L2 → L3
+  assert.equal((await react(p.item_id, 'Y')).ok, true);
+  const pick = () => { const a = store.getGoal(DEFAULT_GOAL_ID)!.authority; return [a.files_code, a.git, a.terminal]; };
+  assert.deepEqual(pick(), ['L4', 'L1', 'L3']);
+  assert.deepEqual(store.getGoal(DEFAULT_GOAL_ID)!.scopes?.files_code?.paths, ['docs/**']);
+
+  // 修之前端出去的条目存的是当时整张等级表：只认它给了范围的那一类
+  store.updateGoal(DEFAULT_GOAL_ID, { authority: { ...store.getGoal(DEFAULT_GOAL_ID)!.authority, files_code: 'L2' } });
+  store.updateItem(p.item_id, { status: 'published', reaction: null, reactedAt: null, landing: JSON.stringify({ kind: 'goal.patch', goalId: DEFAULT_GOAL_ID, patch: { authority: { ...before, files_code: 'L4' }, scopes: { files_code: { paths: ['docs/**'] } } } }) });
+  assert.equal((await react(p.item_id, 'Y')).ok, true);
+  assert.deepEqual(pick(), ['L4', 'L1', 'L3']);
   store.close();
 });

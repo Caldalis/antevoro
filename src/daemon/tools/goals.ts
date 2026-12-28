@@ -110,7 +110,7 @@ export const updateGoal: ToolDef = {
     if (!g) return { ok: false, rejected: `目标 ${a.id} 不存在` };
     if (a.patch.authority) return proposePromotion(a, g, ctx);
     const patch: Record<string, unknown> = {};
-    for (const k of PATCHABLE) if (a.patch[k] !== undefined) patch[k] = a.patch[k];
+    for (const k of PATCHABLE) if (a.patch[k] != null) patch[k] = a.patch[k];   // 可选字段给 null 就是没给
     if (!Object.keys(patch).length) return { ok: false, rejected: 'patch 为空' };
     if (patch.roots) { const e = checkRoots(patch.roots as string[], ctx.workspace); if (e) return { ok: false, rejected: e }; }
     if (patch.serves) {
@@ -141,7 +141,7 @@ export const updateGoal: ToolDef = {
 async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<ToolResult> {
   const want = a.patch.authority as Record<string, unknown>;
   const accepts = consecutiveAccepts(ctx.store, g.id);
-  const next: Record<string, Level> = { ...g.authority };
+  const raised: Partial<Record<Capability, Level>> = {};   // 只写要升的那几类：点头可能在几天之后，别的能力这期间会升降
   const scopes: Partial<Record<Capability, import('../../shared/types.ts').L4Scope>> = {};
   const changes: string[] = [];
   for (const [cap, lvl] of Object.entries(want)) {
@@ -164,7 +164,7 @@ async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<Tool
         if (t && (t.authority[cap as Capability] ?? 'L0') !== 'L4') return { ok: false, rejected: `小目标的 ${cap} 不能高于它服务的 ${id}（${t.authority[cap as Capability]}）；先给总目标提议` };
       }
     }
-    next[cap] = 'L4';
+    raised[cap as Capability] = 'L4';
     changes.push(`${cap} ${cur} → L4`);
   }
   if (!changes.length) return { ok: false, rejected: 'authority 为空' };
@@ -174,7 +174,7 @@ async function proposePromotion(a: any, g: Goal, ctx: ToolContext): Promise<Tool
     type: 'decide', title: `让「${g.statement.slice(0, 30)}」不问就做：${changes.join('，')}；范围：${scopeText}`,
     detail: `战绩：连续 ${accepts} 次被 Y，Y${g.record.Y} N${g.record.N} E${g.record.E} undo${g.record.undo}\n为什么：${a.why}\n范围（机器核对，范围外照常问你）：${scopeText}\nL4 的意思：这类动作在这个范围内它不再问你，做完报告，收件箱留一条带 undo 提示的状态。`,
     whyNow: a.why, nudge: 1, goalId: g.id, handId: null, source: 'chief', memoryIds: [],
-    landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: next, scopes } }),
+    landing: JSON.stringify({ kind: 'goal.patch', goalId: g.id, patch: { authority: raised, scopes } }),
   });
   if (!r.ok) return r;
   return { ok: true, pending_user: true, item_id: r.itemId, note: '不问就做要用户 Y' };

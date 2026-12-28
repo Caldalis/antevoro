@@ -8,7 +8,7 @@ import { Memory } from '../src/daemon/memory.ts';
 import { dispatchToolCall, CHIEF_TOOL_SPECS } from '../src/daemon/tools/index.ts';
 import type { ToolContext } from '../src/daemon/tools/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
-import { DEFAULT_GUARD } from '../src/shared/types.ts';
+import { DEFAULT_GUARD, type MemoryEntry } from '../src/shared/types.ts';
 import { getTextContent } from './support/tool-response.ts';
 
 function setup() {
@@ -117,6 +117,25 @@ test('recall：整句中文没有字面命中时退到二字片段兜底，不�
   assert.ok(memory.recall({ query: '他要求我用哪种语言回话' }).some((h) => /中文交流/.test(h.text)), '「要求」片段带出偏好');
   assert.ok(memory.recall({ query: '论文定稿放在哪' }).some((h) => /定稿/.test(h.text)), '「定稿」片段带出毕设');
   assert.equal(memory.recall({ query: '火星天气怎么样' }).length, 0, '完全无关的还是空');
+});
+
+test('recall：按状态、层、时间段先筛再取前几名，够格的不会被不够格的挤掉', () => {
+  const { store, memory } = setup();
+  const at = (i: number) => new Date(Date.UTC(2026, 9, 1) + i * 60_000);
+  const put = (i: number, over: Partial<MemoryEntry>) => store.insertMemory({ id: `m-${i}`, layer: 'fact', text: `部署脚本第 ${i} 版`, sourceType: 'observed', sourceRef: null, confidence: 0.8, by: 'chief', goalId: null, tags: [], status: 'active', supersedes: null, supersededBy: null, createdAt: at(i).toISOString(), archivedAt: null, archivedWhy: null, recallCount: 0, lastRecalledAt: null, ...over });
+  put(0, { text: '部署脚本现在放在 tools 目录，跑之前要先登录' });
+  put(1, { text: '部署脚本出错时他想先看日志再决定', layer: 'experience' });
+  for (let i = 2; i < 40; i++) put(i, { status: 'superseded' });
+  const now = at(100);
+  const ids = (q: Parameters<typeof memory.recall>[0]) => memory.recall({ limit: 2, ...q }, now, { touch: false }).map((h) => h.id).sort();
+  assert.deepEqual(ids({ query: '部署脚本' }), ['m-0', 'm-1'], '三十几个旧版本排在前面，也找得到还有效的');
+  assert.deepEqual(ids({ query: '部署脚本', layers: ['experience'], includeSuperseded: true }), ['m-1']);
+  assert.deepEqual(ids({ query: '部署脚本', until: at(0).toISOString(), includeSuperseded: true }), ['m-0']);
+  assert.deepEqual(ids({ until: at(1).toISOString(), includeSuperseded: true }), ['m-0', 'm-1'], '不带关键词、只按时间段也一样');
+
+  for (let i = 0; i < 40; i++) store.appendEpisode({ id: `ep-${i}`, ts: at(i).toISOString(), kind: 'system', refId: null, text: i < 38 ? '部署脚本跑过' : `这次在新机器上又把部署脚本从头到尾跑了一遍，第 ${i} 次`, meta: {} });
+  assert.deepEqual(ids({ query: '部署脚本', layers: ['episode'], since: at(38).toISOString() }), ['ep-38', 'ep-39']);
+  store.close();
 });
 
 test('verify_memory：核对过仍成立的记下时刻；归档的不能核对；工具进清单', async () => {
@@ -296,4 +315,41 @@ test('主题页有机械上限：普通主题最多 40 条，交接这类日志�
   assert.doesNotMatch(log, /交接 7 ⚑ （/);
   assert.match(log, /还有 8 条没列出/);
   assert.match(log, /日志只留最近 12 条/);
+});
+
+test('remember 工具：没给来源的推断可信度封顶 0.7，给了来源的照写', async () => {
+  const { ctx, store } = setup();
+  const conf = async (args: Record<string, unknown>) => { const r = await parse(call(ctx, 'remember', { layer: 'fact', text: 'x', confidence: 0.95, ...args })); assert.ok(r.ok, r.rejected); const m = store.getMemory(r.id)!; return [m.sourceType, m.confidence]; };
+  assert.deepEqual(await conf({}), ['inferred', 0.7]);
+  assert.deepEqual(await conf({ source: null }), ['inferred', 0.7]);
+  assert.deepEqual(await conf({ source: { type: 'user_said', ref: null } }), ['user_said', 0.95]);
+  store.close();
+});
+
+test('视图：只差大小写的标签各有各的页（macOS 的文件名不分大小写），不互相覆盖，也不误报用户改过', () => {
+  const { memory, store, dir } = setup();
+  const add = (tag: string, n: number) => { for (let i = 0; i < n; i++) memory.remember({ layer: 'fact', text: `${tag} 的事实 ${i}`, source: { type: 'observed' }, confidence: 0.6, tags: [tag] }, 'chief'); };
+  add('API', 6); add('api', 6); add('Api', 6);
+  memory.renderViews();
+  assert.deepEqual(memory.detectUserEdits(), [], '没人改过，不该报');
+  const pages = JSON.parse(store.getChief('view_pages')!) as string[];
+  assert.equal(new Set(pages.map((p) => p.toLowerCase())).size, 3);
+  for (const tag of ['API', 'api', 'Api']) {
+    const page = readFileSync(join(dir, 'world.md'), 'utf8').match(new RegExp(`\\[${tag}\\]\\((pages/[^)]+)\\)`))![1]!;
+    assert.match(readFileSync(join(dir, page), 'utf8'), new RegExp(`${tag} 的事实 5`));
+  }
+  store.close();
+});
+
+test('视图：同一个主题只是换了大小写，清旧页时不会把刚写好的新页删掉', () => {
+  const { memory, store, dir } = setup();
+  const ids: string[] = [];
+  for (let i = 0; i < 6; i++) { const r = memory.remember({ layer: 'fact', text: `旧 ${i}`, source: { type: 'observed' }, confidence: 0.6, tags: ['API'] }, 'chief'); if (r.ok) ids.push(r.id); }
+  memory.renderViews();
+  for (const id of ids) memory.forget(id, '换个写法');
+  for (let i = 0; i < 6; i++) memory.remember({ layer: 'fact', text: `新 ${i}`, source: { type: 'observed' }, confidence: 0.6, tags: ['api'] }, 'chief');
+  memory.renderViews();
+  assert.match(readFileSync(join(dir, 'pages', 'api.md'), 'utf8'), /新 5/);
+  assert.deepEqual(memory.detectUserEdits(), []);
+  store.close();
 });

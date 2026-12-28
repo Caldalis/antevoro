@@ -193,6 +193,17 @@ test('记忆的账：易过期候选、无佐证的"你说"；有近期用户信
   store.close();
 });
 
+test('记忆的账：信号再多，三十天里用户说过的话也都找得到；正好三十天前记的看它前一天', () => {
+  const { store } = fresh();
+  mem(store, 'mem-said-ok', { text: '用户偏好中文', sourceType: 'user_said', createdAt: ago(20 * D) });
+  store.appendEpisode({ ts: ago(20 * D + H), kind: 'signal', refId: null, text: '用户说：我一直用中文', meta: { type: 'user.told' } });
+  mem(store, 'mem-said-edge', { text: '用户每周五写周报', sourceType: 'user_said', createdAt: ago(30 * D - H) });
+  store.appendEpisode({ ts: ago(30 * D + 5 * H), kind: 'reaction', refId: null, text: '用户的时机反馈：周五再说', meta: {} });
+  store.raw().transaction(() => { for (let i = 0; i < 5200; i++) store.appendEpisode({ ts: ago(10 * D - i * 1000), kind: 'signal', refId: null, text: `文件变了 ${i}`, meta: { type: 'file.changed' } }); })();
+  assert.deepEqual(reviewMemory(store, NOW).unsupportedUserSaid.map((u) => u.id), []);
+  store.close();
+});
+
 test('记忆的账：wake 来源先从这次唤醒的转录里找最像的一段，找不到再退回唤醒结局', () => {
   const { dir, store } = fresh();
   const wakesDir = join(dir, 'wakes');

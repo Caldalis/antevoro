@@ -61,10 +61,11 @@ test('迁移 v1 → 现行：补列、reports 放宽、items 外键仍指向 rep
   store.close();
 });
 
-test('修复被 v2 迁移改坏的库：items 指向 reports_v1 时重建', () => {
+// 复现 v2 迁移的坏结果：items 的外键指向已删除的 reports_v1
+function brokenV2(): { path: string; db: Database.Database } {
   const path = v1Db();
   const db = new Database(path);
-  // 复现 v2 迁移的坏结果：不开 legacy_alter_table 重命名，items 的外键被改写，然后表被删。
+  // 不开 legacy_alter_table 重命名，items 的外键被改写，然后表被删。
   // better-sqlite3 默认开着外键，DROP 会顺手把 items.report_id 置空；这里关掉，只测修复本身不丢数据
   db.pragma('foreign_keys = OFF');
   db.exec(`ALTER TABLE reports RENAME TO reports_v1`);
@@ -74,6 +75,11 @@ test('修复被 v2 迁移改坏的库：items 指向 reports_v1 时重建', () =
   db.exec(`ALTER TABLE items ADD COLUMN hand_id TEXT`);
   db.pragma('user_version = 2');
   assert.match((db.prepare(`SELECT sql FROM sqlite_master WHERE name='items'`).get() as { sql: string }).sql, /reports_v1/, '前置条件：确实坏了');
+  return { path, db };
+}
+
+test('修复被 v2 迁移改坏的库：items 指向 reports_v1 时重建', () => {
+  const { path, db } = brokenV2();
   db.close();
   const store = new Store(path);
   const sql = (store.raw().prepare(`SELECT sql FROM sqlite_master WHERE name='items'`).get() as { sql: string }).sql;
@@ -104,6 +110,20 @@ test('迁移 v12 → v13：旧条目的档位算已投、还开着的按之后�
   assert.equal(open.delivered, 2); assert.equal(open.seenAt, '2026-11-02T09:00:00.000Z'); assert.equal(open.nudgedAt, '2026-11-01T00:00:00.000Z');
   assert.equal(store.getItem('i-unseen')!.seenAt, null, '发布之后没人看过收件箱');
   assert.equal(store.getItem('i-reacted')!.seenAt, '2026-11-01T05:00:00.000Z', '反应过的至少在反应那一刻看到了');
+  assert.equal(store.getItem('i-held')!.heldUntil, '2026-11-06T10:00:00.000Z');
+  store.close();
+});
+
+test('被 v2 迁移改坏的库一路升上来：重建 items 之后，投递那几列照样从旧数据里补', () => {
+  const { path, db } = brokenV2();
+  const ins = db.prepare(`INSERT INTO items (id, type, status, title, detail, nudge, reaction, reacted_at, created_at, published_at) VALUES (?, 'finding', ?, 't', ?, ?, ?, ?, ?, ?)`);
+  ins.run('i-open', 'published', null, 2, null, null, '2026-10-26T01:00:00.000Z', '2026-10-26T01:00:00.000Z');
+  ins.run('i-reacted', 'reacted', null, 1, 'C', '2026-10-26T05:00:00.000Z', '2026-10-26T01:00:00.000Z', '2026-10-26T01:00:00.000Z');
+  ins.run('i-held', 'held', '（压到 2026-11-06T10:00:00.000Z：等门解除）', 0, null, null, '2026-10-26T01:00:00.000Z', '2026-10-26T01:00:00.000Z');
+  db.close();
+  const store = new Store(path);
+  assert.deepEqual([store.getItem('i-open')!.delivered, store.getItem('i-open')!.nudgedAt], [2, '2026-10-26T01:00:00.000Z']);
+  assert.equal(store.getItem('i-reacted')!.seenAt, '2026-10-26T05:00:00.000Z');
   assert.equal(store.getItem('i-held')!.heldUntil, '2026-11-06T10:00:00.000Z');
   store.close();
 });
