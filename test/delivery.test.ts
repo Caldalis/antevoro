@@ -9,6 +9,7 @@ import { Inbox } from '../src/daemon/inbox.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
 import { introspect } from '../src/daemon/introspection.ts';
+import { nudgeItem } from '../src/daemon/tools/inbox.ts';
 import type { InboxItem } from '../src/shared/types.ts';
 
 // 投递队列（D70）。真实运行 20 天：16 次发布 9 次落在专注、第 3 档 0 次、一条安全修复等了 255 小时没人看到。
@@ -127,6 +128,44 @@ test('投递：每天第 3 档用完的不丢，第二天空档汇总接着投',
   store.close();
 });
 
+test('投递：一条汇总只用掉一次第 3 档，不管里面合了几条', async () => {
+  const { store, inbox, digests, state, pub, later } = setup('focused');
+  const guard = new Guard(store);
+  for (let i = 0; i < 5; i++) await pub(`早上的第 ${i} 条`, 3);
+  state.attention = 'gap';
+  inbox.delivery.settle(later(10));
+  assert.deepEqual(digests.map((d) => d.ids.length), [5]);
+  assert.equal(guard.context(later(10), 'gap').nudgesToday[3], 1);
+  for (const at of [20, 30, 40]) { const id = await pub(`${at} 分钟时的`, 2); store.updateItem(id, { nudge: 3 }); inbox.delivery.settle(later(at)); }
+  assert.deepEqual(digests.map((d) => d.ids.length), [5, 1, 1], '一天三次用完，第四次不投');
+  store.close();
+});
+
+test('投递：第 4 档当天的次数用完时没响成的，当天先进汇总，次数恢复后的空档里补响一条；离开时不响，看过就不响', async () => {
+  const { store, inbox, loud, digests, state, pub, later } = setup('gap');
+  await pub('先响的那条', 4);
+  const [b, c] = [await pub('第二条急的', 4), await pub('第三条急的', 4)];
+  assert.deepEqual(loud.map((l) => l.tier), [4]);
+  assert.deepEqual([store.getItem(b)!.delivered, store.getItem(c)!.delivered], [2, 2]);
+  inbox.delivery.settle(later(10));
+  assert.deepEqual(digests.map((d) => d.ids), [[b, c]], '当天进汇总，不再被漏掉');
+
+  const day = 24 * 60;
+  state.attention = 'away';
+  inbox.delivery.settle(later(day));
+  assert.equal(loud.length, 1, '次数恢复了但人不在：不响给空屋子听');
+  state.attention = 'gap';
+  inbox.delivery.settle(later(day + 5));
+  assert.deepEqual(loud.slice(1), [{ id: b, tier: 4, others: 2 }], '回来的空档补响最早的那条');
+  assert.equal(store.getItem(b)!.delivered, 4);
+  inbox.delivery.settle(later(day + 20));
+  assert.equal(loud.length, 2, '第三条等下一天');
+  inbox.delivery.markSeen(later(day + 30));
+  inbox.delivery.settle(later(2 * day + 5));
+  assert.equal(loud.length, 2, '看过就不再响');
+  store.close();
+});
+
 test('压后：到点身体放回收件箱重新投；用户说以后再说的由心智用 nudge_item 端回来', async () => {
   const { store, inbox, file, pub, later } = setup('focused');
   const a = await pub('等门解除再说', 1);
@@ -168,6 +207,18 @@ test('nudge_item：没看到的往上调；看过之后重新定档算一次新�
   store.updateItem(s, { badges: ['旁路'] });
   const capped = inbox.nudge(s, 4, undefined, 'x');
   assert.ok(capped.ok && capped.wanted === 2);
+  store.close();
+});
+
+test('nudge_item：see_by 给 null 等于没给，原来的时限留着；给空串才清掉', async () => {
+  const { store, inbox, pub, later } = setup('focused');
+  const due = later(60).toISOString();
+  const a = await pub('同事要的表今天截止', 1, { seeBy: due });
+  const ctx = { inbox } as never;
+  assert.ok(((await nudgeItem.handle({ item_id: a, nudge: 2, see_by: null, why: 'x' }, ctx)) as { ok: boolean }).ok);
+  assert.equal(store.getItem(a)!.seeBy, due);
+  await nudgeItem.handle({ item_id: a, nudge: 2, see_by: '', why: 'x' }, ctx);
+  assert.equal(store.getItem(a)!.seeBy, null);
   store.close();
 });
 

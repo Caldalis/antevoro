@@ -86,7 +86,7 @@ export class Delivery {
     return target;
   }
 
-  // 每拍一次：压后到期的放回；空档/离开时把没看过、想要第 2/3 档的合成一条汇总投第 3 档。
+  // 每拍一次：压后到期的放回；空档/离开时把没看过、想要第 2 档以上的合成一条汇总投第 3 档。
   // 不再一条一条等空档：真实运行里第 1 档 119 次只换 6 次反应，72 条从未被看到，补投追不上发布。
   settle(now: Date): void {
     for (const i of this.d.store.listItems({ status: ['held'] })) {
@@ -95,8 +95,12 @@ export class Delivery {
     if (this.d.halted?.()) return;
     const attention = this.d.attention();
     if (attention !== 'gap' && attention !== 'away') return;
-    const unseen = this.unseen();
-    const big = unseen.filter((i) => wantedTier(i, now) >= 2 && wantedTier(i, now) < 4 && (i.delivered ?? 0) < 3).sort(byUrgency);
+    const unseen = this.unseen().sort(byUrgency);
+    // 当天次数用完没响成的第 4 档：次数恢复后，人回来的空档里补响最要紧的一条；没轮到的和别的一起进汇总
+    const urgent = attention === 'gap' ? unseen.find((i) => wantedTier(i, now) === 4 && (i.delivered ?? 0) < 4) : undefined;
+    const alarm = urgent && !this.loudRecently(now) && this.allowedNow(4, now) === 4 ? urgent : null;
+    if (alarm) this.deliver(alarm, now, { others: unseen.length - 1 });
+    const big = unseen.filter((i) => i !== alarm && wantedTier(i, now) >= 2 && (i.delivered ?? 0) < 3);
     if (!big.length) return;
     const tier = this.allowedNow(3, now, true);
     if (tier < 3) {

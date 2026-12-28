@@ -675,8 +675,9 @@ export class Store {
     return r.c;
   }
 
+  // 用掉了几次：第 3 档的汇总给里面每一条各记一行、时刻相同，合起来算一次；第 4 档没有汇总，逐条算
   countNudgesSince(tier: number, ts: string): number {
-    const r = this.db.prepare('SELECT COUNT(*) c FROM attention WHERE nudge_tier = ? AND ts >= ?').get(tier, ts) as { c: number };
+    const r = this.db.prepare(`SELECT COUNT(${tier === 3 ? 'DISTINCT ts' : '*'}) c FROM attention WHERE nudge_tier = ? AND ts >= ?`).get(tier, ts) as { c: number };
     return r.c;
   }
 

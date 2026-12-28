@@ -25,6 +25,8 @@ export interface RefreshDeps {
   onChange?: () => void;
 }
 
+const isOpen = (item: InboxItem): boolean => ['pending', 'published', 'held'].includes(item.status);
+
 const mergeRecipe = (item: InboxItem): GitMergeRecipe | null => {
   const r = item.type === 'decide' ? parseRecipe(item.landing ?? null) : null;
   return r?.kind === 'git.merge' ? r : null;
@@ -52,9 +54,10 @@ export class Refresher {
     this.sweeping = true;
     let n = 0;
     try {
-      for (const item of this.d.store.listItems({ status: ['published', 'held'] })) {
-        const recipe = mergeRecipe(item);
-        if (!recipe) continue;
+      for (const { id } of this.d.store.listItems({ status: ['published', 'held'] })) {
+        const item = this.d.store.getItem(id);   // 前面那条可能验证了几分钟，这条也许已经处理过（E 接手的分支归用户，不能再变基）
+        const recipe = item && isOpen(item) ? mergeRecipe(item) : null;
+        if (!item || !recipe) continue;
         const base = branchHead(recipe.repo, recipe.into);
         if (base && this.failedAt.get(item.id) === base) continue;
         const r = await this.refresh(item);
@@ -89,10 +92,11 @@ export class Refresher {
     const hand = cur.handId ? this.d.store.getHand(cur.handId) : null;
     let re: Awaited<ReturnType<RefreshDeps['reverify']>> = null;
     try { re = hand ? await this.d.reverify(hand) : null; } catch (e) { this.d.log(`[refresh] ${item.id}: reverify failed: ${e instanceof Error ? e.message : e}`); }
+    const fresh = this.d.store.getItem(item.id) ?? cur;
+    if (!isOpen(fresh)) return { ok: false, why: `条目在重跑验证时已经处理过（${fresh.reaction ?? fresh.status}）` };
     const v = re?.verification ?? null;
     if (hand && re) this.d.store.updateHand(hand.id, { verification: v, changes: re.changes ?? hand.changes, scale: re.scale ?? hand.scale ?? null, baseSha: r.base });
     const red = !!v && !v.ok && !v.limited;
-    const fresh = this.d.store.getItem(item.id) ?? cur;
     const badges = fresh.badges.filter((b) => b !== BADGE_CONFLICT).map((b) => (re && VERIFY_BADGES.includes(b) ? verificationBadge(v) : b));
     const note = `跟上基线（${localTime(now)}）：${recipe.into} 前进到 ${r.base.slice(0, 7)}，改动已变基到其上（${r.was.slice(0, 7)} → ${r.head.slice(0, 7)}）；重新验证：${re ? describeVerification(v) : '没有重跑（这条不是手的 worktree）'}${red && v ? `\n${v.tail}` : ''}`;
     this.d.store.updateItem(item.id, { detail: `${fresh.detail ?? ''}\n\n${note}`.trim(), badges });

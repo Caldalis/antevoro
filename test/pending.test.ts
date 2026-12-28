@@ -121,11 +121,11 @@ test('紧急的（用户说话）出错后一分钟再插一次队，再错就�
   store.close();
 });
 
-test('模型一直没响应可以一直补；心智动过手之后连着出错三次才放弃，放弃要让用户知道；整理有自己的补法不进队', () => {
+test('模型一直没响应可以一直补；心智动过手之后连着出错三次才放弃，放弃要让用户知道；巡航身体自己会再算，不进队', () => {
   const { store } = fresh();
   const q = new PendingWakes(store);
-  q.fly(batch([ALARM, '每日整理（每 1d）'], ['trg-alarm', CONSOLIDATION_TRIGGER_ID]), T0);
-  const skip = (e: { trigger: string }) => e.trigger === CONSOLIDATION_TRIGGER_ID;
+  q.fly(batch([ALARM, '巡航'], ['trg-alarm', 'builtin:cruise']), T0);
+  const skip = (e: { trigger: string }) => e.trigger === 'builtin:cruise';
   let now = T0;
   for (let k = 0; k < 20; k++) {
     const r = q.settle({ ok: false, why: '没响应', worked: false, retryAt: now.getTime() + 10 * MIN }, now, skip);

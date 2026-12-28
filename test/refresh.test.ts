@@ -10,6 +10,9 @@ import { Guard } from '../src/daemon/guard.ts';
 import { land, undoGit, rebaseOnto } from '../src/daemon/landing/index.ts';
 import { Refresher, BADGE_CONFLICT } from '../src/daemon/refresh.ts';
 import { applyReactions } from '../src/daemon/reactions.ts';
+import { Inbox } from '../src/daemon/inbox.ts';
+import { Workspace } from '../src/daemon/workspace.ts';
+import { discardWorktree } from '../src/daemon/landing/index.ts';
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
 import type { Hand, InboxItem, Signal } from '../src/shared/types.ts';
@@ -120,9 +123,10 @@ function world() {
   const item: InboxItem = { id: 'item-1', type: 'decide', goalId: DEFAULT_GOAL_ID, reportId: null, handId: 'hand-1', status: 'published', title: '合并 a 的改动', detail: '细节', source: 'hand:hand-1', badges: ['R1', '风险 low', '机器✓'], rLevel: 'R1', capability: 'files_code', options: null, whyNow: 'w', nudge: 1, landing: JSON.stringify(g.recipe), undo: null, createdAt: now, publishedAt: now, reaction: null, reactedAt: null, undoneAt: null };
   store.insertItem(item);
   const verified: string[] = [];
-  const result = { ok: true };
+  const result: { ok: boolean; during?: () => unknown } = { ok: true };   // during：重跑验证的那几分钟里发生的事
   const reverify = async (h: Hand) => {
     verified.push(h.id);
+    await result.during?.();
     return { verification: { command: 'pnpm test', ok: result.ok, exitCode: result.ok ? 0 : 1, durationMs: 2000, tail: result.ok ? 'ok' : '1 failing: b 断言不成立', ranAt: new Date().toISOString(), limited: null }, changes: { modified: ['a.txt'], created: [], deleted: [], commits: [{ hash: git(g.repo, 'rev-parse', g.branch), message: '手的改动' }] }, scale: null };
   };
   const refresher = new Refresher({ store, bus, log: () => {}, reverify });
@@ -204,4 +208,44 @@ test('点头：目标分支前进过也能落地（先跟上、重跑验证）�
   assert.ok(item.badges.includes('落地失败') && item.badges.includes(BADGE_CONFLICT));
   assert.ok(c.bus.drain().some((s: Signal) => s.type === 'user.reacted' && /落地失败/.test(s.summary)));
   c.store.close();
+});
+
+test('点头正在跟基线、重跑验证时，心智撤不掉也取代不了这条：worktree 留着，点头照常落地', async () => {
+  const w = world();
+  userCommits(w.repo, 'b.txt', '用户提交了 b\n');
+  const inbox = new Inbox({ store: w.store, guard: w.guard, attention: () => 'gap', workspace: new Workspace([w.root]), stateDir: join(w.root, 'state'), allowedHosts: [], log: () => {}, discardHand: () => { discardWorktree(w.repo, w.wt, w.branch); } });
+  // 心智的工具调用从 app-server 的连接上来，不在用户点头的调用链里：先排好，等验证跑起来再做
+  let verifying!: () => void;
+  const chief = new Promise<void>((r) => { verifying = r; }).then(async () => [
+    inbox.drop('item-1', '换个做法'),
+    await inbox.publish({ type: 'finding', title: '换个说法', detail: null, whyNow: 'w', nudge: 1, goalId: null, handId: null, source: 'chief', memoryIds: [], replaces: 'item-1' }),
+  ]);
+  w.result.during = () => { verifying(); return chief; };
+  const EXEC = { shell: async () => ({ ok: true, stdout: '', stderr: '', code: 0 }) } as never;
+  const [o] = await applyReactions({ store: w.store, bus: w.bus, guard: w.guard, executors: EXEC, refresh: (i: InboxItem) => w.refresher.refresh(i) }, { kind: 'react', id: 'r1', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  for (const r of await chief) assert.match(r.ok ? '没有被挡下' : r.rejected, /正在处理中/);
+  assert.ok(o!.ok, o!.detail);
+  assert.equal(read(w.repo, 'a.txt'), 'a.txt 原样\n手加的一行\n');
+  assert.equal(w.store.getItem('item-1')!.reaction, 'Y');
+  assert.equal(w.store.listItems().length, 1);
+  w.store.close();
+});
+
+test('离开时批量跟基线：跟到一半被撤的不再写它、不叫醒心智；轮到之前用户已经 E 接手的，他的分支不碰', async () => {
+  const w = world();
+  const wt2 = join(w.root, 'wt2');
+  git(w.repo, 'worktree', 'add', '-q', '-b', 'work/t-2', wt2, 'main');
+  write(wt2, 'c.txt', '另一只手改的\n'); git(wt2, 'commit', '-qam', '另一只手的改动');
+  w.store.insertItem({ ...w.item, id: 'item-2', handId: null, createdAt: '2026-01-01T00:00:00.000Z', landing: JSON.stringify({ ...w.recipe, worktree: wt2, branch: 'work/t-2' }) });
+  const taken = git(w.repo, 'rev-parse', 'work/t-2');
+  userCommits(w.repo, 'b.txt', '用户提交了 b\n');
+  assert.deepEqual(w.store.listItems({ status: ['published', 'held'] }).map((i) => i.id), ['item-1', 'item-2'], '先跟 item-1');
+  w.result.ok = false;
+  w.result.during = () => { w.store.updateItem('item-1', { status: 'dropped' }); w.store.updateItem('item-2', { status: 'reacted', reaction: 'E' }); };
+  await w.refresher.sweep();
+  assert.equal(w.stale().length, 0, '已经撤掉的条目不再说它跟不上基线');
+  assert.equal(w.store.getItem('item-1')!.detail, '细节');
+  assert.equal(git(w.repo, 'rev-parse', 'work/t-2'), taken, '用户接手的分支没有被变基');
+  assert.equal(w.store.getItem('item-2')!.detail, '细节');
+  w.store.close();
 });

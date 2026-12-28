@@ -24,7 +24,7 @@ function setup(guardOverrides: Record<string, unknown> = {}) {
   const guard = new Guard(store, guardOverrides);
   ensureStoreDefaults(store, guard, new Date());
   const woken: Array<{ reasons: string[]; flags: Record<string, boolean | undefined>; terminalAttached: boolean }> = [];
-  const env = { halt: null as HaltState | null, up: true, fail: null as string | null };
+  const env = { halt: null as HaltState | null, up: true, fail: null as string | null, framing: async (): Promise<string[]> => [] };
   let n = 0;
   const chief = {
     awake: false, current: '',
@@ -42,12 +42,12 @@ function setup(guardOverrides: Record<string, unknown> = {}) {
   const gateway = { host: 'gw.test', port: 443, check: async () => env.up } as unknown as Reachability;
   const waker = new Waker({
     store, guard, log: () => {}, chief: () => chief as never, gateway, halted: () => env.halt, attention: () => 'gap', sleptAt: () => 0,
-    context: () => ({ attention: { state: 'gap' as const, idleMinutes: 1 } }), framing: async () => [], inboxChanged: () => {}, soon: () => {},
+    context: () => ({ attention: { state: 'gap' as const, idleMinutes: 1 } }), framing: () => env.framing(), inboxChanged: () => {}, soon: () => {},
   });
-  const finish = (endedWith: 'sleep' | 'error', outcome = '') => {
+  const finish = (endedWith: 'sleep' | 'error', outcome = '', worked = false) => {
     store.finishWake(chief.current, { selfNote: null, tokens: 0, durationMs: 4000, outcome, toolCallCount: 0, endedWith, sleepUntil: null });
     chief.awake = false;
-    return waker.ended(chief.current, endedWith, outcome, false);
+    return waker.ended(chief.current, endedWith, outcome, worked);
   };
   const t0 = Date.now();
   return { store, waker, chief, woken, env, finish, at: (ms: number) => new Date(t0 + ms) };
@@ -268,6 +268,112 @@ test('每周深整理：带 consolidation+deep 整轮跑；六天内再触发跳
   assert.equal(woken.length, 2);
   assert.equal(woken[1]!.flags.consolidation, true);
   assert.equal(woken[1]!.flags.deep, false, '每日整理不会被当成深整理');
+  store.close();
+});
+
+const DAILY = '每日整理（每 1d）', DEEP = '每周深度整理（每 7d）';
+const BOTH = [CONSOLIDATION_TRIGGER_ID, DEEP_CONSOLIDATION_TRIGGER_ID];
+const trigger = (store: Store, id: string) => store.listTriggers().find((t) => t.id === id)!;
+
+test('每日与每周整理一起到期（机器睡到周日早上）：跑一轮深整理，不会当成每日的做掉、白等七天', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  await waker.process([batch([DAILY, DEEP, 'CI 红了'], [...BOTH, 'trg-ci'])], at(0));
+  assert.equal(woken.length, 1);
+  assert.deepEqual([woken[0]!.flags.consolidation, woken[0]!.flags.deep], [true, true]);
+  assert.deepEqual(woken[0]!.reasons, [DAILY, DEEP, 'CI 红了']);
+  finish('sleep');
+  await waker.process([], at(20 * MIN));
+  assert.equal(woken.length, 1, '一轮就够，不再补一轮每日的');
+  assert.deepEqual(BOTH.map((id) => trigger(store, id).fires), [1, 1]);
+  store.close();
+});
+
+test('每日整理今天做过了，和深整理一起到期：只跳过每日的，深整理照常带着 deep 跑；反过来也一样', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  await waker.process([batch([DAILY], [CONSOLIDATION_TRIGGER_ID])], at(0)); finish('sleep');
+  await waker.process([batch([DAILY, DEEP], BOTH)], at(MIN));
+  assert.equal(woken.length, 2);
+  assert.deepEqual(woken[1]!.reasons, [DEEP]);
+  assert.deepEqual([woken[1]!.flags.consolidation, woken[1]!.flags.deep], [true, true]);
+  finish('sleep');
+  await waker.process([batch([DAILY, DEEP, 'CI 红了'], [...BOTH, 'trg-ci'])], at(2 * MIN));
+  assert.deepEqual(woken[2]!.reasons, ['CI 红了'], '两种都做过了：只为别的原因醒');
+  assert.deepEqual([woken[2]!.flags.consolidation, woken[2]!.flags.deep], [false, false]);
+  store.close();
+
+  const b = setup();
+  await b.waker.process([batch([DEEP], [DEEP_CONSOLIDATION_TRIGGER_ID])], b.at(0)); b.finish('sleep');
+  await b.waker.process([batch([DAILY, DEEP], BOTH)], b.at(MIN));
+  assert.deepEqual(b.woken[1]!.reasons, [DAILY]);
+  assert.deepEqual([b.woken[1]!.flags.consolidation, b.woken[1]!.flags.deep], [true, false]);
+  b.store.close();
+});
+
+test('整理失败：各补各的，在队里按退避等；深整理失败不去动每日的触发器', async () => {
+  const { store, waker, woken, finish, at } = setup();
+  const died = 'turn interrupted；最后的错误：被打断：20 分钟没有任何进展';
+  await waker.process([batch([DEEP], [DEEP_CONSOLIDATION_TRIGGER_ID])], at(0));
+  finish('error', died);
+  assert.deepEqual(waker.pending.list().map((e) => [e.trigger, e.tries]), [[DEEP_CONSOLIDATION_TRIGGER_ID, 1]]);
+  assert.equal(trigger(store, CONSOLIDATION_TRIGGER_ID).lastFiredAt, null, '每日的触发器没被碰过');
+  await waker.process([], at(MIN));
+  assert.equal(woken.length, 1, '退避没到点');
+  await waker.process([], at(11 * MIN));
+  assert.deepEqual([woken.length, woken[1]!.flags.deep], [2, true], '补跑的仍是深整理');
+  finish('sleep');
+
+  await waker.process([batch([DAILY], [CONSOLIDATION_TRIGGER_ID])], at(20 * MIN));
+  finish('error', died);
+  await waker.process([], at(31 * MIN));
+  assert.equal(woken.length, 4);
+  assert.deepEqual([woken[3]!.flags.consolidation, woken[3]!.flags.deep], [true, false]);
+  assert.match(woken[3]!.reasons.join('\n'), /现在补上[\s\S]*每日整理/);
+  store.close();
+});
+
+test('整理动过手之后连着出错三次：不再重试，收件箱留一条；第二天到期从头再来', async () => {
+  const { store, waker, woken, finish, at } = setup({ maxChiefWakesPerHour: 99 });
+  await waker.process([batch([DAILY], [CONSOLIDATION_TRIGGER_ID])], at(0));
+  finish('error', '唤醒超过 42 分钟', true);
+  for (const k of [1, 2]) { waker.release('woke'); await waker.process([], at(k * 1000)); finish('error', '唤醒超过 42 分钟', true); }
+  assert.equal(woken.length, 3); assert.equal(waker.waiting, 0);
+  assert.ok(store.listItems().some((i) => i.type === 'status' && /不再自动重试/.test(i.title) && /每日整理/.test(i.detail ?? '')));
+  waker.release('woke');
+  await waker.process([batch([DAILY], [CONSOLIDATION_TRIGGER_ID])], at(24 * 60 * MIN));
+  assert.equal(woken.at(-1)!.flags.consolidation, true);
+  store.close();
+});
+
+test('整理的唤醒没起来、或做到一半被用户按停：都留着，不丢到下一个周期', async () => {
+  const { store, waker, woken, env, finish, at } = setup();
+  env.fail = 'thread/start 失败';
+  await waker.process([batch([DAILY], [CONSOLIDATION_TRIGGER_ID])], at(0));
+  assert.deepEqual(waker.pending.list().map((e) => e.trigger), [CONSOLIDATION_TRIGGER_ID], '线程起不来也要补');
+  env.fail = null;
+  waker.release('woke');
+  await waker.process([], at(1000)); finish('sleep');
+
+  await waker.process([batch([DEEP, 'CI 红了'], [DEEP_CONSOLIDATION_TRIGGER_ID, 'trg-ci'])], at(MIN));
+  env.halt = { at: new Date().toISOString(), why: '我要演示', by: 'user' };
+  assert.equal(finish('error', 'turn interrupted；最后的错误：被打断：用户紧急停止'), null);
+  assert.deepEqual(waker.pending.list().map((e) => [e.trigger, e.tries]), [[DEEP_CONSOLIDATION_TRIGGER_ID, 0]], '按停的不算出错；别的原因照旧不补');
+  const n = woken.length;
+  await waker.process([], at(2 * MIN));
+  assert.equal(woken.length, n, '停着就不醒');
+  env.halt = null; waker.release('resumed');
+  await waker.process([], at(3 * MIN));
+  assert.equal(woken.at(-1)!.flags.deep, true, '解除之后接着做');
+  store.close();
+});
+
+test('跳过已经做过的整理后又撞上紧急停止：同一批里别的触发器不记成响过，解除后照样响', async () => {
+  const { store, waker, env, finish, at } = setup();
+  await waker.process([batch([DAILY], [CONSOLIDATION_TRIGGER_ID])], at(0)); finish('sleep');
+  store.insertTrigger({ ...trigger(store, CONSOLIDATION_TRIGGER_ID), id: 'trg-ci', why: 'CI', when: { every: '1h', anchor: null }, fires: 0, lastFiredAt: null });
+  env.framing = async () => { env.halt = { at: new Date().toISOString(), why: '停', by: 'user' }; return []; };
+  await waker.process([batch([DAILY, 'CI 红了'], [CONSOLIDATION_TRIGGER_ID, 'trg-ci'])], at(MIN));
+  assert.equal(trigger(store, 'trg-ci').fires, 0);
+  assert.equal(trigger(store, CONSOLIDATION_TRIGGER_ID).fires, 2, '跳过的那条算响过，不会每拍再来');
   store.close();
 });
 

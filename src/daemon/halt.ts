@@ -8,6 +8,7 @@ import { localTime, humanMs } from '../shared/time.ts';
 
 export interface HaltState { at: string; why: string; by: 'user' }
 const KEY = 'halted';
+export const RESUME_KEY = 'resume';   // 解除时发的 system.started 带着它：和 daemon 重启区分开
 
 export function readHalt(store: Store): HaltState | null {
   const raw = store.getChief(KEY);
@@ -58,7 +59,7 @@ export function resume(d: HaltDeps): { ok: boolean; detail: string } {
   for (const i of d.store.listItems({ status: ['published'] })) if (i.type === 'status' && i.badges.includes('停止')) d.store.updateItem(i.id, { status: 'reacted', reaction: 'seen', reactedAt: now.toISOString() });
   const lasted = humanMs(now.getTime() - new Date(was.at).getTime());
   d.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `用户解除了紧急停止（停了 ${lasted}，原因：${was.why}）`, meta: { halt: false } });
-  d.bus.emit({ id: `resume-${now.getTime()}`, ts: now.toISOString(), source: 'system', type: 'system.started', summary: `用户解除了紧急停止（停了 ${lasted}，原因：${was.why}）。停着期间的信号在"其他信号"里；被停掉的手要重派`, salience: 2 });
+  d.bus.emit({ id: `resume-${now.getTime()}`, ts: now.toISOString(), source: 'system', type: 'system.started', key: RESUME_KEY, summary: `用户解除了紧急停止（停了 ${lasted}，原因：${was.why}）。停着期间的信号在"其他信号"里；被停掉的手要重派`, salience: 2 });
   d.log('[daemon] RESUMED');
   return { ok: true, detail: `已解除（停了 ${lasted}）。心智下一拍会醒来看停着期间发生了什么` };
 }

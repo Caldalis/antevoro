@@ -19,6 +19,7 @@ import { needsReview, type Adversary, type Evidence } from './adversary.ts';
 import { execFileSync } from 'node:child_process';
 import { withinScope, changedFiles, describeScope, scopeFor } from './scope.ts';
 import { Delivery, pendingNote, parseSeeBy } from './delivery.ts';
+import { itemBusy } from './item-lock.ts';
 
 // 收件箱（architecture-v3 §8）：条目只能经心智的工具进来；decide 的落地配方由这里附，心智造不出来。
 // 条目的一生：pending →（机器 / 对手验证）→ 徽章就绪 → published → 用户 react。
@@ -68,10 +69,14 @@ export class Inbox implements InboxPort {
     if (input.goalId && !this.d.store.getGoal(input.goalId)) return bad(`目标 ${input.goalId} 不存在`);
     const seeBy = parseSeeBy(input.seeBy ?? null);
     if (seeBy === false) return bad('see_by 不是合法 ISO 时间');
-    const replaced0 = input.replaces ? this.d.store.getItem(input.replaces) : null;
-    if (input.replaces && !replaced0) return bad(`replaces 指向的 ${input.replaces} 不存在`);
-    if (replaced0 && !['pending', 'published', 'held'].includes(replaced0.status)) return bad(`${replaced0.id} 已经 ${replaced0.reaction ?? replaced0.status}，不能被取代`);
-    let replaced = replaced0;
+    let replaced = input.replaces ? this.d.store.getItem(input.replaces) : null;
+    if (input.replaces && !replaced) return bad(`replaces 指向的 ${input.replaces} 不存在`);
+    const cannotReplace = () => {
+      const why = replaced ? this.untouchable(replaced.id) : null;
+      return why ? bad(`${why}，不能被取代。先看它的结果，还需要端就不带 replaces 再发`) : null;
+    };
+    const early = cannotReplace();
+    if (early) return early;
     const badges: string[] = [];
     let landing: string | null = null;
     let rLevel: RLevel | null = null;
@@ -111,10 +116,9 @@ export class Inbox implements InboxPort {
       const dup = open.find((i) => i.landing === landing);
       if (dup) return bad(`同样的动作已经有一条在等用户决定（${dup.id}「${dup.title.slice(0, 40)}」）：同一个意图只端一条，要换说法先 drop_item 旧的`);
       // 落地失败后换个法子重端：心智常忘记带 replaces（回放 8 次 0 收敛），由身体替它把旧的那条换掉，不再拒绝
-      if (!replaced) {
-        const failedTwin = failedTwinOf(open, prepared.recipe);
-        if (failedTwin) replaced = failedTwin;
-      }
+      replaced ??= failedTwinOf(open, prepared.recipe);
+      const busy = cannotReplace();
+      if (busy) return busy;
       rLevel = prepared.rLevel;
       capability = prepared.capability;
       badges.push(...prepared.badges);
@@ -184,6 +188,10 @@ export class Inbox implements InboxPort {
         if (rv.verdict.verdict === 'reject') return { ok: false as const, rejected: `对手复核不过，没有端给用户：${rv.verdict.reasons.join('；').slice(0, 600)}`, adversary: rv.verdict };
       }
     }
+
+    // 上面的校验和对手复核可能花了几分钟，旧的那条这期间用户可能点过：再核一次，从这里到撤掉它之间不再等待
+    const late = cannotReplace();
+    if (late) return late;
 
     // 心智给的是想要的档；此刻投到第几档由投递定，差的那截等空档补（D70）。旁路的发现不抢焦点：最高第 2 档
     const nudge = Math.max(0, Math.min(sidecarHand ? 2 : 4, Math.round(input.nudge)));
@@ -424,11 +432,19 @@ export class Inbox implements InboxPort {
     return { ok: true as const, itemId: id, deliveredTo: 'inbox' as const, options, nudge, delivered, ...(delivered < nudge ? { pending: pendingNote(nudge, delivered) } : {}) };
   }
 
+  // 心智这会儿能不能动这一条：关了的不能；用户点了头正在落地的也不能，它的 worktree 正用着（item-lock.ts）
+  private untouchable(itemId: string): string | null {
+    const i = this.d.store.getItem(itemId);
+    if (!i) return `条目 ${itemId} 不存在`;
+    if (i.status === 'reacted' || i.status === 'dropped') return `条目 ${itemId} 已经 ${i.reaction ?? i.status}`;
+    return itemBusy(this.d.store, itemId) ? `条目 ${itemId} 正在处理中（用户刚点了头，或正在落地），等有了结果再说` : null;
+  }
+
   // 压到 until：到点身体放回收件箱，按它原来想要的档重新投（之前只改状态，没人放回，压后等于消失）
   hold(itemId: string, until: string, why: string) {
-    const i = this.d.store.getItem(itemId);
-    if (!i) return { ok: false as const, rejected: `条目 ${itemId} 不存在` };
-    if (i.status === 'reacted' || i.status === 'dropped') return { ok: false as const, rejected: `条目 ${itemId} 已经 ${i.status}` };
+    const no = this.untouchable(itemId);
+    if (no) return { ok: false as const, rejected: no };
+    const i = this.d.store.getItem(itemId)!;
     const t = new Date(until);
     if (Number.isNaN(t.getTime())) return { ok: false as const, rejected: 'until 不是合法 ISO 时间' };
     this.d.store.updateItem(itemId, { status: 'held', heldUntil: t.toISOString(), detail: `${i.detail ?? ''}\n\n（压到 ${t.toISOString()}：${why}）`.trim() });
@@ -437,13 +453,14 @@ export class Inbox implements InboxPort {
   }
 
   nudge(itemId: string, nudge: number, seeBy: string | null | undefined, why: string) {
-    return this.delivery.nudge(itemId, nudge, seeBy, why, new Date());
+    const no = this.untouchable(itemId);
+    return no ? { ok: false as const, rejected: no } : this.delivery.nudge(itemId, nudge, seeBy, why, new Date());
   }
 
   drop(itemId: string, why: string) {
-    const i = this.d.store.getItem(itemId);
-    if (!i) return { ok: false as const, rejected: `条目 ${itemId} 不存在` };
-    if (i.status === 'reacted' || i.status === 'dropped') return { ok: false as const, rejected: `条目 ${itemId} 已经 ${i.status}` };
+    const no = this.untouchable(itemId);
+    if (no) return { ok: false as const, rejected: no };
+    const i = this.d.store.getItem(itemId)!;
     const now = new Date();
     this.d.store.updateItem(itemId, { status: 'dropped', reaction: null });
     // 用户看到了、一天都没理、现在心智自己撤了：这是"被无视"，进目标的战绩（product-design §6.3）。

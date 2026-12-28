@@ -55,7 +55,7 @@ import { reviewGoals } from './goals-review.ts';
 import { reviewMemory } from './memory-review.ts';
 import { readHalt, writeHalt, halt, resume, type HaltState } from './halt.ts';
 import { introspect } from './introspection.ts';
-import { ensureStoreDefaults, syncConsolidationTrigger, syncCharter, CONSOLIDATION_TRIGGER_ID, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE, DESKTOP_CHARTER_SOURCE } from './init.ts';
+import { ensureStoreDefaults, syncConsolidationTrigger, syncCharter, HAND_CHARTER_SOURCE, ADVERSARY_CHARTER_SOURCE, DESKTOP_CHARTER_SOURCE } from './init.ts';
 import { readLanguage } from '../shared/locale.ts';
 import { GuiAgent } from './desktop.ts';
 import type { AntevoroConfig } from '../shared/config.ts';
@@ -70,7 +70,6 @@ const CHIEF_OVERRUN_MS = 30 * 60_000;
 const CHIEF_STALL_MS = 8 * 60_000;        // 这么久没有任何工具调用或 token 进账，当作模型没响应
 const CHIEF_OFFLINE_MS = 90_000;            // 引擎一直在重连、网关又确实连不上：不用等满 8 分钟，原因放回队里等网关回来（D74）
 const CHIEF_STALL_CONSOLIDATION_MS = 20 * 60_000;   // 整理要读全量记忆，预填充本身就可能七八分钟没有事件（11-14/15 六次被按 8 分钟打断）
-const CONSOLIDATION_RETRY_MS = 10 * 60_000;
 const RETURN_AFTER_MS = 10 * 60_000;      // 离开至少这么久再回来才算"回来了"（和 away 的判定一致）
 const SLEEP_GAP_MS = 3 * 60_000;          // 两拍之间隔了这么久，中间就是睡着了（感知助手不报暗醒，sysctl 只记最后一段）
 const DARK_WAKE_MAX_MS = 15 * 60_000;     // 维护醒最多几分钟；一直"暗"着多半是没接显示器的机器，照常跑
@@ -211,14 +210,7 @@ export class Daemon {
       const w = this.store.getWake(e.wakeId);
       const retryAt = this.waker.ended(e.wakeId, e.endedWith, w?.outcome ?? '', (w?.toolCallCount ?? 0) > 0 || (w?.tokens ?? 0) > 0);
       this.events.emit('wake', { phase: 'finished', wakeId: e.wakeId, endedWith: e.endedWith, outcome: w?.outcome?.slice(0, 300) ?? null, toolCalls: w?.toolCallCount ?? null, tokens: w?.tokens ?? null, retryAt: retryAt !== null ? new Date(retryAt).toISOString() : null });
-      if (!e.flags.consolidation) return;
-      if (e.endedWith === 'error') {
-        // 整理没做成（多半是模型没响应）：把触发器的上次触发时间往前拨，冷却一过就自然再到期。写在库里，重启也不丢
-        const t = this.store.listTriggers().find((x) => x.id === CONSOLIDATION_TRIGGER_ID);
-        if (t) this.store.updateTrigger(t.id, { lastFiredAt: new Date(Date.now() - t.cooldownMs + CONSOLIDATION_RETRY_MS).toISOString() });
-        this.log(`[daemon] consolidation failed; will retry in ${CONSOLIDATION_RETRY_MS / 60_000} min`);
-        return;
-      }
+      if (!e.flags.consolidation || e.endedWith === 'error') return;   // 没做成的整理由 waker 放回队里补
       this.backup();
       const pruned = pruneTranscripts(join(this.home, 'wakes'), new Date());
       if (pruned) this.log(`[daemon] pruned ${pruned} wake transcripts older than ${TRANSCRIPT_RETENTION_DAYS} days`);
@@ -450,6 +442,7 @@ export class Daemon {
     const r = resume({ store: this.store, bus: this.bus, log: this.log, chief: this.chief, hands: this.hands, current: this.halt });
     this.halt = null;
     this.waker.release('resumed');   // 停着期间排着队的原因，解除后立刻补
+    this.scheduleTick(200);
     this.inbox.renderBadge();
     this.events.emit('halt', { halted: false });
     return r;

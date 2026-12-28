@@ -128,7 +128,7 @@ export class PendingWakes {
     this.save();
   }
 
-  // 异步门禁期间遇到紧急停止：将原本从队列取出的原因原样归还 queue，不改 tries/why/notBefore
+  // 遇到紧急停止：把取出来的原因原样归还 queue，不改 tries/why/notBefore
   restore(entries: WakeReason[]): void {
     if (!entries.length) return;
     this.unfly(entries);
@@ -147,7 +147,7 @@ export class PendingWakes {
     return batch.entries ? batchOf(rest, now) : { ...batch, triggers: rest.map((e) => e.trigger), reasons: rest.map((e) => e.reason), urgent: batch.urgent };
   }
 
-  // 带着这些原因的唤醒结束了。正常：算送到，队里同一句的也不用再叫。出错：放回队里，skip 的不放回（有自己的补法）。
+  // 带着这些原因的唤醒结束了。正常：算送到，队里同一句的也不用再叫。出错：放回队里，skip 的不放回（巡航这类身体自己会再算出来的）。
   // 换线程那种错几秒后原样补；网关连不上的等退避或等身体看到它回来，紧急的还是紧急（没真的试成过）；
   // 其余的错，紧急的一分钟后再插一次队，再错就照普通的退避走（不然一次断线会把当天插队的次数耗光）
   settle(end: WakeEnd, now: Date, skip: (e: WakeReason) => boolean = () => false): { requeued: WakeReason[]; gaveUp: WakeReason[] } {

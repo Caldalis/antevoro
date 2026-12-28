@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Store } from '../store/repo.ts';
 import { localTime } from '../shared/time.ts';
 import type { SignalBus } from './bus.ts';
@@ -15,6 +14,7 @@ import type { ReactRequest, UndoRequest, GoalPatchRequest, ConfirmRequest, Guard
 import { BADGE_BYPASS, CAPABILITIES, DEFAULT_GUARD, type Capability, type Level, type Attention } from '../shared/types.ts';
 import { BADGE_INTERRUPTED, type Takeover } from './takeover.ts';
 import type { RefreshOutcome } from './refresh.ts';
+import { withItemLock, ITEM_BUSY } from './item-lock.ts';
 
 // 反应的执行（architecture-v3 §8.3）。确定性，不调模型；daemon 是唯一调用者。
 // 每个字母都变成经历；心智在整理时把它们提炼成经验（§3.1）。字母也改战绩与权威（product-design §5.3、§6.3）。
@@ -26,29 +26,6 @@ export interface ReactOutcome { itemId: string; title: string; reaction: string;
 
 const OPEN: ItemStatus[] = ['pending', 'published', 'held'];
 const FINDING_LABEL: Record<string, string> = { A: '已知', B: '没用', C: '有用', D: '有用，多来点' };
-const activeItemLocks = new WeakMap<Store, Set<string>>();
-const heldItemLocks = new AsyncLocalStorage<Map<Store, Set<string>>>();
-const ITEM_BUSY = '这条正在处理中，请勿重复操作';
-
-// 单条目并发互斥锁：按 Store 隔离，防止双击或并发请求重复触发不可逆副作用；同一异步调用链重入直接放行
-async function withItemLock<T>(store: Store, itemId: string, fn: () => Promise<T>): Promise<{ busy: true } | { busy: false; value: T }> {
-  const held = heldItemLocks.getStore();
-  if (held?.get(store)?.has(itemId)) return { busy: false, value: await fn() };
-  let set = activeItemLocks.get(store);
-  if (!set) { set = new Set(); activeItemLocks.set(store, set); }
-  if (set.has(itemId)) return { busy: true };
-  set.add(itemId);
-  const nextHeld = new Map<Store, Set<string>>();
-  if (held) for (const [s, ids] of held) nextHeld.set(s, new Set(ids));
-  const owned = nextHeld.get(store) ?? new Set<string>();
-  owned.add(itemId);
-  nextHeld.set(store, owned);
-  try {
-    return { busy: false, value: await heldItemLocks.run(nextHeld, fn) };
-  } finally {
-    set.delete(itemId);
-  }
-}
 
 // refresh：落地前把手的改动跟上已经前进的目标分支并重跑验证（refresh.ts，D72）；没接上就按老样子直接试快进
 export interface ReactionDeps { store: Store; bus: SignalBus; guard: Guard; executors: Executors; onLanded?: (repo: string) => void; addWorkspace?: (dir: string) => { ok: boolean; detail: string }; discardCopy?: (copyPath: string) => void; halted?: () => boolean; takeover?: Takeover; attention?: () => Attention; refresh?: (item: InboxItem) => Promise<RefreshOutcome>; regrant?: (handId: string, grants: HandGrant[]) => Promise<{ ok: boolean; detail: string }> }

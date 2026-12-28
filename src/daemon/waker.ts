@@ -42,7 +42,8 @@ export interface WakerDeps {
 const PENDING_RECHECK_MS = 30 * 60_000;   // 排着队的原因被守卫挡下（安静时段、预算用完）：隔这么久再看
 const OFFLINE = /连不上，引擎一直在重连/;
 const TELL_WAITING = '用户在终端里等这次唤醒的结果（antevoro tell）：你做的每件事会逐条列给他，sleep 的 why 会原样显示给他。这一句是写给他看的：让他知道听懂了什么、接下来会怎样；要花时间的事，派手去做通常比让他等着更合适';
-const wholeRound = (trigger: string): boolean => trigger === CONSOLIDATION_TRIGGER_ID || trigger === DEEP_CONSOLIDATION_TRIGGER_ID || trigger === BOOTSTRAP_TRIGGER_ID;
+const isConsolidation = (trigger: string): boolean => trigger === CONSOLIDATION_TRIGGER_ID || trigger === DEEP_CONSOLIDATION_TRIGGER_ID;
+const wholeRound = (trigger: string): boolean => isConsolidation(trigger) || trigger === BOOTSTRAP_TRIGGER_ID;
 // 巡航和你停手到期时身体自己会重新算：出错了原样补跑只是再烧一遍
 const selfRenewing = (trigger: string): boolean => trigger === CRUISE.triggerId || trigger === SETTLED.triggerId;
 
@@ -126,6 +127,14 @@ export class Waker {
     return this.d.store.listWakes(200).some((w) => w.flags?.deep && w.endedWith === 'sleep' && new Date(w.ts).getTime() >= since);
   }
 
+  // 这批里已经成功做过的整理：排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token），同一批里别的原因照常叫醒
+  private doneRounds(batch: WakeBatch, now: Date): Array<{ id: string; what: string }> {
+    const out: Array<{ id: string; what: string }> = [];
+    if (batch.triggers.includes(CONSOLIDATION_TRIGGER_ID) && this.consolidatedToday(now)) out.push({ id: CONSOLIDATION_TRIGGER_ID, what: '今天的每日整理' });
+    if (batch.triggers.includes(DEEP_CONSOLIDATION_TRIGGER_ID) && this.deepDoneRecently(now)) out.push({ id: DEEP_CONSOLIDATION_TRIGGER_ID, what: '本周的深度整理' });
+    return out;
+  }
+
   private markFired(triggerIds: string[], now: Date): void {
     for (const id of triggerIds) {
       if (isBuiltin(id)) continue;
@@ -204,12 +213,8 @@ export class Waker {
         if (batch.deliver !== 'chief') { this.d.log(`[daemon] deliver ${batch.deliver} not supported yet`); continue; }
         let queuedEntries = batch.entries ? [...batch.entries] : [];
         let said = batch.entries?.map((e) => e.reason) ?? batch.reasons;
-        let fired = !!batch.alreadyFired;
-        const fireOnce = () => {
-          if (fired) return;
-          fired = true;
-          this.markFired(batch.triggers, now);
-        };
+        const unfired = new Set(batch.alreadyFired ? [] : batch.triggers);   // 还没记成响过的：有了去向才记，紧急停止挡下的不记
+        const fireOnce = (ids = [...unfired]) => this.markFired(ids.filter((id) => unfired.delete(id)), now);
         const applyBlock = (gate: { kind: 'halted'; halt: HaltState } | { kind: 'drop'; why: string } | { kind: 'defer'; until: Date; why: string }) => {
           if (gate.kind === 'halted') {
             this.rejectHalted(batch, queuedEntries, said, gate.halt, now);
@@ -233,38 +238,29 @@ export class Waker {
         const gateBefore = await this.evaluateGate(chief, batch, now);
         if (gateBefore.kind !== 'pass') { applyBlock(gateBefore); continue; }
 
+        const done = this.doneRounds(batch, now);
+        let rest: WakeBatch | null = batch;
+        for (const { id, what } of done) {
+          fireOnce([id]);
+          store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `${what}已经成功过，这次触发跳过：${batch.reasons.join('；').slice(0, 200)}`, meta: {} });
+          rest = rest && this.pending.without(rest, id, now);
+        }
+        if (!rest) continue;
+        if (done.length) {
+          batch = rest;
+          queuedEntries = rest.entries ? [...rest.entries] : [];
+          said = batch.entries?.map((e) => e.reason) ?? batch.reasons;
+        }
         const flags = {
           bootstrap: batch.triggers.includes(BOOTSTRAP_TRIGGER_ID),
-          consolidation: batch.triggers.includes(CONSOLIDATION_TRIGGER_ID) || batch.triggers.includes(DEEP_CONSOLIDATION_TRIGGER_ID),
-          deep: !batch.triggers.includes(CONSOLIDATION_TRIGGER_ID) && batch.triggers.includes(DEEP_CONSOLIDATION_TRIGGER_ID),
+          consolidation: batch.triggers.some(isConsolidation),
+          // 每日和每周的一起到期（机器睡到周日早上）：跑一轮深整理，它本来就包含每日那些事
+          deep: batch.triggers.includes(DEEP_CONSOLIDATION_TRIGGER_ID),
           heartbeat: batch.triggers.includes(HEARTBEAT.triggerId),
           cruise: batch.triggers.includes(CRUISE.triggerId) || batch.triggers.includes(SETTLED.triggerId),
           urgent: gateBefore.urgent,
           userInitiated: userInitiated(store, batch),
         };
-        // 每日整理去重：今天已经成功整理过一次，排队或重启再触发就不再跑（11-16 凌晨 2 分钟内整理了两次，第二次白烧 7 万 token）。同一批里别的原因照常叫醒。深整理是另一轮，不按这个跳过
-        if (flags.consolidation && !flags.deep && this.consolidatedToday(now)) {
-          fireOnce();
-          store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `今天的每日整理已经成功过，这次触发跳过：${batch.reasons.join('；').slice(0, 200)}`, meta: {} });
-          const rest = this.pending.without(batch, CONSOLIDATION_TRIGGER_ID, now);
-          if (!rest) continue;
-          batch = rest;
-          queuedEntries = rest.entries ? [...rest.entries] : [];
-          said = batch.entries?.map((e) => e.reason) ?? batch.reasons;
-          flags.consolidation = false;
-        }
-        // 深整理去重：近六天已经成功过一次就不再跑（重启、补跑可能重复触发）；同一批里别的原因照常叫醒
-        if (flags.deep && this.deepDoneRecently(now)) {
-          fireOnce();
-          store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: null, text: `本周的深度整理已经成功过，这次触发跳过：${batch.reasons.join('；').slice(0, 200)}`, meta: {} });
-          const rest = this.pending.without(batch, DEEP_CONSOLIDATION_TRIGGER_ID, now);
-          if (!rest) continue;
-          batch = rest;
-          queuedEntries = rest.entries ? [...rest.entries] : [];
-          said = batch.entries?.map((e) => e.reason) ?? batch.reasons;
-          flags.deep = false;
-          flags.consolidation = batch.triggers.includes(CONSOLIDATION_TRIGGER_ID);
-        }
         // 整理和冷启动是整轮的事，不能并入醒着的 turn：等这次唤醒结束再起
         if (gateBefore.awake && (flags.consolidation || flags.bootstrap)) {
           fireOnce();
@@ -340,7 +336,7 @@ export class Waker {
   }
 
   // 一次唤醒结束（D74）：带着的原因正常就算送到；出错就放回队里按退避补，等回音的人当场得到答复。
-  // 整理有自己的补法（把触发器往回拨），用户按停的不补。返回最早什么时候再试
+  // 用户按停的不补，整理除外：解除之后接着做。返回最早什么时候再试
   ended(wakeId: string | null, endedWith: 'sleep' | 'no_sleep' | 'error', outcome: string, worked: boolean): number | null {
     const { store } = this.d;
     const now = new Date();
@@ -357,7 +353,9 @@ export class Waker {
     } else if (endedWith !== 'error' && this.outage.errors === 0) clearOutage(store);
     const summary = wakeId ? summarizeWake(store, wakeId, this.d.lang?.() ?? 'en') : { did: [], said: null, items: [] };
     if (endedWith !== 'error' || /用户紧急停止/.test(outcome)) {
+      const undone = endedWith === 'error' ? this.pending.inFlight().filter((e) => isConsolidation(e.trigger)) : [];
       this.pending.settle({ ok: true }, now);
+      this.pending.restore(undone);
       // 这次醒成了，说明模型连得上：清掉旧推迟窗口，之前出错排着队的下一拍就补
       if (endedWith !== 'error') {
         this.deferredUntil = 0;
@@ -370,7 +368,7 @@ export class Waker {
     const quick = /线程 systemError/.test(outcome);
     const offline = OFFLINE.test(outcome);   // 网关连不上：一分钟后再插队也没用，等身体看到它回来
     const retryAt = now.getTime() + (quick ? 5_000 : Math.max(wait, URGENT_RETRY_MS));
-    const r = this.pending.settle({ ok: false, why: `${wakeId ?? '唤醒'} 出错：${outcome.slice(0, 120)}`, worked, retryAt, quick, offline }, now, (x) => x.trigger === CONSOLIDATION_TRIGGER_ID || selfRenewing(x.trigger));
+    const r = this.pending.settle({ ok: false, why: `${wakeId ?? '唤醒'} 出错：${outcome.slice(0, 120)}`, worked, retryAt, quick, offline }, now, (x) => selfRenewing(x.trigger));
     const next = r.requeued.length ? Math.min(...r.requeued.map((x) => x.notBefore)) : null;
     if (next !== null) this.d.log(`[daemon] wake failed; ${r.requeued.length} reasons requeued, retry at ${new Date(next).toISOString().slice(11, 19)}`);
     if (quick && next !== null) this.d.soon(5_100);

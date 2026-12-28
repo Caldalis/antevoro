@@ -1,6 +1,7 @@
 import type { Signal, Attention } from '../shared/types.ts';
 import type { Guard, GuardContext } from './guard.ts';
 import type { TriggerMatch } from './triggers.ts';
+import { RESUME_KEY } from './halt.ts';
 
 // 内建唤醒：闭合清单（architecture-v3 §4.7，D56）。加一条要加一条 D。
 // chief.alarm 是心智自己写的触发器，走 triggers.ts；guard.heartbeat 由 tick 按 Guard.heartbeatDue 判定。
@@ -43,10 +44,11 @@ export function idleWake(guard: Pick<Guard, 'cruiseDue' | 'heartbeatDue'>, ctx: 
   return guard.heartbeatDue(ctx.now, lastWakeTs) ? HEARTBEAT : null;
 }
 
-// daemon 重启（开发循环、崩溃重拉）距上次醒太近不算事件：信号照常进库，只是不变成唤醒原因。第一次启动、隔得久的重启照常叫醒
+// daemon 重启（开发循环、崩溃重拉）距上次醒太近不算事件：信号照常进库，只是不变成唤醒原因。第一次启动、隔得久的重启照常叫醒。
+// 用户解除紧急停止不是重启：停着期间的事都等着这一次醒来看
 export function dropRestartNoise(signals: Signal[], guard: Pick<Guard, 'restartIsNoise'>, now: Date, lastWakeTs: string | null): Signal[] {
   if (!guard.restartIsNoise(now, lastWakeTs)) return signals;
-  return signals.filter((s) => s.type !== 'system.started');
+  return signals.filter((s) => s.type !== 'system.started' || s.key === RESUME_KEY);
 }
 
 // 你停手了：文件改动或提交停下来 settleWakeMin 分钟、之后身体还没叫醒过心智，就叫一次：一段活干完了，东西这时备最合适。
