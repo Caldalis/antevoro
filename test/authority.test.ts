@@ -205,6 +205,30 @@ test('总目标升权限，服务于它的小目标跟着升到总目标的最�
   store.close();
 });
 
+test('总目标降了，服务于它的小目标一起压下来：你调低、出事自动降都算；升的时候只带动升的那一类', () => {
+  const { store, guard } = fresh();
+  const now = new Date().toISOString();
+  const top = store.getGoal(DEFAULT_GOAL_ID)!;
+  for (const [id, state] of [['s1', 'trial'], ['s2', 'archived']] as const) store.insertGoal({ ...top, id, kind: 'small', by: 'chief', statement: id, hypothesis: 'h', serves: [DEFAULT_GOAL_ID], state, history: [], trialUntil: now });
+  const set = (goalId: string, authority: Record<string, string>) => applyGoalPatch({ store, bus: new SignalBus(), guard, executors: EXEC }, { kind: 'goal_patch', id: 'p', goalId, authority, state: null, note: '' });
+  const level = (id: string, cap: 'files_code' | 'terminal' | 'git') => levelFor(store, id, cap).level;
+
+  set(DEFAULT_GOAL_ID, { files_code: 'L4' });
+  assert.equal(level('s1', 'files_code'), 'L4');
+  set('s1', { terminal: 'L1' });
+  assert.match(set(DEFAULT_GOAL_ID, { git: 'L3' }).detail, /小目标 s1：git L2 → L3$/);
+  assert.equal(level('s1', 'terminal'), 'L1', '单独压低过的，不被别的能力的升级抬回去');
+
+  const notes = downgrade(store, DEFAULT_GOAL_ID, 'files_code', '一次撤销', now);
+  assert.equal(notes.length, 2, notes.join('；'));
+  assert.equal(level('s1', 'files_code'), 'L3', '总目标的不问就做收回了，小目标不能还在不问就做');
+  store.updateGoal('s2', { authority: { ...top.authority, files_code: 'L4' } });
+  assert.match(set(DEFAULT_GOAL_ID, { files_code: 'L1' }).detail, /小目标 s1：files_code L3 → L1/);
+  assert.deepEqual([level('s1', 'files_code'), level('s2', 'files_code')], ['L1', 'L1'], '归档的也压：重新打开时不带着旧等级回来');
+  assert.deepEqual(store.getGoal('s1')!.history.at(-1)!.patch, { authority: { files_code: 'L1' } });
+  store.close();
+});
+
 function tools() {
   const w = fresh();
   const inbox = new Inbox({ store: w.store, guard: w.guard, attention: () => 'gap', workspace: new Workspace([w.dir]), stateDir: join(w.dir, 'state'), allowedHosts: [], log: () => {} });
@@ -214,6 +238,20 @@ function tools() {
   return { ...w, inbox, call, react };
 }
 const NULLS = { state: null, statement: null, hypothesis: null, serves: null, priority: null, roots: null, authority: null };
+
+test('update_goal 改挂到别的总目标：等级压到不高于新的那个；不能一个都不挂', async () => {
+  const { store, call } = tools();
+  const top = store.getGoal(DEFAULT_GOAL_ID)!;
+  store.updateGoal(DEFAULT_GOAL_ID, { authority: { ...top.authority, files_code: 'L4' } });
+  store.insertGoal({ ...top, id: 'other', by: 'user', statement: '另一件事' });
+  const made = await call('propose_goal', { kind: 'small', statement: '补测试', hypothesis: 'h', serves: [DEFAULT_GOAL_ID], why: 'x' });
+  assert.equal(levelFor(store, made.goal_id, 'files_code').level, 'L4');
+  assert.match((await call('update_goal', { id: made.goal_id, patch: { ...NULLS, serves: [] }, why: 'x' })).rejected, /至少一个 top/);
+  assert.equal((await call('update_goal', { id: made.goal_id, patch: { ...NULLS, serves: ['other'] }, why: '其实是那件事' })).ok, true);
+  assert.equal(levelFor(store, made.goal_id, 'files_code').level, 'L2', '你在那个总目标上没点过这个头');
+  assert.equal(levelFor(store, made.goal_id, 'git').level, 'L2');
+  store.close();
+});
 
 test('update_goal：可选字段给 null 等于没给——小目标照改不崩，总目标不会端出"改成 null"的决定', async () => {
   const { store, call, react } = tools();

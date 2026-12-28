@@ -66,7 +66,7 @@ export function downgrade(store: Store, goalId: string | null, capability: Capab
       authority: { ...g.authority, [capability]: next },
       history: [...g.history, { ts: now, by: 'system', patch: { authority: { [capability]: next } }, why }],
     });
-    notes.push(`${g.id} 的 ${capability}：${cur} → ${next}${cur === 'L4' ? '（不问就做收回了）' : ''}`);
+    notes.push(`${g.id} 的 ${capability}：${cur} → ${next}${cur === 'L4' ? '（不问就做收回了）' : ''}`, ...propagateAuthority(store, g, now, why).map((n) => `小目标 ${n}`));
     if (cur === 'L4') lost.push(g);
   }
   if (lost.length) noteAutonomyLost(store, lost, capability, goalId, why, now);
@@ -141,23 +141,28 @@ export function consecutiveAccepts(store: Store, goalId: string): number {
   return n;
 }
 
-// 总目标某类能力升了：服务于它的小目标跟着升到各自总目标的最低值（小目标的等级是继承来的上限，不是自己挣的）
-export function propagateAuthority(store: Store, topId: string, now: string, why: string): string[] {
-  const top = store.getGoal(topId);
+// 这几个总目标在每类能力上的最低等级：小目标的等级不高于它
+export function lowestAuthority(tops: Goal[]): Goal['authority'] {
+  return Object.fromEntries(CAPABILITIES.map((c) => [c, LEVELS[Math.min(...tops.map((t) => levelRank(t.authority[c] ?? 'L0')))]!])) as Goal['authority'];
+}
+
+// 总目标的等级变了，服务于它的小目标在变了的那几类上跟着变（小目标的等级是继承来的上限，不是自己挣的）。
+// 升：跟到各自总目标的最低值，归档的不动。降：压到不高于总目标，归档的也压，重新打开时不带着旧等级回来
+export function propagateAuthority(store: Store, before: Goal, now: string, why: string): string[] {
+  const top = store.getGoal(before.id);
   if (!top || top.kind !== 'top') return [];
+  const diff = (a: Goal['authority'], b: Goal['authority'], c: Capability): number => levelRank(a[c] ?? 'L0') - levelRank(b[c] ?? 'L0');
+  const moved = CAPABILITIES.filter((c) => diff(top.authority, before.authority, c) !== 0);
   const notes: string[] = [];
-  for (const g of store.listGoals()) {
-    if (g.kind !== 'small' || !g.serves.includes(topId) || g.state === 'archived' || g.state === 'done') continue;
-    const tops = g.serves.map((id) => store.getGoal(id)).filter((t): t is Goal => !!t);
-    const next = { ...g.authority };
-    const changed: string[] = [];
-    for (const c of CAPABILITIES) {
-      const cap = tops.reduce((m, t) => Math.min(m, levelRank(t.authority[c] ?? 'L0')), 4);
-      if (levelRank(g.authority[c] ?? 'L0') < cap) { next[c] = LEVELS[cap]!; changed.push(`${c} ${g.authority[c]} → ${LEVELS[cap]}`); }
-    }
-    if (!changed.length) continue;
-    store.updateGoal(g.id, { authority: next, history: [...g.history, { ts: now, by: 'system', patch: { authority: next }, why: `随总目标 ${topId}：${why}` }] });
-    notes.push(`${g.id}：${changed.join('，')}`);
+  for (const g of moved.length ? store.listGoals({ kind: 'small' }) : []) {
+    if (!g.serves.includes(top.id)) continue;
+    const closed = g.state === 'archived' || g.state === 'done';
+    const limit = lowestAuthority(goalAndTops(store, g.id).slice(1));
+    const follow = moved.filter((c) => (diff(top.authority, before.authority, c) > 0 ? !closed && diff(g.authority, limit, c) < 0 : diff(g.authority, limit, c) > 0));
+    if (!follow.length) continue;
+    const patch = Object.fromEntries(follow.map((c) => [c, limit[c]]));
+    store.updateGoal(g.id, { authority: { ...g.authority, ...patch }, history: [...g.history, { ts: now, by: 'system', patch: { authority: patch }, why: `随总目标 ${top.id}：${why}` }] });
+    notes.push(`${g.id}：${follow.map((c) => `${c} ${g.authority[c] ?? 'L0'} → ${limit[c]}`).join('，')}`);
   }
   return notes;
 }

@@ -3,21 +3,12 @@ import { obj, str, num, arr, enumOf } from './types.ts';
 import type { Goal, GoalState, Capability, Level } from '../../shared/types.ts';
 import { CAPABILITIES } from '../../shared/types.ts';
 import type { Workspace } from '../workspace.ts';
-import { levelRank, consecutiveAccepts } from '../record.ts';
+import { levelRank, consecutiveAccepts, lowestAuthority } from '../record.ts';
 import { parseScope, scopeRequirement, describeScope } from '../scope.ts';
 
 // 目标两件：提、改（architecture-v3 §5.3）。图不是树：small 以 serves 挂在 top 上，无父指针（D41）。
 
 const DEFAULT_SMALL_BUDGET = 500_000;
-
-function lowestAuthority(tops: Goal[]): Goal['authority'] {
-  const out = {} as Goal['authority'];
-  for (const c of CAPABILITIES) {
-    const ranks = tops.map((t) => levelRank(t.authority[c] ?? 'L0'));
-    out[c] = `L${Math.min(...ranks)}` as Goal['authority'][typeof c];
-  }
-  return out;
-}
 
 export function defaultAuthority(): Goal['authority'] {
   return {
@@ -113,10 +104,20 @@ export const updateGoal: ToolDef = {
     for (const k of PATCHABLE) if (a.patch[k] != null) patch[k] = a.patch[k];   // 可选字段给 null 就是没给
     if (!Object.keys(patch).length) return { ok: false, rejected: 'patch 为空' };
     if (patch.roots) { const e = checkRoots(patch.roots as string[], ctx.workspace); if (e) return { ok: false, rejected: e }; }
+    let authority = g.authority;
     if (patch.serves) {
+      const tops: Goal[] = [];
       for (const id of patch.serves as string[]) {
         const t = ctx.store.getGoal(id);
         if (!t || t.kind !== 'top') return { ok: false, rejected: `serves 里的 ${id} 不是存在的 top 目标` };
+        tops.push(t);
+      }
+      if (g.kind === 'small') {
+        if (!tops.length) return { ok: false, rejected: 'small 必须用 serves 挂在至少一个 top 目标上' };
+        // 改挂到别的总目标：等级不高于新的那几个
+        const limit = lowestAuthority(tops);
+        const lowered = CAPABILITIES.filter((c) => levelRank(g.authority[c] ?? 'L0') > levelRank(limit[c])).map((c) => [c, limit[c]]);
+        if (lowered.length) { patch.authority = Object.fromEntries(lowered); authority = { ...authority, ...(patch.authority as object) }; }
       }
     }
     const now = ctx.now();
@@ -130,7 +131,7 @@ export const updateGoal: ToolDef = {
       if (!r.ok) return r;
       return { ok: true, pending_user: true, item_id: r.itemId, note: '总目标的这类改动要用户 Y' };
     }
-    ctx.store.updateGoal(g.id, { ...patch, history: [...g.history, { ts: now.toISOString(), by: 'chief', patch, why: String(a.why) }] } as Partial<Goal>);
+    ctx.store.updateGoal(g.id, { ...patch, authority, history: [...g.history, { ts: now.toISOString(), by: 'chief', patch, why: String(a.why) }] } as Partial<Goal>);
     ctx.store.appendEpisode({ ts: now.toISOString(), kind: 'system', refId: g.id, text: `心智改了目标 ${g.id}：${JSON.stringify(patch)}。为什么：${a.why}`, meta: {} });
     return { ok: true, goal_id: g.id, applied: patch };
   },
