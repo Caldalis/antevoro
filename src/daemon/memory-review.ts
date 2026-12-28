@@ -4,7 +4,6 @@ import { homedir } from 'node:os';
 import type { Store } from '../store/repo.ts';
 import type { MemoryEntry } from '../shared/types.ts';
 import { textSimilarity } from '../shared/similarity.ts';
-import { statusAsOf } from './memory.ts';
 import { transcriptExcerpt } from './transcript.ts';
 
 // 记忆的账（product-design §3.5 记忆清洁）：身体只算事实，不归档、不改可信度，归档与取代是心智整理时的判断。
@@ -38,13 +37,13 @@ const ID_RE = /\b(mem|hand|item|ep|wake|goal|trg)-[a-z0-9]+(?:-[a-z0-9]+)?\b/g;
 const PATH_RE = /(?:^|[\s,，、;；(（「"'`])((?:~|\/|\.{1,2}\/)?[\w.@-]+(?:\/[\w.@-]+)+)/g;
 const NEGATION = /(不再|没有|并非|不是|无法|未|没|非|不)/g;
 
-// asOf：回放时按原唤醒那一刻看（之后记的不出现，之后才被取代或归档的还活着）
-export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf: string | null = null, wakesDir: string | null = null): MemoryReview {
+// 回放按原唤醒那一刻看：传 storeAsOf 的视图进来
+export function reviewMemory(store: Store, now: Date, roots: string[] = [], wakesDir: string | null = null): MemoryReview {
   const nowMs = now.getTime();
-  const all = store.listMemory({ status: ['active', 'superseded', 'archived'] }).map((m) => (asOf ? { m, st: statusAsOf(store, m, asOf) } : { m, st: m.status })).filter((x) => x.st !== null);
-  const active = all.filter((x) => x.st === 'active').map((x) => x.m);
-  const superseded = all.filter((x) => x.st === 'superseded').map((x) => x.m);
-  const archived = all.filter((x) => x.st === 'archived').map((x) => x.m);
+  const all = store.listMemory();
+  const active = all.filter((m) => m.status === 'active');
+  const superseded = all.filter((m) => m.status === 'superseded');
+  const archived = all.filter((m) => m.status === 'archived');
 
   const stale: MemoryReview['stale'] = [];
   for (const m of active) {
@@ -72,7 +71,7 @@ export function reviewMemory(store: Store, now: Date, roots: string[] = [], asOf
     .map((x) => ({ id: x.m.id, text: x.m.text.slice(0, 160), why: [...new Set(x.v.hits)].slice(0, 3).join('/').slice(0, 24) }));
 
   // 信任审计：声称 user_said，但创建前后 24 小时找不到用户说过话或做过反应的记录。只列，不拦截
-  const userEps = store.listUserEpisodes(new Date(nowMs - 31 * 86_400_000).toISOString(), asOf ?? undefined);   // 三十天前记的要往前再看一天
+  const userEps = store.listUserEpisodes(new Date(nowMs - 31 * 86_400_000).toISOString());   // 三十天前记的要往前再看一天
   const userTimes = userEps.map((e) => Date.parse(e.ts)).filter((x) => Number.isFinite(x));
   const userIds = new Set(userEps.map((e) => e.id));
   const unsupportedUserSaid: MemoryReview['unsupportedUserSaid'] = [];

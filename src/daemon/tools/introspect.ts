@@ -20,7 +20,7 @@ export const introspect: ToolDef = {
     const now = ctx.now();
     const out: Record<string, unknown> = { ok: true };
     if (what !== 'self') {
-      const r = reviewMemory(ctx.store, now, [...ctx.workspace.roots, ...ctx.workspace.repos().map((repo) => repo.path)], null, ctx.home ? join(ctx.home, 'wakes') : null);
+      const r = reviewMemory(ctx.store, now, [...ctx.workspace.roots, ...ctx.workspace.repos().map((repo) => repo.path)], ctx.home ? join(ctx.home, 'wakes') : null);
       out.memory = { lines: r.lines, stale: r.stale.slice(0, 40), dangling: r.dangling.slice(0, 40), conflicts: r.conflicts.slice(0, 20), chains: r.chains.slice(0, 20), volatile: r.volatile.slice(0, 20), volatile_candidates: r.volatileCandidates.slice(0, 20), unsupported_user_said: r.unsupportedUserSaid.slice(0, 20), evidence: r.evidence.slice(0, 12), volume: r.volume };
     }
     if (what !== 'memory') {

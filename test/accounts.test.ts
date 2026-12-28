@@ -8,6 +8,7 @@ import { Memory } from '../src/daemon/memory.ts';
 import { Guard } from '../src/daemon/guard.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { reviewMemory } from '../src/daemon/memory-review.ts';
+import { storeAsOf } from '../src/daemon/asof.ts';
 import { introspect, wakeCause } from '../src/daemon/introspection.ts';
 import { computeMetrics } from '../src/daemon/metrics.ts';
 import { renderDigest } from '../src/daemon/digest.ts';
@@ -72,7 +73,7 @@ test('记忆的账：久没回想、来源失效（id 与路径）、疑似矛�
   assert.equal(r.volume.facts, 11); assert.equal(r.volume.superseded, 2); assert.equal(r.volume.neverRecalled, 10); assert.equal(r.volume.episodes, 1); assert.ok(r.volume.dbMb > 0);
   assert.ok(r.lines.some((l) => l.startsWith('久没回想')) && r.lines.some((l) => l.startsWith('来源失效')) && r.lines.some((l) => l.startsWith('疑似矛盾')) && r.lines.some((l) => l.startsWith('取代链')) && r.lines.at(-1)!.startsWith('体积'));
 
-  const then = reviewMemory(store, new Date(ago(3 * D)), [root], ago(3 * D));
+  const then = reviewMemory(storeAsOf(store, ago(3 * D)), new Date(ago(3 * D)), [root]);
   assert.deepEqual(then.chains, [{ id: 'mem-v2', versions: 2, since: ago(10 * D) }], '回放按那一刻看：mem-v3 还没记，mem-v2 还活着');
   assert.equal(then.volume.superseded, 1);
   store.close();
@@ -216,7 +217,7 @@ test('记忆的账：wake 来源先从这次唤醒的转录里找最像的一段
   store.finishWake('wake-tr', { selfNote: null, tokens: 0, durationMs: 1, outcome: 'sleep：看完了', toolCallCount: 0, endedWith: 'sleep', sleepUntil: null });
   mem(store, 'mem-tr', { sourceRef: 'wake-tr', text: '周报每周五截止' });
   mem(store, 'mem-tr-other', { sourceRef: 'wake-tr', text: '完全无关的火星天气' });
-  const r = reviewMemory(store, NOW, [], null, wakesDir);
+  const r = reviewMemory(store, NOW, [], wakesDir);
   assert.match(r.evidence.find((e) => e.id === 'mem-tr')!.note, /周报每周五截止/);
   assert.match(r.evidence.find((e) => e.id === 'mem-tr-other')!.note, /sleep：看完了/, '转录里没有相似的，退回唤醒结局');
   store.close();

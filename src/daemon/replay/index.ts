@@ -8,7 +8,7 @@ import type { Guard } from '../guard.ts';
 import type { AntevoroConfig } from '../../shared/config.ts';
 import type { ToolCallRecord } from '../../shared/types.ts';
 import { commandRun, type CommandRun } from '../chief.ts';
-import { CHIEF_TOOL_SPECS, chiefToolsHash, gateToolCall, validateToolArgs, countsTowardCap } from '../tools/index.ts';
+import { CHIEF_TOOL_SPECS, chiefToolsHash, gateToolCall, normalizeToolArgs, validateToolArgs, countsTowardCap } from '../tools/index.ts';
 import { TokenMeter } from '../tokens.ts';
 import { readOnlyThread } from '../worktree.ts';
 import { DryRun, type AnswerFrom } from './dryrun.ts';
@@ -80,6 +80,7 @@ interface Active {
 
 export class Replay {
   private d: ReplayDeps;
+  private running: string | null = null;   // 从受理到收尾都占着：起线程要等，等的时候不能再放一个进来
   private active: Active | null = null;
   private meter = new TokenMeter();
 
@@ -93,10 +94,15 @@ export class Replay {
       this.active.done({ endedWith: 'error', outcome: 'app-server 重启，回放中断' });
     }
   }
-  get busy(): boolean { return this.active !== null; }
+  get busy(): boolean { return this.running !== null; }
 
   async run(input: ReplayInput): Promise<ReplayResult> {
-    if (this.active) return { ok: false, why: `正在回放 ${this.active.wakeId}，一次只跑一个` };
+    if (this.running) return { ok: false, why: `正在回放 ${this.running}，一次只跑一个` };
+    this.running = input.wakeId;
+    try { return await this.replayWake(input); } finally { this.running = null; this.active = null; }
+  }
+
+  private async replayWake(input: ReplayInput): Promise<ReplayResult> {
     const wake = this.d.store.getWake(input.wakeId);
     if (!wake) return { ok: false, why: `没有唤醒 ${input.wakeId}` };
     const digestPath = join(this.d.wakesDir, wake.id, 'digest.md');
@@ -109,7 +115,8 @@ export class Replay {
     const charter = readFileSync(charterPath, 'utf8');
     const t0 = Date.now();
     const cwd = this.asOfMemoryDir(wake, charter);
-    const common = { model, modelProvider: this.d.config.models.chief.provider, cwd, approvalPolicy: 'never' as const, ephemeral: true, developerInstructions: charter, ...readOnlyThread('replay', this.d.repos?.() ?? []) };
+    const guard = this.d.guard.values(), repos = this.d.repos?.() ?? [];
+    const common = { model, modelProvider: this.d.config.models.chief.provider, cwd, approvalPolicy: 'never' as const, ephemeral: true, developerInstructions: charter, ...readOnlyThread('replay', repos) };
     let threadId: string | null = null;
     let seed: ReplaySeed = 'fresh';
     let seedNote: string | null = null;
@@ -134,35 +141,28 @@ export class Replay {
         return { ok: false, why: `回放线程起不来：${e instanceof Error ? e.message : String(e)}` };
       }
     }
-    const maxToolCalls = this.d.guard.values().maxToolCallsPerWake;
-    const finished = new Promise<{ endedWith: ReplayReport['endedWith']; outcome: string }>((done) => {
-      this.active = {
-        threadId, turnId: null, wakeId: wake.id, dry: new DryRun(recorded, this.d.store, this.d.memory, wake),
-        ctx: { asleep: false, toolCallCount: 0, guard: { maxToolCallsPerWake: maxToolCalls } }, calls: [], commands: [], tokens: 0, lastMessage: null, lastError: null, done,
-      };
-    });
+    const { promise: finished, resolve: done } = Promise.withResolvers<{ endedWith: ReplayReport['endedWith']; outcome: string }>();
+    const a: Active = {
+      threadId, turnId: null, wakeId: wake.id, dry: new DryRun(recorded, this.d.store, this.d.memory, wake, { guard, repos }),
+      ctx: { asleep: false, toolCallCount: 0, guard }, calls: [], commands: [], tokens: 0, lastMessage: null, lastError: null, done,
+    };
+    this.active = a;
     const timer = setTimeout(() => {
-      const a = this.active as Active | null;
-      if (!a || a.threadId !== threadId) return;
       this.d.log(`[replay] ${wake.id} timed out after ${TIMEOUT_MS / 60_000} min; interrupting`);
       void this.d.appServer.turnInterrupt(a.threadId, a.turnId ?? '').catch(() => undefined);
-      a.done({ endedWith: 'error', outcome: `回放 ${TIMEOUT_MS / 60_000} 分钟没结束，打断了` });
+      done({ endedWith: 'error', outcome: `回放 ${TIMEOUT_MS / 60_000} 分钟没结束，打断了` });
     }, TIMEOUT_MS);
     try {
       const r = await this.d.appServer.turnStart({ threadId, input: [{ type: 'text', text: digest, text_elements: [] }], ...(this.d.config.models.chief.effort ? { effort: this.d.config.models.chief.effort } : {}) });
-      const a = this.active as Active | null;
-      if (a) a.turnId = r.turn.id;
+      a.turnId = r.turn.id;
     } catch (e) {
       clearTimeout(timer);
-      this.active = null;
       return { ok: false, why: `回放 turn 起不来：${e instanceof Error ? e.message : String(e)}` };
     }
     this.d.log(`[replay] ${wake.id} on ${seed === 'fork' ? 'forked' : 'fresh'} thread ${threadId}, model ${model}, charter ${charterPath}${seedNote ? `; ${seedNote}` : ''}`);
     const end = await finished;
     clearTimeout(timer);
     this.meter.forget(threadId);
-    const a = this.active!;
-    this.active = null;
     const now = new Date();
     if (a.tokens > 0) this.d.store.insertLedgerEntry(now.toISOString(), 'tokens', null, a.tokens, `replay:${wake.id}`);
     const report: ReplayReport = {
@@ -207,7 +207,7 @@ export class Replay {
   onToolCall(p: DynamicToolCallParams): { contentItems: Array<{ type: 'inputText'; text: string }>; success: boolean } | null {
     const a = this.active;
     if (!a || p.threadId !== a.threadId) return null;
-    const args = (p.arguments ?? {}) as Record<string, unknown>;
+    const args = normalizeToolArgs(p.tool, (p.arguments ?? {}) as Record<string, unknown>);
     const gated = gateToolCall(p.tool, a.ctx) ?? validateToolArgs(p.tool, args);
     let result: unknown, from: ReplayCall['from'];
     if (gated) { result = { ok: false, rejected: gated }; from = 'gate'; }

@@ -139,7 +139,7 @@ function memoryReview(): void {
   const store = openStore();
   const cfg = loadConfig(ANTEVORO_HOME);
   const ws = new Workspace(workspaceRoots(cfg.workspaces.roots));
-  const r = reviewMemory(store, new Date(), [...ws.roots, ...ws.repos().map((x) => x.path)], null, join(ANTEVORO_HOME, 'wakes'));
+  const r = reviewMemory(store, new Date(), [...ws.roots, ...ws.repos().map((x) => x.path)], join(ANTEVORO_HOME, 'wakes'));
   store.close();
   for (const l of r.lines) console.log(`- ${l}`);
 }

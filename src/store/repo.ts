@@ -338,19 +338,19 @@ export class Store {
     return rows.map(r => JSON.parse(r.payload) as Signal);
   }
 
-  signalVocabulary(since: string): Array<{ source: string; type: string; count: number; lastTs: string; sample: string }> {
-    const rows = this.db.prepare('SELECT source, type, COUNT(*) AS n, MAX(ts) AS last FROM signals WHERE ts >= ? GROUP BY source, type ORDER BY n DESC').all(since) as any[];
-    const latest = this.db.prepare('SELECT payload FROM signals WHERE source = ? AND type = ? ORDER BY ts DESC LIMIT 1');
+  signalVocabulary(since: string, until = '9999'): Array<{ source: string; type: string; count: number; lastTs: string; sample: string }> {
+    const rows = this.db.prepare('SELECT source, type, COUNT(*) AS n, MAX(ts) AS last FROM signals WHERE ts >= ? AND ts <= ? GROUP BY source, type ORDER BY n DESC').all(since, until) as any[];
+    const latest = this.db.prepare('SELECT payload FROM signals WHERE source = ? AND type = ? AND ts <= ? ORDER BY ts DESC LIMIT 1');
     return rows.map((r) => {
-      const p = latest.get(r.source, r.type) as { payload: string } | undefined;
+      const p = latest.get(r.source, r.type, until) as { payload: string } | undefined;
       return { source: r.source, type: r.type, count: r.n, lastTs: r.last, sample: p ? (JSON.parse(p.payload) as Signal).summary.slice(0, 120) : '' };
     });
   }
 
-  recentSignals(type: string, since: string, limit: number): Signal[] {
+  recentSignals(type: string, since: string, limit: number, until = '9999'): Signal[] {
     const rows = (type.endsWith('*')
-      ? this.db.prepare('SELECT payload FROM signals WHERE substr(type, 1, ?) = ? AND ts >= ? ORDER BY ts DESC LIMIT ?').all(type.length - 1, type.slice(0, -1), since, limit)
-      : this.db.prepare('SELECT payload FROM signals WHERE type = ? AND ts >= ? ORDER BY ts DESC LIMIT ?').all(type, since, limit)) as any[];
+      ? this.db.prepare('SELECT payload FROM signals WHERE substr(type, 1, ?) = ? AND ts >= ? AND ts <= ? ORDER BY ts DESC LIMIT ?').all(type.length - 1, type.slice(0, -1), since, until, limit)
+      : this.db.prepare('SELECT payload FROM signals WHERE type = ? AND ts >= ? AND ts <= ? ORDER BY ts DESC LIMIT ?').all(type, since, until, limit)) as any[];
     return rows.map((r) => JSON.parse(r.payload) as Signal);
   }
 

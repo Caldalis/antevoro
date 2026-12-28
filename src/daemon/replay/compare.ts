@@ -3,8 +3,8 @@ import type { ToolCallRecord } from '../../shared/types.ts';
 // 原唤醒与回放的工具调用序列比对：按工具名做最长公共子序列对齐，再比每一步的"要点"（决定的内容，不是全部参数）。
 // 结论分三档：序列一致；决定一致（对外的动作集合相同，只有读与记忆不同）；决定不同。查漂移看的是后两档的分界。
 
-// 对外的动作：进收件箱、派手、改目标、约醒、改守卫。remember/forget 是记账，措辞每次都不同，不算决定
-export const ACTING_TOOLS: ReadonlySet<string> = new Set(['publish', 'dispatch_hand', 'propose_goal', 'ask_user', 'schedule_wake', 'update_goal', 'request_guard_change', 'steer_hand', 'stop_hand', 'discard_hand', 'hold_item', 'drop_item', 'cancel_wake']);
+// 对外的动作：进收件箱、换档、派手、改目标、约醒、改守卫、加目录、申请放行。remember/forget 是记账，措辞每次都不同，不算决定
+export const ACTING_TOOLS: ReadonlySet<string> = new Set(['publish', 'dispatch_hand', 'propose_goal', 'ask_user', 'schedule_wake', 'update_goal', 'request_guard_change', 'steer_hand', 'stop_hand', 'discard_hand', 'hold_item', 'drop_item', 'nudge_item', 'cancel_wake', 'propose_workspace_dir', 'request_hand_grant']);
 
 export interface CallLike { tool: string; args: unknown; outcome: 'accepted' | 'rejected' | 'failed' }
 export interface AlignedStep { tool: string; original: CallLike | null; replay: CallLike | null; replayIndex: number | null; same: boolean }
@@ -27,7 +27,8 @@ export function gist(c: CallLike): string {
   switch (c.tool) {
     case 'recall': return `recall ${cut(a.query, 40)}${a.layers ? ` [${(a.layers as string[]).join(',')}]` : ''}`;
     case 'remember': return `remember ${a.layer}：${cut(a.text)}`;
-    case 'forget': return `forget ${a.id}`;
+    case 'forget': case 'verify_memory': return `${c.tool} ${a.id}`;
+    case 'update_memory': return `update_memory ${a.id} volatile=${a.volatile === true}`;
     case 'propose_goal': return `propose_goal ${a.kind}：${cut(a.statement)}`;
     case 'update_goal': return `update_goal ${a.id} ${Object.entries(a.patch ?? {}).map(([k, v]) => `${k}=${cut(JSON.stringify(v), 40)}`).join(' ')}`;
     case 'schedule_wake': return `schedule_wake ${cut(JSON.stringify(a.when), 50)}`;
@@ -39,6 +40,9 @@ export function gist(c: CallLike): string {
     case 'publish': return `publish ${a.type}${a.action?.kind ? ` ${a.action.kind}` : a.hand_id ? ' hand' : ''}：${cut(a.title)}`;
     case 'ask_user': return `ask_user ${cut(a.question)}`;
     case 'hold_item': case 'drop_item': return `${c.tool} ${a.item_id}`;
+    case 'nudge_item': return `nudge_item ${a.item_id} → ${a.nudge}`;
+    case 'propose_workspace_dir': return `propose_workspace_dir ${a.dir}`;
+    case 'request_hand_grant': return `request_hand_grant ${a.hand_id} ${((a.grants ?? []) as Array<{ mode?: string; path?: string }>).map((g) => (g.path ? `${g.mode} ${g.path}` : g.mode)).sort().join('，')}`;
     case 'request_guard_change': return `request_guard_change ${a.key}=${a.value}`;
     default: return `${c.tool} ${cut(JSON.stringify(a), 60)}`;
   }

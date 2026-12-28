@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import type { Store } from '../store/repo.ts';
 import type { MemoryEntry, MemoryLayer, SourceType, Episode, Goal, InboxItem } from '../shared/types.ts';
 import { SOURCE_TYPES } from '../shared/types.ts';
+import { storeAsOf } from './asof.ts';
 
 // 记忆层（architecture-v3 §3）。存储方式固定在这里，内容由心智决定：
 // 事实与经验带来源和可信度，取代不覆盖；经历只追加；world.md、known.md 是渲染视图，用户改它是一条信号。
@@ -310,9 +311,12 @@ export class Memory {
     return `# ${title}\n\n> 由 antevoro 渲染于 ${localTime(now)}。你可以直接改：改动会作为你说的话（来源 user_edited）被心智整理进记忆，之后这个文件会重新渲染。每条末尾是来源、可信度和编号。\n`;
   }
 
+  // 某一刻的记忆（回放用）：只读，那之后记的、取代的、归档的都还没发生
+  asOf(at: Date): Memory { return new Memory(storeAsOf(this.store, at.toISOString()), this.memoryDir); }
+
   // 某一刻的视图文本（回放用）：那时还活着的记忆、那时之前的反应；不写文件
   renderViewsAsOf(at: Date): Record<string, string> & { 'world.md': string; 'known.md': string } {
-    const all = this.renderAll(at, at.toISOString());
+    const all = this.asOf(at).renderAll(at);
     return {
       'world.md': all.get('world.md')!,
       'known.md': all.get('known.md')!,
@@ -336,8 +340,9 @@ export class Memory {
     return { facts: facts.length, experiences: exps.length, core: pickCore(facts).slice(0, 5), sections };
   }
 
-  private renderAll(now: Date, asOf: string | null = null): Map<string, string> {
-    const { facts, exps } = this.loadActive(asOf);
+  private renderAll(now: Date): Map<string, string> {
+    const facts = this.store.listMemory({ layer: 'fact', status: ['active'] });
+    const exps = this.store.listMemory({ layer: 'experience', status: ['active'] });
     const pages = pageNames(neededPageTags(facts, exps));
     const out = new Map<string, string>();
     out.set('world.md', this.renderWorld(now, facts, pages));
@@ -348,16 +353,6 @@ export class Memory {
       if (f.length || e.length) out.set(page, this.renderPage(tag, now, f, e, pages));
     }
     return out;
-  }
-
-  private loadActive(asOf: string | null): { facts: MemoryEntry[]; exps: MemoryEntry[] } {
-    const load = (layer: MemoryLayer) => {
-      const rows = asOf
-        ? this.store.listMemory({ layer, status: ['active', 'superseded', 'archived'] }).filter((m) => statusAsOf(this.store, m, asOf) === 'active')
-        : this.store.listMemory({ layer, status: ['active'] });
-      return rows;
-    };
-    return { facts: load('fact'), exps: load('experience') };
   }
 
   private factLine(m: MemoryEntry, pages: Map<string, string>, max = 0): string {
@@ -566,12 +561,4 @@ export function lineDiff(a: string, b: string): string {
   const removed = A.filter((l) => !setB.has(l) && l.trim());
   const added = B.filter((l) => !setA.has(l) && l.trim());
   return [...removed.map((l) => `- ${l}`), ...added.map((l) => `+ ${l}`)].join('\n') || '（只有空白变化）';
-}
-
-// 一条记忆在某一刻的状态：那时还没记的不存在；之后才被取代或归档的那时还活着
-export function statusAsOf(store: Store, m: MemoryEntry, at: string): MemoryEntry['status'] | null {
-  if (m.createdAt > at) return null;
-  if (m.status === 'superseded' && m.supersededBy && (store.getMemory(m.supersededBy)?.createdAt ?? '') > at) return 'active';
-  if (m.status === 'archived' && (m.archivedAt ?? '') > at) return 'active';
-  return m.status;
 }

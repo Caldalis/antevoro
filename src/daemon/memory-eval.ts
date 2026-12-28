@@ -110,7 +110,7 @@ export function evalMemory(store: Store, memory: Memory, opts: { home: string; n
     }
   }
 
-  const review = reviewMemory(store, now, opts.roots ?? [], null, join(opts.home, 'wakes'));
+  const review = reviewMemory(store, now, opts.roots ?? [], join(opts.home, 'wakes'));
   const activeVolatile = active.filter((m) => m.volatile).length;
   const userSaid = active.filter((m) => m.sourceType === 'user_said').length;
 
