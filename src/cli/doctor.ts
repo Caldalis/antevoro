@@ -54,7 +54,7 @@ export async function collectChecks(store: Store, cfg: AntevoroConfig, lang: Lan
     add(true, zh ? '模型配置' : 'Model config', `${cfg.models.chief.model} (${cfg.models.chief.provider})`);
   }
 
-  const gw = gatewayFrom(join(cfg.home, 'codex', 'config.toml'));
+  const gw = gatewayFrom(join(cfg.home, 'codex', 'config.toml'), cfg.models.chief.provider);
   if (!gw) {
     add(
       false,

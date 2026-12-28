@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseToml, type TomlValue } from '../../shared/toml.ts';
+import { isTable, parseToml, type TomlTable, type TomlValue } from '../../shared/toml.ts';
 import { loadSecrets } from '../secrets.ts';
 import { localTime } from '../../shared/time.ts';
 
@@ -8,30 +8,38 @@ import { localTime } from '../../shared/time.ts';
 // 网关替模型搜、抓页面，回包里有 web_search_call、web_fetch_call 与带 url_citation 的文字）。网关没有不经模型的搜索接口，
 // 所以让一个便宜的模型当"取数层"：只列看到的结果与原文摘录，不下结论；结论留给心智自己下，要原文它再 web_fetch。
 
-export interface Provider { name: string; baseUrl: string; apiKey: string }
+export interface Provider { name: string; baseUrl: string; apiKey: string; headers?: Record<string, string>; query?: string }
+
+const strings = (v: TomlValue | undefined): Array<[string, string]> => (isTable(v) ? Object.entries(v).filter((e): e is [string, string] => typeof e[1] === 'string') : []);
 
 export function resolveProvider(home: string, name: string): Provider | { error: string } {
   const path = join(home, 'codex', 'config.toml');
   if (!existsSync(path)) return { error: `找不到 ${path}` };
-  let cfg: Record<string, TomlValue>;
+  let cfg: TomlTable;
   try { cfg = parseToml(readFileSync(path, 'utf8')); } catch (e) { return { error: `读不了 ${path}：${e instanceof Error ? e.message : e}` }; }
-  const providers = cfg.model_providers;
-  const p = providers && typeof providers === 'object' && !Array.isArray(providers) ? providers[name] : undefined;
-  if (!p || typeof p !== 'object' || Array.isArray(p)) return { error: `codex 配置里没有提供方 ${name}` };
+  const p = isTable(cfg.model_providers) ? cfg.model_providers[name] : undefined;
+  if (!isTable(p)) return { error: `codex 配置里没有提供方 ${name}` };
   const baseUrl = typeof p.base_url === 'string' ? p.base_url.replace(/\/+$/, '') : '';
   const envKey = typeof p.env_key === 'string' ? p.env_key : '';
   if (!baseUrl || !envKey) return { error: `提供方 ${name} 缺 base_url 或 env_key` };
-  if (p.wire_api !== 'responses') return { error: `提供方 ${name} 不走 Responses 接口，用不了托管搜索` };
-  const apiKey = loadSecrets(home).env[envKey] ?? process.env[envKey] ?? '';
+  if (p.wire_api !== undefined && p.wire_api !== 'responses') return { error: `提供方 ${name} 不走 Responses 接口，用不了托管搜索` };
+  const secrets = loadSecrets(home).env;
+  const env = (k: string): string => secrets[k] ?? process.env[k] ?? '';
+  const apiKey = env(envKey);
   if (!apiKey) return { error: `没有 ${envKey}（antevoro secrets set ${envKey}）` };
-  return { name, baseUrl, apiKey };
+  // 网关要的固定头、来自环境变量的头（没设就不带）、查询参数，和 codex 自己发的一样
+  const headers = Object.fromEntries([...strings(p.http_headers), ...strings(p.env_http_headers).map(([h, k]): [string, string] => [h, env(k)])].filter(([, v]) => v));
+  const query = new URLSearchParams(strings(p.query_params)).toString();
+  return { name, baseUrl, apiKey, ...(Object.keys(headers).length ? { headers } : {}), ...(query ? { query } : {}) };
 }
 
 export interface Hosted { text: string; sources: Array<{ title: string; url: string }>; searched: string[]; fetched: Array<{ url: string; ok: boolean }>; tokens: number }
 
 async function respond(p: Provider, body: Record<string, unknown>, timeoutMs: number): Promise<Hosted> {
-  const r = await fetch(`${p.baseUrl}/responses`, {
-    method: 'POST', headers: { Authorization: `Bearer ${p.apiKey}`, 'Content-Type': 'application/json' },
+  const headers = new Headers(p.headers);
+  headers.set('Authorization', `Bearer ${p.apiKey}`); headers.set('Content-Type', 'application/json');
+  const r = await fetch(`${p.baseUrl}/responses${p.query ? `?${p.query}` : ''}`, {
+    method: 'POST', headers,
     body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs),
   });
   const raw = await r.text();

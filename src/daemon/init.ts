@@ -9,6 +9,7 @@ import { defaultAuthority } from './tools/goals.ts';
 import { ENV_EXCLUDE } from './worktree.ts';
 import type { Lang } from '../shared/lang.ts';
 import { readLanguage } from '../shared/locale.ts';
+import { isTable, parseToml, setToml, type TomlTable } from '../shared/toml.ts';
 
 // ~/.antevoro 的目录树、config.toml、章程同步；库里的默认目标与两条系统触发器（architecture-v3 §4.7、§6.6）。
 
@@ -318,62 +319,39 @@ export function ensureInitialized(home: string, lang: Lang = readLanguage(home))
   syncCharter(join(home, 'memory'), lang);
 }
 
-// codex 内建工具不能和心智的工具同名：goals 功能的 update_goal 会截走心智的调用。已有的配置缺这几行就补上
-export const REQUIRED_CODEX_FEATURES: ReadonlyArray<[string, string]> = [['goals', 'false'], ['memories', 'false']];
+// 已有的 CODEX_HOME 配置缺什么补什么，按解析出来的内容改；文件本身读不了就不碰，codex 自己会报
+function patchCodexConfig(configPath: string, patch: (text: string, cfg: TomlTable) => string): boolean {
+  const text = readFileSync(configPath, 'utf8');
+  let next: string;
+  try { next = patch(text, parseToml(text)); } catch (e) { console.warn(`[init] left codex/config.toml as is: ${e instanceof Error ? e.message : e}`); return false; }
+  if (next === text) return false;
+  writeFileSync(configPath, next);
+  return true;
+}
+
+// codex 内建工具不能和心智的工具同名：goals 功能的 update_goal 会截走心智的调用
+export const REQUIRED_CODEX_FEATURES: ReadonlyArray<[string, boolean]> = [['goals', false], ['memories', false]];
 export function ensureCodexFeatures(configPath: string): string[] {
-  let text = readFileSync(configPath, 'utf8');
   const changed: string[] = [];
-  const missing: string[] = [];
-  for (const [key, value] of REQUIRED_CODEX_FEATURES) {
-    const re = new RegExp(`^\\s*${key}\\s*=\\s*(\\S+)`, 'm');
-    const sec = featuresSection(text);
-    const m = re.exec(sec);
-    if (m && m[1] === value) continue;
-    if (m) text = text.replace(sec, sec.replace(re, `${key} = ${value}`));
-    else missing.push(`${key} = ${value}`);
+  patchCodexConfig(configPath, (text, cfg) => REQUIRED_CODEX_FEATURES.reduce((t, [key, value]) => {
+    if (isTable(cfg.features) && cfg.features[key] === value) return t;
     changed.push(key);
-  }
-  if (missing.length) {
-    text = /^\[features\]\s*$/m.test(text) ? text.replace(/^\[features\]\n/m, `[features]\n${missing.join('\n')}\n`) : `${text.replace(/\n*$/, '\n')}\n[features]\n${missing.join('\n')}\n`;
-  }
-  if (changed.length) writeFileSync(configPath, text);
+    return setToml(t, ['features'], key, value);
+  }, text));
   return changed;
 }
 
-// 已有的 CODEX_HOME 配置缺 [shell_environment_policy] 就补上：心智、对手、回放线程的 shell 里不能有 key
+// 心智、对手、回放线程的 shell 里不能有 key
 export function ensureCodexEnvPolicy(configPath: string): boolean {
-  const text = readFileSync(configPath, 'utf8');
-  if (/^\s*exclude\s*=/m.test(tableSection(text, 'shell_environment_policy'))) return false;
-  const block = `[shell_environment_policy]\nexclude = [${ENV_EXCLUDE.map((p) => JSON.stringify(p)).join(', ')}]\n`;
-  writeFileSync(configPath, /^\[shell_environment_policy\]\s*$/m.test(text) ? text.replace(/^\[shell_environment_policy\]\n/m, block) : `${text.replace(/\n*$/, '\n')}\n${block}`);
-  return true;
+  return patchCodexConfig(configPath, (text, cfg) => (isTable(cfg.shell_environment_policy) && cfg.shell_environment_policy.exclude !== undefined
+    ? text : setToml(text, ['shell_environment_policy'], 'exclude', [...ENV_EXCLUDE])));
 }
 
-// 已有的配置把 codex 托管的 web_search 关掉：顶层键要写在第一个表头之前
+// codex 托管的 web_search 关掉
 export function ensureCodexWebSearchOff(configPath: string): boolean {
-  const text = readFileSync(configPath, 'utf8');
-  const lines = text.split('\n');
-  const firstTable = lines.findIndex((l) => /^\s*\[/.test(l));
-  const top = firstTable < 0 ? lines : lines.slice(0, firstTable);
-  const at = top.findIndex((l) => /^\s*web_search\s*=/.test(l));
-  if (at >= 0 && /=\s*"disabled"/.test(top[at]!)) return false;
-  const line = 'web_search = "disabled"   # 联网只走 antevoro 自己的 web_search、web_fetch（D76）';
-  if (at >= 0) lines[at] = line;
-  else lines.splice(firstTable < 0 ? lines.length : firstTable, 0, line, ...(firstTable < 0 ? [] : ['']));
-  writeFileSync(configPath, lines.join('\n'));
-  return true;
+  return patchCodexConfig(configPath, (text, cfg) => (cfg.web_search === 'disabled'
+    ? text : setToml(text, [], 'web_search', 'disabled').replace(/^web_search = "disabled"$/m, '$&   # 联网只走 antevoro 自己的 web_search、web_fetch（D76）')));
 }
-
-// 某一节的正文：从表头到下一个表头（或文件尾）
-function tableSection(text: string, name: string): string {
-  const lines = text.split('\n');
-  const start = lines.findIndex((l) => new RegExp(`^\\s*\\[${name}\\]\\s*$`).test(l));
-  if (start < 0) return '';
-  const body: string[] = [];
-  for (const l of lines.slice(start + 1)) { if (/^\s*\[/.test(l)) break; body.push(l); }
-  return body.join('\n');
-}
-const featuresSection = (text: string): string => tableSection(text, 'features');
 
 // memory/charter.md 跟着仓库里的章程走。没被手改过才覆盖：.charter-installed 记着上次装进去的版本
 export function syncCharter(memoryDir: string, lang: Lang = 'en'): void {

@@ -1,10 +1,10 @@
 import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseToml, stripComment, type TomlValue } from '../../shared/toml.ts';
+import { isTable, parseToml, setToml, type TomlValue } from '../../shared/toml.ts';
 import { loadConfig } from '../../shared/config.ts';
 import type { Lang } from '../../shared/lang.ts';
 import { writeAtomic } from '../../daemon/sources/spool.ts';
-import type { ConfigChange, ConfigData, ConfigValue, ModelRoleView } from '../api.ts';
+import type { ConfigChange, ConfigData, ModelRoleView } from '../api.ts';
 
 // config.toml 的读与就地改：只换被改的那个值，注释、顺序、界面不认识的键都原样留着。
 // 界面能改的键在 FIELDS 里列死，值按类型核对；写之前重新解析一遍确认改对了，写之前留一份 .bak。
@@ -46,76 +46,18 @@ export function validateChange(c: ConfigChange, lang: Lang = 'en'): string | nul
   return typeof v === 'string' && f.kind.oneOf.includes(v) ? null : (zh ? `${c.key} 只能是 ${f.kind.oneOf.join('、')}` : `${c.key} must be one of: ${f.kind.oneOf.join(', ')}`);
 }
 
-export function formatValue(v: ConfigValue): string {
-  if (typeof v === 'string') return JSON.stringify(v);
-  if (typeof v === 'boolean') return String(v);
-  if (typeof v === 'number') return Number.isInteger(v) && Math.abs(v) >= 10_000 ? String(v).replace(/\B(?=(\d{3})+(?!\d))/g, '_') : String(v);
-  return `[${v.map((s) => JSON.stringify(s)).join(', ')}]`;
-}
-
-const headerOf = (line: string): string | null => {
-  const m = /^\[([^\]]+)\]$/.exec(stripComment(line).trim());
-  return m ? m[1]!.split('.').map((s) => s.trim().replace(/^"|"$/g, '')).join('.') : null;
-};
-
-// 一节的范围：表头那一行到下一个表头之前
-function sectionSpan(lines: string[], section: string): [number, number] | null {
-  const start = lines.findIndex((l) => headerOf(l) === section);
-  if (start < 0) return null;
-  let end = start + 1;
-  while (end < lines.length && headerOf(lines[end]!) === null) end++;
-  return [start, end];
-}
-
-// 一节里每个 key = value 占哪几行（多行数组占多行）
-function keyLines(lines: string[], [start, end]: [number, number]): Array<{ key: string; from: number; to: number }> {
-  const out: Array<{ key: string; from: number; to: number }> = [];
-  for (let i = start + 1; i < end; i++) {
-    const line = stripComment(lines[i]!).trim();
-    const eq = line.indexOf('=');
-    if (!line || eq < 0) continue;
-    const from = i;
-    let raw = line.slice(eq + 1).trim();
-    if (raw.startsWith('[')) while (!raw.endsWith(']') && i + 1 < end) raw += ' ' + stripComment(lines[++i]!).trim();
-    out.push({ key: line.slice(0, eq).trim().replace(/^"|"$/g, ''), from, to: i });
-  }
-  return out;
-}
-
-export function applyChanges(text: string, changes: ConfigChange[]): string {
-  let lines = text.split('\n');
-  for (const c of changes) {
-    const span = sectionSpan(lines, c.section);
-    if (!span) {
-      if (c.value === null) continue;
-      while (lines.length && lines.at(-1)!.trim() === '') lines.pop();
-      lines.push('', `[${c.section}]`, `${c.key} = ${formatValue(c.value)}`, '');
-      continue;
-    }
-    const keys = keyLines(lines, span);
-    const hit = keys.find((k) => k.key === c.key);
-    if (hit) {
-      if (c.value === null) { lines = [...lines.slice(0, hit.from), ...lines.slice(hit.to + 1)]; continue; }
-      // 行尾注释只在原来是单行时留着
-      const tail = hit.from === hit.to ? lines[hit.from]!.slice(stripComment(lines[hit.from]!).length) : '';
-      lines = [...lines.slice(0, hit.from), `${c.key} = ${formatValue(c.value)}${tail ? `  ${tail.trim()}` : ''}`, ...lines.slice(hit.to + 1)];
-      continue;
-    }
-    if (c.value === null) continue;
-    // 新键放在这一节最后一个键后面：节尾的注释多半是下一节的说明，不插到它们后面
-    const at = (keys.at(-1)?.to ?? span[0]) + 1;
-    lines = [...lines.slice(0, at), `${c.key} = ${formatValue(c.value)}`, ...lines.slice(at)];
-  }
-  return lines.join('\n');
-}
+export const applyChanges = (text: string, changes: ConfigChange[]): string => changes.reduce((t, c) => setToml(t, c.section.split('.'), c.key, c.value), text);
 
 const lookup = (root: Record<string, TomlValue>, section: string, key: string): TomlValue | undefined => {
   let t: TomlValue | undefined = root;
-  for (const part of [...section.split('.'), key]) t = t && typeof t === 'object' && !Array.isArray(t) ? t[part] : undefined;
+  for (const part of [...section.split('.'), key]) t = isTable(t) ? t[part] : undefined;
   return t;
 };
+// 除了要改的那几处，剩下的键值
+const others = (v: TomlValue, touched: Set<string>, at = ''): string[] =>
+  touched.has(at) ? [] : isTable(v) ? Object.entries(v).flatMap(([k, x]) => others(x, touched, at ? `${at}.${k}` : k)) : [`${at}=${JSON.stringify(v)}`];
 
-// 改完重新解析：每一处都确实变成了想要的值才算数
+// 改完重新解析：每一处都确实变成了想要的值、别的键一个没动，才算数
 export function editConfig(text: string, changes: ConfigChange[], lang: Lang = 'en'): string {
   for (const c of changes) { const bad = validateChange(c, lang); if (bad) throw new Error(bad); }
   const next = applyChanges(text, changes);
@@ -125,6 +67,10 @@ export function editConfig(text: string, changes: ConfigChange[], lang: Lang = '
     if (c.value === null ? got !== undefined : JSON.stringify(got) !== JSON.stringify(c.value)) {
       throw new Error(lang === 'zh' ? `[${c.section}] ${c.key} 没有改成功，配置文件没有动` : `Failed to update [${c.section}] ${c.key}; config file left untouched`);
     }
+  }
+  const touched = new Set(changes.map((c) => `${c.section}.${c.key}`));
+  if (others(parseToml(text), touched).join('\n') !== others(parsed, touched).join('\n')) {
+    throw new Error(lang === 'zh' ? '这次修改会碰到别的配置项，配置文件没有动' : 'This edit would change other settings; config file left untouched');
   }
   return next;
 }

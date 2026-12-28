@@ -364,7 +364,7 @@ test('codex 配置：goals 与 memories 功能必须关掉，缺了补、开着�
   writeFileSync(p, 'model = "x"\n\n[features]\nhooks = false\n\n[model_providers.m]\nname = "m"\n');
   assert.deepEqual(ensureCodexFeatures(p), ['goals', 'memories']);
   const t1 = readFileSync(p, 'utf8');
-  assert.match(t1, /\[features\]\ngoals = false\nmemories = false\nhooks = false\n/);
+  assert.match(t1, /\[features\]\nhooks = false\ngoals = false\nmemories = false\n/);
   assert.deepEqual(ensureCodexFeatures(p), [], '已关的不动');
   writeFileSync(p, 'model = "x"\n[features]\ngoals = true\n');
   assert.deepEqual(ensureCodexFeatures(p), ['goals', 'memories']);

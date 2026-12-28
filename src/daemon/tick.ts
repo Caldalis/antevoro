@@ -156,7 +156,7 @@ export class Daemon {
     this.web = new Web({ home: this.home, config: this.cfg.web, store: this.store, searchModel: this.cfg.models.hand, pdfText: (file) => pdfText(this.perception.helperPath(), file), log: this.log });
     this.look = new Look({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot() });
     this.observer = new Observer({ config: () => this.cfg.perception, helperPath: () => this.perception.helperPath(), snapshot: () => this.perception.snapshot(), activitySince: (since) => this.perception.activitySince(since) });
-    const gw = gatewayFrom(join(this.home, 'codex', 'config.toml'));
+    const gw = gatewayFrom(join(this.home, 'codex', 'config.toml'), this.cfg.models.chief.provider);
     this.gateway = gw ? new Reachability(gw.host, gw.port) : null;
     const getLang = () => readLanguage(this.home);
     this.waker = new Waker({

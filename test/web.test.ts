@@ -10,7 +10,7 @@ import { Memory } from '../src/daemon/memory.ts';
 import { isPrivateAddress, isFakeIp, hostRefusal, checkUrl, blockedBy, safeGet, Refused } from '../src/daemon/web/net.ts';
 import { htmlToText, decodeBody, decodeEntities } from '../src/daemon/web/html.ts';
 import { Web, searchResult, fetchResult, pageFromRow } from '../src/daemon/web/index.ts';
-import { resolveProvider } from '../src/daemon/web/search.ts';
+import { hostedSearch, resolveProvider } from '../src/daemon/web/search.ts';
 import { DryRun } from '../src/daemon/replay/dryrun.ts';
 import { CHIEF_TOOL_SPECS } from '../src/daemon/tools/index.ts';
 import type { WebConfig } from '../src/shared/config.ts';
@@ -121,6 +121,28 @@ test('提供方：从 codex 配置找 base_url 与 key 的来处，只认 Respon
   assert.deepEqual(resolveProvider(dir, 'gw'), { name: 'gw', baseUrl: 'https://gw.test/v1', apiKey: 'k-123' });
   assert.match((resolveProvider(dir, 'chat') as { error: string }).error, /Responses/);
   assert.match((resolveProvider(dir, 'none') as { error: string }).error, /没有提供方/);
+});
+
+test('提供方：配置里有内联表照样能搜；固定头、来自环境的头、查询参数都带上，没写 wire_api 按 Responses 算', async () => {
+  const seen: Array<{ url: string; headers: Record<string, unknown> }> = [];
+  const srv = createServer((req, res) => {
+    seen.push({ url: req.url!, headers: req.headers }); req.resume();
+    res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ output: [{ type: 'message', content: [{ text: '结果' }] }] }));
+  });
+  await new Promise<void>((r) => srv.listen(0, '127.0.0.1', r));
+  const dir = tmp('web-headers');
+  mkdirSync(join(dir, 'codex')); mkdirSync(join(dir, 'secrets'));
+  writeFileSync(join(dir, 'codex', 'config.toml'), `[model_providers.gw]\nbase_url = 'http://127.0.0.1:${(srv.address() as { port: number }).port}/v1'\nenv_key = "GW_KEY"\n`
+    + 'http_headers = { "X-Fixed" = "one", authorization = "Bearer wrong" }\nenv_http_headers = { "X-Route" = "GW_ROUTE", "X-Missing" = "GW_NOT_SET" }\nquery_params = { api-version = "2026-01 a&b" }\n');
+  writeFileSync(join(dir, 'secrets', 'GW_KEY'), 'k-123\n', { mode: 0o600 }); writeFileSync(join(dir, 'secrets', 'GW_ROUTE'), 'route-7\n', { mode: 0o600 });
+  try {
+    const p = resolveProvider(dir, 'gw');
+    assert.ok(!('error' in p), JSON.stringify(p));
+    assert.equal((await hostedSearch(p, 'm', 'q', null, { now: new Date(), blocked: [], timeoutMs: 3000 })).text, '结果');
+    const got = seen[0]!;
+    assert.equal(new URL(got.url, 'http://x').searchParams.get('api-version'), '2026-01 a&b'); assert.match(got.url, /^\/v1\/responses\?/);
+    assert.deepEqual([got.headers['x-fixed'], got.headers['x-route'], 'x-missing' in got.headers, got.headers.authorization], ['one', 'route-7', false, 'Bearer k-123']);
+  } finally { srv.close(); }
 });
 
 test('回放：联网从当时的记账取原样结果，翻页按这次的参数切；没查过的不联网', () => {
