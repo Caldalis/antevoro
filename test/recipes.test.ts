@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync, existsSync } from 'node:fs';
+import { writeFileSync, existsSync, chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmp } from './support/tmp.ts';
 import { validatePush, landPush, undoGit, validateShell, landShell, undoShell, shellPerms, validateHttp, hostAllowed, landHttp, parseRecipe, parseUndo, defaultRLevel, describeRecipe, pushPreview, type ShellRunner } from '../src/daemon/landing/index.ts';
@@ -54,6 +54,109 @@ test('推送配方：无人共享的分支 R2 可撤、主分支 R3；远端动�
   writeFileSync(join(other, 'z'), 'z'); git(other, 'add', '.'); git(other, 'commit', '-qm', 'other'); git(other, 'push', '-q', 'origin', 'main');
   const r2 = landPush(m.ok ? m.recipe : (null as never));
   assert.ok(!r2.ok && /动过/.test(r2.why));
+});
+
+test('推送配方：ls-remote 精确查 refs/heads/<branch>，不被同名后缀分支误导；撤销删分支带 lease 保护', () => {
+  const { root, repo, bare } = repoWithRemote();
+  const c1 = git(repo, 'rev-parse', 'main');
+  // 远端存在 refs/heads/backup/main（字典序在 refs/heads/main 之前）且停在旧提交 c1
+  git(repo, 'push', '-q', 'origin', `${c1}:refs/heads/backup/main`);
+  writeFileSync(join(repo, 'f'), 'c2\n'); git(repo, 'commit', '-qam', 'c2');
+  git(repo, 'push', '-q', 'origin', 'main');
+  const c2 = git(repo, 'rev-parse', 'main');
+  writeFileSync(join(repo, 'f'), 'c3\n'); git(repo, 'commit', '-qam', 'c3');
+  const c3 = git(repo, 'rev-parse', 'main');
+
+  const vMain = validatePush(repo, 'origin', 'main');
+  assert.ok(vMain.ok, vMain.ok ? '' : vMain.why);
+  assert.equal(vMain.recipe.remoteSha, c2, '必须取 refs/heads/main 的 SHA，不能误取 backup/main');
+  const lMain = landPush(vMain.recipe);
+  assert.ok(lMain.ok, lMain.ok ? '' : lMain.why);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/main'), c3);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/backup/main'), c1, 'backup/main 原封不动');
+
+  // 远端只有 backup/feat 和 other/refs/heads/feat、没有 feat：validatePush 必须识别 remoteSha === null
+  git(repo, 'push', '-q', 'origin', `${c1}:refs/heads/backup/feat`);
+  git(repo, 'push', '-q', 'origin', `${c1}:refs/heads/other/refs/heads/feat`);
+  git(repo, 'checkout', '-q', '-b', 'feat');
+  writeFileSync(join(repo, 'feat.txt'), 'f1\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'feat1');
+  const f1 = git(repo, 'rev-parse', 'feat');
+  const vFeat = validatePush(repo, 'origin', 'feat');
+  assert.ok(vFeat.ok && vFeat.recipe.remoteSha === null && !vFeat.recipe.shared, vFeat.ok ? '' : vFeat.why);
+  const lFeat = landPush(vFeat.recipe);
+  assert.ok(lFeat.ok && lFeat.undo?.kind === 'git.remote.reset' && lFeat.undo.to === null, lFeat.ok ? '' : lFeat.why);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/feat'), f1);
+  // 模拟远端 backup/feat 恰好指在 f1，但真正的 refs/heads/feat 已被他人推进到 f2：撤销必须拒绝，不能误删
+  git(repo, 'push', '-q', '--force', 'origin', `${f1}:refs/heads/backup/feat`);
+  const other = tmp('push-other');
+  execFileSync('git', ['clone', '-q', '-b', 'feat', bare, other]);
+  writeFileSync(join(other, 'feat.txt'), 'f2\n'); git(other, 'commit', '-qam', 'other-feat2');
+  const f2 = git(other, 'rev-parse', 'HEAD');
+  git(other, 'push', '-q', 'origin', 'feat');
+  const badUndo = undoGit(lFeat.undo!);
+  assert.equal(badUndo.ok, false, '真分支已推进时撤销必须拒绝，不能被 backup/feat 骗过');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/feat'), f2);
+
+  // 未被他人推进的新分支：带同名后缀分支 backup/feat2 共存时，撤销只删 refs/heads/feat2 且不碰 backup/feat2
+  git(repo, 'push', '-q', 'origin', `${c1}:refs/heads/backup/feat2`);
+  git(repo, 'checkout', '-q', '-b', 'feat2', 'main');
+  writeFileSync(join(repo, 'feat2.txt'), 'a\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'feat2-1');
+  const vFeat2 = validatePush(repo, 'origin', 'feat2');
+  assert.ok(vFeat2.ok && vFeat2.recipe.remoteSha === null);
+  const lFeat2 = landPush(vFeat2.recipe);
+  assert.ok(lFeat2.ok && lFeat2.undo?.kind === 'git.remote.reset' && lFeat2.undo.to === null);
+  const uFeat2 = undoGit(lFeat2.undo!);
+  assert.ok(uFeat2.ok && /删掉/.test(uFeat2.detail), uFeat2.ok ? '' : uFeat2.why);
+  assert.equal(git(repo, 'ls-remote', '--heads', 'origin', 'refs/heads/feat2'), '');
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/backup/feat2'), c1, 'backup/feat2 不得受影响');
+
+  // 远端已有非共享分支（u.to !== null）且有同名后缀 backup/feat3：推送与撤销回退到旧 SHA 都应精确命中
+  git(repo, 'push', '-q', 'origin', `${c1}:refs/heads/backup/feat3`);
+  git(repo, 'checkout', '-q', '-b', 'feat3', 'main');
+  writeFileSync(join(repo, 'feat3.txt'), '1\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'feat3-1');
+  const f3a = git(repo, 'rev-parse', 'feat3');
+  git(repo, 'push', '-q', 'origin', 'feat3');
+  writeFileSync(join(repo, 'feat3.txt'), '2\n'); git(repo, 'commit', '-qam', 'feat3-2');
+  const f3b = git(repo, 'rev-parse', 'feat3');
+  const vFeat3 = validatePush(repo, 'origin', 'feat3');
+  assert.ok(vFeat3.ok && vFeat3.recipe.remoteSha === f3a && !vFeat3.recipe.shared, vFeat3.ok ? '' : vFeat3.why);
+  const lFeat3 = landPush(vFeat3.recipe);
+  assert.ok(lFeat3.ok && lFeat3.undo?.kind === 'git.remote.reset' && lFeat3.undo.to === f3a, lFeat3.ok ? '' : lFeat3.why);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/feat3'), f3b);
+  const uFeat3 = undoGit(lFeat3.undo!);
+  assert.ok(uFeat3.ok, uFeat3.ok ? '' : uFeat3.why);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/feat3'), f3a);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/backup/feat3'), c1);
+
+  // TOCTOU 竞态：undoPush 的 ls-remote 看到的是旧提交 t1，但在紧接着 git push 删除前他人推了 t2；必须被 --force-with-lease 拦住
+  git(repo, 'checkout', '-q', '-b', 'work/race', 'main');
+  writeFileSync(join(repo, 'race.txt'), 't1\n'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 't1');
+  const vRace = validatePush(repo, 'origin', 'work/race');
+  assert.ok(vRace.ok);
+  const lRace = landPush(vRace.recipe);
+  assert.ok(lRace.ok && lRace.undo?.kind === 'git.remote.reset' && lRace.undo.to === null, lRace.ok ? '' : lRace.why);
+  const racer = tmp('push-racer');
+  execFileSync('git', ['clone', '-q', '-b', 'work/race', bare, racer]);
+  writeFileSync(join(racer, 'race.txt'), 't2\n'); git(racer, 'commit', '-qam', 'racer-t2');
+  const t2 = git(racer, 'rev-parse', 'HEAD');
+  const arm = join(root, 'arm-race');
+  writeFileSync(arm, '1');
+  const sh = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+  const upShim = join(root, 'uploadpack.sh');
+  writeFileSync(upShim, `#!/bin/sh\ngit upload-pack "$@"\nrc=$?\nif [ -f ${sh(arm)} ]; then\n  rm -f ${sh(arm)}\n  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C ${sh(racer)} push -q origin work/race\nfi\nexit $rc\n`);
+  chmodSync(upShim, 0o755);
+  git(repo, 'config', 'remote.origin.uploadpack', upShim);
+  const raceUndo = undoGit(lRace.undo!);
+  assert.equal(raceUndo.ok, false, '删除远端分支时必须带 --force-with-lease 保护，拒绝误删他人并发推送的提交');
+  assert.match(raceUndo.why, /拨回失败/);
+  assert.equal(git(bare, 'rev-parse', 'refs/heads/work/race'), t2, '他人并发推送的提交必须完好保留');
+  git(repo, 'config', '--unset', 'remote.origin.uploadpack');
+
+  // 远端不可达时，undoPush 应明确报连不上，而不是误报"动过"
+  rmSync(bare, { recursive: true, force: true });
+  const unreach = undoGit(lRace.undo!);
+  assert.equal(unreach.ok, false);
+  assert.match(unreach.why, /连不上/);
 });
 
 test('shell 配方：cwd 要在工作区内；退出码与 expect 当后置条件；有撤销命令是 R2 并能撤', async () => {

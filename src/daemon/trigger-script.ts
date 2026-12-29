@@ -51,12 +51,32 @@ export class ScriptTriggers {
       if (this.running.has(t.id) || (prev && now.getTime() - prev.at < every)) continue;
       this.running.add(t.id);
       const path = t.when.script.path;
-      started.push((this.d.run ?? runTriggerScript)(path, this.d.codexHome, this.d.repos()).then((r) => {
-        this.running.delete(t.id);
-        this.runs.set(t.id, { at: Date.now(), result: r.ok ? r.result : null });
-        if (r.ok) { if (t.failures > 0) this.d.store.updateTrigger(t.id, { failures: 0 }); return; }
-        this.failed(t, path, r.why);
-      }).catch((e) => { this.running.delete(t.id); this.d.log(`[daemon] trigger script ${t.id} crashed: ${e instanceof Error ? e.message : e}`); }));
+      const startedAt = Date.now();
+      started.push((async () => {
+        let outcome: ScriptOutcome;
+        try {
+          outcome = await (this.d.run ?? runTriggerScript)(path, this.d.codexHome, this.d.repos());
+        } catch (e) {
+          const msg = errMsg(e);
+          this.d.log(`[daemon] trigger script ${t.id} crashed: ${msg}`);
+          outcome = { ok: false, why: `脚本执行异常：${msg}` };
+        } finally {
+          this.running.delete(t.id);
+        }
+        const finishedAt = now.getTime() + Math.max(0, Date.now() - startedAt);
+        this.runs.set(t.id, { at: finishedAt, result: outcome.ok ? outcome.result : null });
+        try {
+          const cur = this.d.store.listTriggers().find((x) => x.id === t.id);
+          if (!cur || cur.state !== 'active') { this.runs.delete(t.id); return; }
+          if (outcome.ok) {
+            if (cur.failures > 0) this.d.store.updateTrigger(t.id, { failures: 0 });
+            return;
+          }
+          this.failed(cur, path, outcome.why);
+        } catch (e) {
+          this.d.log(`[daemon] trigger script ${t.id} state update failed: ${errMsg(e)}`);
+        }
+      })());
     }
     return started;
   }
@@ -89,17 +109,32 @@ export async function runTriggerScript(path: string, codexHome: string, repos: s
   } catch (e) {
     const err = e as { killed?: boolean; stdout?: string; stderr?: string; message?: string };
     if (err.killed) return { ok: false, why: '脚本超过 60 秒没跑完，杀掉了' };
-    stdout = err.stdout ?? '';
+    stdout = String(err.stdout ?? '');
     if (!stdout.trim()) return { ok: false, why: errorFirst(err.stderr || err.message || '脚本没输出') };
   }
+  return parseScriptOutput(stdout);
+}
+
+export function parseScriptOutput(stdout: string): ScriptOutcome {
   const line = stdout.split('\n').map((l) => l.trim()).filter(Boolean).pop() ?? '';
   let parsed: unknown;
   try { parsed = JSON.parse(line); } catch { return { ok: false, why: `输出的最后一行不是 JSON：「${line.slice(0, 200)}」` }; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, why: '输出要像 {"fire": true, "salience": 1, "note": "…"}（fire 必填）' };
+  }
   const obj = parsed as Record<string, unknown>;
   if (typeof obj.fire !== 'boolean') return { ok: false, why: '输出要像 {"fire": true, "salience": 1, "note": "…"}（fire 必填）' };
-  const sal = Number(obj.salience ?? 1);
-  const salience = ([0, 1, 2, 3].includes(sal) ? sal : 1) as 0 | 1 | 2 | 3;
-  return { ok: true, result: { fire: obj.fire, salience, note: String(obj.note ?? '') } };
+  const rawSal = obj.salience;
+  const sal = typeof rawSal === 'number' ? rawSal : (typeof rawSal === 'string' && rawSal.trim() !== '' ? Number(rawSal) : 1);
+  const salience = (sal === 0 ? 0 : sal === 1 || sal === 2 || sal === 3 ? sal : 1) as 0 | 1 | 2 | 3;
+  const rawNote = obj.note;
+  const note = rawNote == null ? '' : typeof rawNote === 'string' ? rawNote : typeof rawNote === 'object' ? JSON.stringify(rawNote) : String(rawNote);
+  return { ok: true, result: { fire: obj.fire, salience, note } };
+}
+
+function errMsg(e: unknown): string {
+  if (e instanceof Error) return e.message;
+  try { return String(e); } catch { return Object.prototype.toString.call(e); }
 }
 
 // node 的 stderr 先打出错位置的源码，真正的 Error 那行在后面：提到最前，日志和收件箱第一眼就看得到

@@ -198,6 +198,19 @@ export function discard(repo: string, worktree: string, branch: string): void {
 
 // ---- 推送 ----
 
+// 按完整 refs/heads/<branch> 查远端 SHA，避免裸分支名误匹配 backup/<branch> 等后缀相同的分支
+function remoteBranchSha(repo: string, remote: string, branch: string): { ok: true; sha: string | null } | { ok: false; why: string } {
+  const ref = `refs/heads/${branch}`;
+  const ls = tryGit(repo, 'ls-remote', '--heads', '--', remote, ref);
+  if (ls === null) return { ok: false, why: `连不上 ${remote}` };
+  for (const line of ls.split('\n')) {
+    if (!line) continue;
+    const [sha, name] = line.split('\t');
+    if (name?.trim() === ref && sha?.trim()) return { ok: true, sha: sha.trim() };
+  }
+  return { ok: true, sha: null };
+}
+
 // 准备时核对：remote 在仓库里、分支存在；远端有没有这条分支、它是不是本地的祖先。共享 = 主分支，或远端有本地没有的提交（推上去就是改写别人的）
 export function validatePush(repo: string, remote: string | null | undefined, branch: string | null | undefined): { ok: true; recipe: GitPushRecipe } | { ok: false; why: string } {
   const rem = (remote ?? 'origin').trim();
@@ -207,9 +220,9 @@ export function validatePush(repo: string, remote: string | null | undefined, br
   if (!remotes.includes(rem)) return { ok: false, why: `仓库里没有叫 ${rem} 的 remote（有：${remotes.join('、') || '无'}）` };
   const localSha = tryGit(repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${br}`);
   if (!localSha) return { ok: false, why: `本地没有分支 ${br}` };
-  const ls = tryGit(repo, 'ls-remote', '--heads', rem, br);
-  if (ls === null) return { ok: false, why: `连不上 ${rem}` };
-  const remoteSha = ls.split('\t')[0]?.trim() || null;
+  const remoteRef = remoteBranchSha(repo, rem, br);
+  if (!remoteRef.ok) return remoteRef;
+  const remoteSha = remoteRef.sha;
   if (remoteSha === localSha) return { ok: false, why: `${rem}/${br} 已经在 ${localSha.slice(0, 7)}，没什么可推` };
   const protectedBranch = /^(main|master|develop|release\/.*)$/.test(br);
   let shared = protectedBranch;
@@ -224,14 +237,14 @@ export function validatePush(repo: string, remote: string | null | undefined, br
 export function landPush(r: GitPushRecipe): LandResult {
   const localNow = tryGit(r.repo, 'rev-parse', '--verify', '--quiet', `refs/heads/${r.branch}`);
   if (localNow !== r.localSha) return { ok: false, why: `本地 ${r.branch} 在准备之后动过（${r.localSha.slice(0, 7)} → ${(localNow ?? '?').slice(0, 7)}），不推；让心智重新核对` };
-  const ls = tryGit(r.repo, 'ls-remote', '--heads', r.remote, r.branch);
-  if (ls === null) return { ok: false, why: `连不上 ${r.remote}` };
-  const remoteNow = ls.split('\t')[0]?.trim() || null;
-  if (remoteNow !== r.remoteSha) return { ok: false, why: `${r.remote}/${r.branch} 在准备之后动过（${(r.remoteSha ?? '无').slice(0, 7)} → ${(remoteNow ?? '无').slice(0, 7)}），不推` };
+  const remoteRef = remoteBranchSha(r.repo, r.remote, r.branch);
+  if (!remoteRef.ok) return remoteRef;
+  if (remoteRef.sha !== r.remoteSha) return { ok: false, why: `${r.remote}/${r.branch} 在准备之后动过（${(r.remoteSha ?? '无').slice(0, 7)} → ${(remoteRef.sha ?? '无').slice(0, 7)}），不推` };
   const lease = r.remoteSha ? `--force-with-lease=refs/heads/${r.branch}:${r.remoteSha}` : `--force-with-lease=refs/heads/${r.branch}:`;
-  try { git(r.repo, 'push', lease, r.remote, `${r.branch}:refs/heads/${r.branch}`); } catch (e) { return { ok: false, why: `推送失败：${errText(e)}` }; }
-  const after = (tryGit(r.repo, 'ls-remote', '--heads', r.remote, r.branch) ?? '').split('\t')[0]?.trim() || null;
-  if (after !== r.localSha) return { ok: false, why: `后置条件不过：推完远端在 ${(after ?? '无').slice(0, 7)}，不是 ${r.localSha.slice(0, 7)}` };
+  try { git(r.repo, 'push', lease, '--', r.remote, `${r.localSha}:refs/heads/${r.branch}`); } catch (e) { return { ok: false, why: `推送失败：${errText(e)}` }; }
+  const after = remoteBranchSha(r.repo, r.remote, r.branch);
+  if (!after.ok) return { ok: false, why: `后置条件核对失败：${after.why}` };
+  if (after.sha !== r.localSha) return { ok: false, why: `后置条件不过：推完远端在 ${(after.sha ?? '无').slice(0, 7)}，不是 ${r.localSha.slice(0, 7)}` };
   return {
     ok: true, detail: `${r.remote}/${r.branch}：${r.remoteSha ? r.remoteSha.slice(0, 7) : '（无）'} → ${r.localSha.slice(0, 7)}`,
     undo: r.shared ? null : { kind: 'git.remote.reset', repo: r.repo, remote: r.remote, branch: r.branch, to: r.remoteSha, from: r.localSha },
@@ -241,11 +254,13 @@ export function landPush(r: GitPushRecipe): LandResult {
 
 // 无人共享的分支才有撤销：远端原本没有就删掉，原本在 X 就拨回 X；远端又动过就不敢动
 function undoPush(u: RemoteResetUndo): UndoResult {
-  const now = (tryGit(u.repo, 'ls-remote', '--heads', u.remote, u.branch) ?? '').split('\t')[0]?.trim() || null;
-  if (now !== u.from) return { ok: false, why: `${u.remote}/${u.branch} 在推送之后又动过（现在 ${(now ?? '无').slice(0, 7)}），不敢自动拨回` };
+  const cur = remoteBranchSha(u.repo, u.remote, u.branch);
+  if (!cur.ok) return cur;
+  if (cur.sha !== u.from) return { ok: false, why: `${u.remote}/${u.branch} 在推送之后又动过（现在 ${(cur.sha ?? '无').slice(0, 7)}），不敢自动拨回` };
+  const lease = `--force-with-lease=refs/heads/${u.branch}:${u.from}`;
   try {
-    if (u.to) git(u.repo, 'push', `--force-with-lease=refs/heads/${u.branch}:${u.from}`, u.remote, `${u.to}:refs/heads/${u.branch}`);
-    else git(u.repo, 'push', u.remote, `:refs/heads/${u.branch}`);
+    const refspec = u.to ? `${u.to}:refs/heads/${u.branch}` : `:refs/heads/${u.branch}`;
+    git(u.repo, 'push', lease, '--', u.remote, refspec);
   } catch (e) { return { ok: false, why: `拨回失败：${errText(e)}` }; }
   return { ok: true, detail: u.to ? `${u.remote}/${u.branch}：${u.from.slice(0, 7)} → ${u.to.slice(0, 7)}` : `已删掉 ${u.remote}/${u.branch}（推送前它不存在）` };
 }

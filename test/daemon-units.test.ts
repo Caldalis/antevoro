@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { Store } from '../src/store/repo.ts';
 import { Guard, nextLocalTime } from '../src/daemon/guard.ts';
 import { matchTriggers, validateTrigger, nextDue, parseDuration, coalesce, TriggerPort, isLive, signalTypeWarning } from '../src/daemon/triggers.ts';
-import { ScriptTriggers, errorFirst, type ScriptOutcome } from '../src/daemon/trigger-script.ts';
+import { ScriptTriggers, errorFirst, parseScriptOutput, runTriggerScript, type ScriptOutcome } from '../src/daemon/trigger-script.ts';
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
 import { assessRisk } from '../src/daemon/risk.ts';
 import { Inbox } from '../src/daemon/inbox.ts';
@@ -14,7 +14,7 @@ import { validateBranchDelete, executeRecipe, parseRecipe } from '../src/daemon/
 import { applyReactions } from '../src/daemon/reactions.ts';
 import { SignalBus } from '../src/daemon/bus.ts';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync, existsSync, chmodSync } from 'node:fs';
 import { tmp } from './support/tmp.ts';
 import { DEFAULT_GUARD, type Signal, type Trigger } from '../src/shared/types.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
@@ -223,6 +223,122 @@ test('脚本触发器的求值：用完的不跑、没到点不重跑、连续�
   // 真正的错误行提到最前
   assert.match(errorFirst("node:fs:620\n    return binding.readFileUtf8(path);\n\nError: ENOENT: no such file\n    at readFileSync"), /^Error: ENOENT: no such file\nnode:fs:620/);
   assert.equal(errorFirst('脚本没输出'), '脚本没输出');
+  store.close();
+});
+
+test('脚本触发器：null/非对象 JSON 与 runner 抛异常都计失败、按周期冷却并连续三次禁用', async () => {
+  for (const raw of ['null', '[]', '123', '"hi"', 'true', '{}', '{"fire":"yes"}']) {
+    const out = parseScriptOutput(raw);
+    assert.equal(out.ok, false, `非法输出 ${raw} 不应通过`);
+    assert.match(out.why, /fire 必填/);
+  }
+  const weird = parseScriptOutput('log line\n{"fire":true,"salience":{"valueOf":null,"toString":null},"note":{"toString":null}}');
+  assert.ok(weird.ok);
+  assert.equal(weird.result.salience, 1);
+  assert.equal(weird.result.note, '{"toString":null}');
+  const emptySal = parseScriptOutput('{"fire":false,"salience":"","note":null}');
+  assert.ok(emptySal.ok && emptySal.result.salience === 1 && emptySal.result.note === '');
+  const negZero = parseScriptOutput('{"fire":true,"salience":-0}');
+  assert.ok(negZero.ok && Object.is(negZero.result.salience, 0));
+
+  // 真实跑 runTriggerScript：输出 null 不抛 TypeError，而是返回失败结果并正常退避/禁用
+  const { dir, store } = fresh();
+  const shim = join(dir, 'fake-codex');
+  writeFileSync(shim, '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do\n  if [ "$1" = "--" ]; then shift; exec "$@"; fi\n  shift\ndone\n');
+  chmodSync(shim, 0o755);
+  const nullScript = join(dir, 'null-out.ts');
+  writeFileSync(nullScript, 'console.log("null");\n');
+  const prevCodex = process.env.ANTEVORO_CODEX;
+  process.env.ANTEVORO_CODEX = shim;
+  try {
+    const out = await runTriggerScript(nullScript, dir, []);
+    assert.equal(out.ok, false);
+    assert.match(out.why, /fire 必填/);
+
+    let ranNull = 0;
+    const logs: string[] = [];
+    const scripts = new ScriptTriggers({
+      store, codexHome: dir, repos: () => [], log: (l) => logs.push(l),
+      run: async (p, c, r) => { ranNull++; return await runTriggerScript(p, c, r); },
+    });
+    store.insertTrigger(trg({ script: { path: nullScript, every: '1h' } }, { id: 'null-trg', why: '输出 null' }));
+    const t0 = new Date('2026-11-24T10:00:00Z');
+    const HOUR = 3_600_000;
+    // 连续五拍（每 30 秒）：第一次失败记 1 次，之后在 1h 冷却期内不再拉起
+    for (let i = 0; i < 5; i++) {
+      await Promise.all(scripts.kick(store.listTriggers(), new Date(t0.getTime() + i * 30_000)));
+    }
+    assert.equal(ranNull, 1, '失败后受 every 冷却约束，不能每 30 秒重跑');
+    assert.equal(store.listTriggers().find((x) => x.id === 'null-trg')!.failures, 1);
+
+    // 再过两轮到达 3 次失败后自动禁用
+    await Promise.all(scripts.kick(store.listTriggers(), new Date(t0.getTime() + 2 * HOUR)));
+    await Promise.all(scripts.kick(store.listTriggers(), new Date(t0.getTime() + 4 * HOUR)));
+    const disabled = store.listTriggers().find((x) => x.id === 'null-trg')!;
+    assert.equal(disabled.failures, 3);
+    assert.equal(disabled.state, 'disabled');
+    await Promise.all(scripts.kick(store.listTriggers(), new Date(t0.getTime() + 6 * HOUR)));
+    assert.equal(ranNull, 3, '禁用后不再跑');
+  } finally {
+    if (prevCodex === undefined) delete process.env.ANTEVORO_CODEX;
+    else process.env.ANTEVORO_CODEX = prevCodex;
+  }
+
+  // runner 意外抛同步/异步异常（兜底分支）：同样必须记 runs 冷却、清旧结果、累计失败并在第 3 次自动禁用
+  let crashCount = 0;
+  let shouldCrash = false;
+  const crashLogs: string[] = [];
+  const crashScripts = new ScriptTriggers({
+    store, codexHome: dir, repos: () => [], log: (l) => crashLogs.push(l),
+    run: (path) => {
+      crashCount++;
+      if (!shouldCrash) return Promise.resolve({ ok: true, result: { fire: true, salience: 2, note: 'ok' } });
+      if (crashCount === 2) throw new TypeError('sync boom');
+      if (crashCount === 3) return Promise.reject(Object.create(null));
+      return Promise.reject(new TypeError(`async boom ${path}`));
+    },
+  });
+  store.insertTrigger(trg({ script: { path: '/t/crash.ts', every: '1h' } }, { id: 'crash-trg', why: '防崩溃重试' }));
+  const c0 = new Date('2026-11-24T12:00:00Z');
+  const HOUR = 3_600_000;
+  await Promise.all(crashScripts.kick(store.listTriggers(), c0));
+  assert.equal(crashScripts.results().get('crash-trg')?.fire, true);
+
+  shouldCrash = true;
+  // 同步 throw（第 1 次失败）后，每 30 秒拍不重跑且清掉旧结果
+  await Promise.all(crashScripts.kick(store.listTriggers(), new Date(c0.getTime() + 2 * HOUR)));
+  assert.equal(crashScripts.results().has('crash-trg'), false, '崩溃后清掉旧的成功结果');
+  for (let i = 1; i <= 4; i++) {
+    await Promise.all(crashScripts.kick(store.listTriggers(), new Date(c0.getTime() + 2 * HOUR + i * 30_000)));
+  }
+  assert.equal(crashCount, 2, '崩溃后同样受 every 冷却约束');
+  assert.equal(store.listTriggers().find((x) => x.id === 'crash-trg')!.failures, 1);
+
+  // 异步 reject（第 2、3 次失败）→ 自动禁用并写入收件箱状态
+  await Promise.all(crashScripts.kick(store.listTriggers(), new Date(c0.getTime() + 4 * HOUR)));
+  await Promise.all(crashScripts.kick(store.listTriggers(), new Date(c0.getTime() + 6 * HOUR)));
+  const crashed = store.listTriggers().find((x) => x.id === 'crash-trg')!;
+  assert.equal(crashed.failures, 3);
+  assert.equal(crashed.state, 'disabled');
+  assert.ok(crashLogs.some((l) => /crashed: sync boom/.test(l)));
+  assert.ok(crashLogs.some((l) => /crashed: async boom/.test(l)));
+  assert.ok(store.listItems({ status: ['published'] }).some((i) => i.source === 'daemon' && i.title.includes('crash-trg')));
+  await Promise.all(crashScripts.kick(store.listTriggers(), new Date(c0.getTime() + 8 * HOUR)));
+  assert.equal(crashCount, 4, '三次崩溃禁用后不再跑');
+
+  // 运行中途触发器已被禁用：完成后不留旧结果，也不发多余的禁用通知
+  let releaseCancel!: () => void;
+  const cancelScripts = new ScriptTriggers({
+    store, codexHome: dir, repos: () => [], log: () => {},
+    run: () => new Promise<ScriptOutcome>((resolve) => { releaseCancel = () => resolve({ ok: false, why: 'late fail' }); }),
+  });
+  store.insertTrigger(trg({ script: { path: '/t/cancel.ts', every: '1h' } }, { id: 'cancel-trg', failures: 2 }));
+  const pending = cancelScripts.kick(store.listTriggers(), c0);
+  store.updateTrigger('cancel-trg', { state: 'disabled' });
+  releaseCancel();
+  await Promise.all(pending);
+  assert.equal(cancelScripts.results().has('cancel-trg'), false);
+  assert.equal(store.listItems({ status: ['published'] }).some((i) => i.title.includes('cancel-trg')), false);
   store.close();
 });
 
