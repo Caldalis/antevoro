@@ -14,6 +14,7 @@ import { Inbox } from '../src/daemon/inbox.ts';
 import { Workspace } from '../src/daemon/workspace.ts';
 import { discardWorktree } from '../src/daemon/landing/index.ts';
 import { matchBuiltinWakes } from '../src/daemon/wakes.ts';
+import { HALT_DENIAL } from '../src/daemon/halt.ts';
 import { ensureStoreDefaults, DEFAULT_GOAL_ID } from '../src/daemon/init.ts';
 import type { Hand, InboxItem, Signal } from '../src/shared/types.ts';
 
@@ -123,15 +124,17 @@ function world() {
   const item: InboxItem = { id: 'item-1', type: 'decide', goalId: DEFAULT_GOAL_ID, reportId: null, handId: 'hand-1', status: 'published', title: '合并 a 的改动', detail: '细节', source: 'hand:hand-1', badges: ['R1', '风险 low', '机器✓'], rLevel: 'R1', capability: 'files_code', options: null, whyNow: 'w', nudge: 1, landing: JSON.stringify(g.recipe), undo: null, createdAt: now, publishedAt: now, reaction: null, reactedAt: null, undoneAt: null };
   store.insertItem(item);
   const verified: string[] = [];
-  const result: { ok: boolean; during?: () => unknown } = { ok: true };   // during：重跑验证的那几分钟里发生的事
+  const state = { halted: false };
+  const result: { ok: boolean; error?: Error | null; during?: () => unknown } = { ok: true, error: null };   // during：重跑验证的那几分钟里发生的事
   const reverify = async (h: Hand) => {
     verified.push(h.id);
     await result.during?.();
+    if (result.error) throw result.error;
     return { verification: { command: 'pnpm test', ok: result.ok, exitCode: result.ok ? 0 : 1, durationMs: 2000, tail: result.ok ? 'ok' : '1 failing: b 断言不成立', ranAt: new Date().toISOString(), limited: null }, changes: { modified: ['a.txt'], created: [], deleted: [], commits: [{ hash: git(g.repo, 'rev-parse', g.branch), message: '手的改动' }] }, scale: null };
   };
-  const refresher = new Refresher({ store, bus, log: () => {}, reverify });
+  const refresher = new Refresher({ store, bus, log: () => {}, reverify, halted: () => state.halted });
   const stale = () => bus.drain().filter((s: Signal) => s.type === 'decide.stale');
-  return { ...g, store, guard, bus, item, refresher, verified, result, stale };
+  return { ...g, store, guard, bus, item, refresher, verified, result, state, stale };
 }
 
 test('Refresher：没前进不动；前进了就变基、重跑验证、把说明和基线记到条目与手上', async () => {
@@ -248,4 +251,130 @@ test('离开时批量跟基线：跟到一半被撤的不再写它、不叫醒�
   assert.equal(git(w.repo, 'rev-parse', 'work/t-2'), taken, '用户接手的分支没有被变基');
   assert.equal(w.store.getItem('item-2')!.detail, '细节');
   w.store.close();
+});
+
+test('验证失败后重置分支：sweep 或首次 Y 失败后，再次点 Y 绝不静默合入；基线修复后可重新验证落地', async () => {
+  const EXEC = { shell: async () => ({ ok: true, stdout: '', stderr: '', code: 0 }) } as never;
+  const w = world();
+  const origBranchSha = git(w.repo, 'rev-parse', w.branch);
+  const origMainSha = git(w.repo, 'rev-parse', 'main');
+  w.store.updateHand('hand-1', { baseSha: origMainSha });
+  userCommits(w.repo, 'b.txt', '用户提交了 b\n');
+  const m1 = git(w.repo, 'rev-parse', 'main');
+  w.result.ok = false;
+
+  // 1) sweep 变基后验证红了：分支必须回退到变基前，hand.baseSha 不被推进，同一基线不重复重试
+  assert.equal(await w.refresher.sweep(), 1);
+  assert.equal(git(w.repo, 'rev-parse', w.branch), origBranchSha, '验证失败后分支回退到原提交');
+  assert.equal(git(w.wt, 'status', '--porcelain'), '');
+  assert.equal(w.store.getHand('hand-1')!.baseSha, origMainSha, '回退后 hand.baseSha 保持原基线');
+  assert.equal(w.stale().length, 1);
+  assert.equal(await w.refresher.sweep(), 0, '同一基线验证失败过：sweep 不重试');
+
+  // 2) 用户点 Y：不会因为曾变基过而静默快进合入 main，仍重验并拒绝
+  const deps = { store: w.store, bus: w.bus, guard: w.guard, executors: EXEC, halted: () => w.state.halted, refresh: (i: InboxItem) => w.refresher.refresh(i) };
+  const [y1] = await applyReactions(deps, { kind: 'react', id: 'r1', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(!y1!.ok);
+  assert.match(y1!.detail, /落地失败：跟上 main（[0-9a-f]{7}）之后验证没过/);
+  assert.equal(git(w.repo, 'rev-parse', 'main'), m1, 'main 没有被合入失败代码');
+  assert.equal(git(w.repo, 'rev-parse', w.branch), origBranchSha, '点 Y 失败后分支仍回退到原提交');
+  assert.equal(read(w.repo, 'a.txt'), 'a.txt 原样\n');
+  assert.equal(w.stale().length, 0, '同一基线同一失败原因不再重复叫醒心智');
+
+  // 3) 再次点 Y：仍然拒绝
+  const [y2] = await applyReactions(deps, { kind: 'react', id: 'r2', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(!y2!.ok);
+  assert.equal(git(w.repo, 'rev-parse', 'main'), m1);
+  assert.equal(git(w.repo, 'rev-parse', w.branch), origBranchSha);
+  assert.equal(w.verified.length, 3, '每次 Y 都重新变基并重跑验证');
+
+  // 4) 之后 main 进了修复提交且测试转绿：再次点 Y 能正常跟上并落地
+  userCommits(w.repo, 'c.txt', '修复测试\n');
+  const m2 = git(w.repo, 'rev-parse', 'main');
+  w.result.ok = true;
+  const [y3] = await applyReactions(deps, { kind: 'react', id: 'r3', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(y3!.ok, y3!.detail);
+  assert.notEqual(git(w.repo, 'rev-parse', 'main'), m2);
+  assert.equal(read(w.repo, 'a.txt'), 'a.txt 原样\n手加的一行\n');
+  assert.equal(w.store.getItem('item-1')!.reaction, 'Y');
+  assert.ok(w.store.getItem('item-1')!.badges.includes('机器✓'));
+  w.store.close();
+});
+
+test('reverify 抛出异常时回退分支且阻止合并；回退失败时也通过 failedHead 拦截下次 Y', async () => {
+  const EXEC = { shell: async () => ({ ok: true, stdout: '', stderr: '', code: 0 }) } as never;
+
+  // 1) reverify 抛异常：分支回退，不放行落地
+  const w1 = world();
+  const was1 = git(w1.repo, 'rev-parse', w1.branch);
+  userCommits(w1.repo, 'b.txt', '用户提交了 b\n');
+  const m1 = git(w1.repo, 'rev-parse', 'main');
+  w1.result.error = new Error('sandbox exploded');
+  const deps1 = { store: w1.store, bus: w1.bus, guard: w1.guard, executors: EXEC, refresh: (i: InboxItem) => w1.refresher.refresh(i) };
+  const [a1] = await applyReactions(deps1, { kind: 'react', id: 'e1', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(!a1!.ok);
+  assert.match(a1!.detail, /重跑验证出错：sandbox exploded/);
+  assert.equal(git(w1.repo, 'rev-parse', w1.branch), was1);
+  assert.equal(git(w1.repo, 'rev-parse', 'main'), m1);
+  const [a2] = await applyReactions(deps1, { kind: 'react', id: 'e2', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(!a2!.ok);
+  assert.equal(git(w1.repo, 'rev-parse', 'main'), m1);
+  w1.store.close();
+
+  // 2) 模拟极端情况：reverify 期间 worktree 被 detach 导致 resetRebase 失败，分支留在变基后提交；下次 Y 依然被拦住
+  const w2 = world();
+  userCommits(w2.repo, 'b.txt', '用户提交了 b\n');
+  const m2 = git(w2.repo, 'rev-parse', 'main');
+  w2.result.ok = false;
+  w2.result.during = () => { git(w2.wt, 'checkout', '--quiet', '--detach'); };
+  const deps2 = { store: w2.store, bus: w2.bus, guard: w2.guard, executors: EXEC, refresh: (i: InboxItem) => w2.refresher.refresh(i) };
+  const [b1] = await applyReactions(deps2, { kind: 'react', id: 'f1', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(!b1!.ok);
+  assert.match(w2.store.getItem('item-1')!.detail!, /回退分支失败/);
+  assert.equal(git(w2.repo, 'rev-parse', 'main'), m2);
+  w2.result.during = undefined;
+  const [b2] = await applyReactions(deps2, { kind: 'react', id: 'f2', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(!b2!.ok);
+  assert.equal(git(w2.repo, 'rev-parse', 'main'), m2, '即使分支停在已变基提交上，二次 Y 也不得静默合入');
+  assert.equal(read(w2.repo, 'a.txt'), 'a.txt 原样\n');
+  w2.store.close();
+});
+
+test('紧急停止（halted）：sweep 在启动前和循环间立即停下；Y 在 reverify 期间触发停止时不落地', async () => {
+  const EXEC = { shell: async () => ({ ok: true, stdout: '', stderr: '', code: 0 }) } as never;
+
+  // 1) sweep 循环中第一条 reverify 期间触发 halt：第一条失败仍回退分支、不发 stale，第二条绝不变基也不验证
+  const w = world();
+  const wt2 = join(w.root, 'wt2');
+  git(w.repo, 'worktree', 'add', '-q', '-b', 'work/t-2', wt2, 'main');
+  write(wt2, 'c.txt', '另一只手改的\n'); git(wt2, 'commit', '-qam', '另一只手的改动');
+  const now = new Date().toISOString();
+  w.store.insertHand({ id: 'hand-2', goalId: null, threadId: 't2', state: 'finished', what: '改 c', why: 'y', isolation: 'worktree', network: true, worktree: wt2, branch: 'work/t-2', baseBranch: 'main', budgetTokens: null, tokensUsed: 0, startedAt: now, finishedAt: now, report: null, risk: null, changes: null, turnId: null, wakeId: null, disposed: true, repo: w.repo, verification: null });
+  w.store.insertItem({ ...w.item, id: 'item-2', handId: 'hand-2', createdAt: '2026-01-01T00:00:00.000Z', landing: JSON.stringify({ ...w.recipe, worktree: wt2, branch: 'work/t-2' }) });
+  const was1 = git(w.repo, 'rev-parse', w.branch);
+  const was2 = git(w.repo, 'rev-parse', 'work/t-2');
+  userCommits(w.repo, 'b.txt', '用户提交了 b\n');
+  w.result.ok = false;
+  w.result.during = () => { w.state.halted = true; };
+  await w.refresher.sweep();
+  assert.deepEqual(w.verified, ['hand-1'], '触发 halt 后不再验证下一条');
+  assert.equal(git(w.repo, 'rev-parse', w.branch), was1, '正在跑的第一条验证失败仍回退分支');
+  assert.equal(git(w.repo, 'rev-parse', 'work/t-2'), was2, '第二条分支未被变基');
+  assert.equal(w.stale().length, 0, 'halt 状态下不再发 decide.stale');
+  assert.equal(await w.refresher.sweep(), 0, '已经 halted 时 sweep 直接跳过');
+  w.store.close();
+
+  // 2) 点 Y 期间触发 halt：即使 reverify 通过，也不执行快进合入 main，且不误标「落地失败」
+  const w2 = world();
+  userCommits(w2.repo, 'b.txt', '用户提交了 b\n');
+  const m = git(w2.repo, 'rev-parse', 'main');
+  w2.result.ok = true;
+  w2.result.during = () => { w2.state.halted = true; };
+  const [r] = await applyReactions({ store: w2.store, bus: w2.bus, guard: w2.guard, executors: EXEC, halted: () => w2.state.halted, refresh: (i: InboxItem) => w2.refresher.refresh(i) }, { kind: 'react', id: 'h1', picks: [{ itemId: 'item-1', reaction: 'Y' }], note: '' });
+  assert.ok(!r!.ok);
+  assert.equal(r!.detail, HALT_DENIAL);
+  assert.equal(git(w2.repo, 'rev-parse', 'main'), m, 'halt 后不得落地');
+  assert.equal(w2.store.getItem('item-1')!.status, 'published');
+  assert.ok(!w2.store.getItem('item-1')!.badges.includes('落地失败'));
+  w2.store.close();
 });

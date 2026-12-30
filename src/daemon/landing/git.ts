@@ -169,6 +169,17 @@ export function rebaseOnto(l: GitMergeRecipe): RebaseResult {
   return { ok: true, moved: true, base, was, head };
 }
 
+// 变基后重跑验证没过：把手的 worktree 和分支拨回变基前的提交，避免下次落地误把失败代码快进合入
+export function resetRebase(l: GitMergeRecipe, to: string, expectedHead: string): boolean {
+  const cur = branchHead(l.repo, l.branch);
+  if (cur === to) return true;
+  if (!cur || cur !== expectedHead) return false;
+  if (!existsSync(l.worktree)) return false;
+  if (tryGit(l.worktree, 'symbolic-ref', '--quiet', 'HEAD') !== `refs/heads/${l.branch}`) return false;
+  if (tryGit(l.worktree, '-c', 'core.hooksPath=/dev/null', 'reset', '--hard', to) === null) return false;
+  return branchHead(l.repo, l.branch) === to;
+}
+
 // 准备时核对过的分支：删之前再核一次它没动过、没被 checkout
 export function validateBranchDelete(repo: string, branch: string, currentBranch: string | null): { ok: true; sha: string } | { ok: false; why: string } {
   if (!branch || /^(main|master)$/.test(branch) || branch === currentBranch) return { ok: false, why: `不能删 ${branch || '空分支名'}：是主分支或当前分支` };

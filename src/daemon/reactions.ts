@@ -147,6 +147,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
     const recipe = parseRecipe(item.landing);
     if (p.reaction === 'L') { if (recipe?.kind === 'agent') deps.takeover?.dequeue(item.id, '用户 L'); store.updateItem(item.id, { status: 'held', reaction: 'L', reactedAt: now, seenAt: now, heldUntil: null }); return { ok: true, detail: '以后再说，心智会另找时间' }; }
     if (p.reaction === 'Y') {
+      if (deps.halted?.()) return { ok: false, detail: HALT_DENIAL };
       if (!recipe) return { ok: false, detail: '这条没有落地说明，无法执行' };
       if (nod !== 'user' && (recipe.kind === 'goal.patch' || recipe.kind === 'guard.set' || recipe.kind === 'workspace.add' || recipe.kind === 'hand.grant')) return { ok: false, detail: '放行手的权限、改权限、守卫、工作区目录的提议只有用户点头才生效，不自动落地' };
       // 发出去收不回的插件动作（如发到外部邮箱）：只有收件箱里点 Y 或单独 confirm 才执行，落地不问和 L4 都不碰
@@ -194,6 +195,7 @@ async function applyOne(deps: ReactionDeps, item: InboxItem, p: ReactRequest['pi
       }
       // 目标分支在准备之后前进过：先把改动跟上去、重跑验证，过了才落地；跟不上按落地失败处理（心智会被叫醒去重做）
       const followed = recipe.kind === 'git.merge' && deps.refresh ? await deps.refresh(item) : null;
+      if (deps.halted?.()) return { ok: false, detail: HALT_DENIAL };
       const r = followed && !followed.ok ? { ok: false as const, why: followed.why } : await executeRecipe(recipe, deps.executors, item.id);
       if (!r.ok && 'interrupted' in r && r.interrupted) {
         // 被打断不是配方的错：留一个「被打断」，重不重做由用户再 confirm；心智不必换法子重端

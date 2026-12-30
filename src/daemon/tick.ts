@@ -171,7 +171,7 @@ export class Daemon {
       halted: () => this.halt !== null, allowedApps: this.cfg.landing.allowedApps, deniedApps: [...this.cfg.landing.deniedApps, ...this.cfg.perception.excludedApps], accessibility: () => this.perception.snapshot().accessibility,
       onChange: () => this.pushInbox(), lang: getLang, plugins: { actions: () => this.plugins.catalog() },
     });
-    this.refresher = new Refresher({ store: this.store, bus: this.bus, log: this.log, reverify: (hand) => this.hands.reverify(hand), onChange: () => this.inbox.renderBadge() });
+    this.refresher = new Refresher({ store: this.store, bus: this.bus, log: this.log, reverify: (hand) => this.hands.reverify(hand), halted: () => this.halt !== null, onChange: () => this.inbox.renderBadge() });
     this.triggers = new TriggerPort(this.store, () => this.guard.values(), () => new Date(), this.home);
     this.spool = new SpoolSource(join(this.home, 'spool'), this.bus, (r) => {
       void this.handleRequest(r)
