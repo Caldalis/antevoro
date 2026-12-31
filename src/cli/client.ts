@@ -4,7 +4,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { socketPath } from '../daemon/socket.ts';
 import { readLanguage } from '../shared/locale.ts';
-import { writeSpool, writeSpoolRequest, repliesDir, type SpoolRequest, type SpoolSignal } from '../daemon/sources/spool.ts';
+import { writeSpool, writeSpoolRequest, repliesDir, LIVE_ONLY_REQUEST_KINDS, type SpoolRequest, type SpoolSignal } from '../daemon/sources/spool.ts';
 
 // CLI 到 daemon 的两条路：unix socket（daemon 在跑：同步拿回执）；文件队列 spool（daemon 不在跑：留着，它一起来就处理）。
 // 客户端里没有逻辑（architecture-v3 §1.2）。
@@ -45,7 +45,7 @@ async function call(home: string, method: string, params: unknown, timeoutMs: nu
 export async function request<T>(home: string, req: RequestInput, timeoutMs = 60_000, opts: { spool?: boolean } = {}): Promise<{ reply: T | null; via: 'socket' | 'spool'; why?: string }> {
   const r = await call(home, 'request', req, timeoutMs);
   if (r.ok) return { reply: r.result as T, via: 'socket' };
-  if (r.connected || opts.spool === false) return { reply: null, via: 'socket', why: r.why };
+  if (r.connected || opts.spool === false || LIVE_ONLY_REQUEST_KINDS.has(req.kind)) return { reply: null, via: 'socket', why: r.why };
   const spool = join(home, 'spool');
   const id = writeSpoolRequest(spool, req);
   const reply = join(repliesDir(spool), `${id}.json`);

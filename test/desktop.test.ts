@@ -104,7 +104,9 @@ test('桌面端写：每一种请求都过 daemon 自己的校验；daemon 不�
   const off = await h['inbox.react']({ itemId: 'item-q', reaction: '=1' });
   assert.equal(off.ok, false); assert.match(off.detail, /did not execute/);
   assert.equal((await h['inbox.confirm']({ itemId: 'item-x', now: false })).ok, false);
-  assert.equal(spooled().length, 0, '几天后才落地的点头没人记得：不排队');
+  assert.deepEqual([(await h.resume(null)).ok, (await h.resume(null)).queued], [false, false]);
+  assert.deepEqual([(await h['perception.grant']({ what: 'accessibility' })).ok, (await h['perception.grant']({ what: 'browser' })).ok], [false, false]);
+  assert.equal(spooled().length, 0, '几天后才落地的点头、解除停止、权限弹窗不排队');
   const g = await h['guard.set']({ values: { maxChiefWakesPerHour: 6 }, note: '多醒几次' });
   assert.deepEqual([g.ok, g.queued], [false, true]);
   assert.equal((await h.halt({ why: '先停一下' })).queued, true);

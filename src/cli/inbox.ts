@@ -187,7 +187,7 @@ export async function react(input: string): Promise<void> {
   }
   const stray = note.split(/\s+/).filter((t) => /^\d+(=\d+|[YNELABCD])$/i.test(t));
   if (stray.length) console.log(zh ? `提醒：反馈文本里的 ${stray.join(' ')} 没有当作反应（字母要放在最前面，反馈放最后）` : `Note: ${stray.join(' ')} in feedback text was not parsed as reactions (put reactions first)`);
-  const outcomes = await waiting(() => ask<Outcome[]>({ kind: 'react', picks: mapped, note }, LAND_TIMEOUT_MS), lang);
+  const outcomes = await waiting(() => ask<Outcome[]>({ kind: 'react', picks: mapped, note }, LAND_TIMEOUT_MS, false), lang);
   if (!outcomes) { console.log(zh ? 'daemon 没有回执。它在运行吗？请求留在 spool 里，daemon 起来后会处理' : 'No reply from daemon (is it running?). Request queued in spool/.'); return; }
   for (const o of outcomes) console.log(`${o.ok ? '✓' : '✗'} ${o.reaction} ${o.title.slice(0, 50)}: ${o.detail}`);
   if (note) console.log(zh ? `已记下反馈：${note}` : `Feedback noted: ${note}`);
@@ -240,9 +240,10 @@ export async function confirm(ref: string, now = false): Promise<void> {
   console.log(renderConfirm(it, lang));
   if (it.adversary?.verdict !== 'approve') { console.log(zh ? '对手没有通过，这条不能执行' : 'Adversary did not approve; cannot execute'); process.exit(1); }
   if (!(await readConfirmLetter(undefined, lang))) { console.log(zh ? '放弃，条目留在收件箱' : 'Canceled; item remains in Inbox'); return; }
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'confirm', itemId: it.id, now }, LAND_TIMEOUT_MS);
-  if (!r) { console.log(zh ? 'daemon 没有回执。它在运行吗？' : 'No reply from daemon. Is it running?'); return; }
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'confirm', itemId: it.id, now }, LAND_TIMEOUT_MS, true);
+  if (!r) { console.log(zh ? 'daemon 没有回执。它在运行吗？' : 'No reply from daemon. Is it running?'); process.exitCode = 1; return; }
   console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
+  if (!r.ok) process.exitCode = 1;
 }
 
 export async function undo(arg: string | undefined, note: string): Promise<void> {
@@ -260,9 +261,10 @@ export async function undo(arg: string | undefined, note: string): Promise<void>
     process.exit(1);
   }
   console.log(zh ? `撤销「${item.title}」（${item.reactedAt ? localTime(item.reactedAt) : ''} 落地）` : `Undoing "${item.title}" (landed ${item.reactedAt ? localTime(item.reactedAt) : ''})`);
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'undo', itemId: item.id, note });
-  if (!r) { console.log(zh ? 'daemon 60 秒内没有回执。它在运行吗？' : 'No reply from daemon within 60s. Is it running?'); return; }
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'undo', itemId: item.id, note }, 60_000, true);
+  if (!r) { console.log(zh ? 'daemon 60 秒内没有回执。它在运行吗？' : 'No reply from daemon within 60s. Is it running?'); process.exitCode = 1; return; }
   console.log(`${r.ok ? '✓' : '✗'} ${r.detail}`);
+  if (!r.ok) process.exitCode = 1;
 }
 
 // 落地可能要先跟上基线、重跑验证（D72），最长等到验证的超时

@@ -119,7 +119,7 @@ function overview(): void {
 
 async function goalAdd(statement: string): Promise<void> {
   const zh = curLang() === 'zh';
-  const r = await ask<{ ok: boolean; goalId?: string }>({ kind: 'goal_add', statement }, 15_000);
+  const r = await ask<{ ok: boolean; goalId?: string }>({ kind: 'goal_add', statement }, 15_000, false);
   console.log(r?.ok
     ? (zh ? `总目标已建：${r.goalId}。心智会在下一拍醒来定向。` : `Top-level goal created: ${r.goalId}. Chief will orient on the next tick.`)
     : (zh ? '已交给 daemon（没等到回执，它可能没在运行）' : 'Queued for daemon (no reply — it may not be running)'));
@@ -233,9 +233,9 @@ async function replay(args: string[]): Promise<void> {
   store.close();
   if (!w) { console.log(`没有唤醒 ${wakeId}：antevoro wakes 看列表`); process.exit(1); }
   console.log(`回放 ${wakeId}（${localTime(w.ts)}，原来 ${w.toolCallCount} 次工具调用）${seed === 'fresh' || !w.turnId ? '，新线程' : '，从原线程分叉'}${model ? `，模型 ${model}` : ''}${charterPath ? `，章程 ${charterPath}` : ''}。心智要重新想一遍，通常一到几分钟…`);
-  const r = await ask<{ ok: boolean; path?: string; verdict?: string; detail?: string }>({ kind: 'replay', wakeId, charterPath, model, seed }, 25 * 60_000);
-  if (!r) { console.log('daemon 没有回执。它在运行吗？'); return; }
-  if (!r.ok) { console.log(`✗ ${r.detail}`); return; }
+  const r = await ask<{ ok: boolean; path?: string; verdict?: string; detail?: string }>({ kind: 'replay', wakeId, charterPath, model, seed }, 25 * 60_000, true);
+  if (!r) { console.log('daemon 没有回执。它在运行吗？'); process.exitCode = 1; return; }
+  if (!r.ok) { console.log(`✗ ${r.detail}`); process.exitCode = 1; return; }
   console.log(readFileSync(r.path!, 'utf8'));
   console.log(`已存到 ${r.path}`);
 }
@@ -284,8 +284,9 @@ async function goalPatch(sub: string, args: string[]): Promise<void> {
   } else {
     req = { goalId, authority: null, state: 'archived', note: rest.join(' ') };
   }
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'goal_patch', ...req }, 15_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'goal_patch', ...req }, 15_000, true);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : '没等到 daemon 的回执，它在运行吗？');
+  if (!r?.ok) process.exitCode = 1;
 }
 
 // 守卫：antevoro guard 看现值；guard ceiling L1 [7d|2026-11-07|off] 设阶段门；guard set <键> <JSON>
@@ -364,7 +365,7 @@ async function guardCmd(sub: string | undefined, args: string[]): Promise<void> 
       : 'Usage: antevoro guard | guard ceiling <L0-L4|off> [duration|time] | guard mode <auto|open|bypass> | guard set <key> <JSON> | guard task <default|open>');
     process.exit(1);
   }
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'guard_set', values, note }, 15_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'guard_set', values, note }, 15_000, false);
   console.log(r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : (zh ? '没等到 daemon 的回执。请求留在 spool/ 里：daemon 没在跑就等它启动，启动时先于第一次唤醒应用；在跑的话看 daemon.log' : 'No reply from daemon. Request queued in spool/ and will apply on startup.'));
 }
 
@@ -374,7 +375,7 @@ async function haltCmd(args: string[]): Promise<void> {
   const notifyFlag = args.includes('--notify');
   const why = args.filter((a) => a !== '--notify').join(' ').trim();
   ensureInitialized(ANTEVORO_HOME);
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'halt', why }, 20_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'halt', why }, 20_000, false);
   const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : (zh ? '没等到 daemon 的回执。请求留在 spool/ 里：daemon 一启动就先执行它；在跑的话看 daemon.log。要连 daemon 一起停：antevoro service uninstall' : 'No reply from daemon. Request queued in spool/ and will execute on startup. To stop the service too: antevoro service uninstall');
   console.log(msg);
   if (notifyFlag) notify(r?.ok ? (zh ? '已紧急停止' : 'Emergency stop active') : (zh ? '紧急停止已排队' : 'Emergency stop queued'), r ? r.detail : (zh ? 'antevoro 没在跑：请求已排队，一启动就会停下' : 'antevoro is not running; stop is queued for startup'));
@@ -384,10 +385,11 @@ async function resumeCmd(args: string[]): Promise<void> {
   const zh = curLang() === 'zh';
   const notifyFlag = args.includes('--notify');
   ensureInitialized(ANTEVORO_HOME);
-  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'resume' }, 20_000);
+  const r = await ask<{ ok: boolean; detail: string }>({ kind: 'resume' }, 20_000, true);
   const msg = r ? `${r.ok ? '✓' : '✗'} ${r.detail}` : (zh ? '没等到 daemon 的回执，它在运行吗？' : 'No reply from daemon. Is it running?');
   console.log(msg);
   if (notifyFlag) notify(r?.ok ? (zh ? '已解除停止' : 'Resumed') : (zh ? '没有解除停止' : 'Could not resume'), r ? r.detail : (zh ? 'antevoro 没在运行' : 'antevoro is not running'));
+  if (!r?.ok) process.exitCode = 1;
 }
 
 // 飞书信号源的状态：日程、会议、@ 各自在不在跑、缺什么 scope；grant 交给 lark-cli 走一次用户授权（增量，已有的 scope 不丢）
@@ -435,13 +437,14 @@ async function perceptionCmd(sub: string | undefined): Promise<void> {
   const zh = lang === 'zh';
   if (sub === 'grant-accessibility') {
     ensureInitialized(ANTEVORO_HOME);
-    const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'accessibility' }, 8_000);
+    const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'accessibility' }, 8_000, true);
     console.log(r ? r.detail : (zh ? '没等到 daemon 的回执：daemon 在跑吗？辅助功能权限归属当前运行的 Antevoro 常驻服务，需在它运行时请求' : 'No reply from daemon (is it running?). Accessibility permission is attributed to the running Antevoro service and must be requested while it is active.'));
+    if (!r?.ok) process.exitCode = 1;
     return;
   }
   if (sub === 'grant-browser') {
     ensureInitialized(ANTEVORO_HOME);
-    const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'browser' }, 8_000);
+    const r = await ask<{ ok: boolean; detail: string }>({ kind: 'perception_grant', what: 'browser' }, 8_000, true);
     if (r?.ok) { console.log(r.detail); return; }
     if (r) console.log(`${r.detail}${zh ? '；改在本地弹框（只对前台跑的 daemon 有效）' : '; falling back to local prompt'}`);
     const rows = grantBrowser(ANTEVORO_HOME, (l) => console.log(l));

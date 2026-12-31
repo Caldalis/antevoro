@@ -487,7 +487,7 @@ test('RepoSource 切回旧提交信号 ID 不冲突；CLI 离线退回 spool 不
   // CLI 离线退回 spool：即使传入 15 分钟超时也应在 ~2s 内快速返回
   const offlineHome = tmp('cli-offline');
   const t0 = Date.now();
-  const off = await request(offlineHome, { kind: 'resume' }, 15 * 60_000);
+  const off = await request(offlineHome, { kind: 'halt', why: 'offline' }, 15 * 60_000);
   assert.equal(off.via, 'spool');
   assert.equal(off.reply, null);
   assert.ok(Date.now() - t0 < 5_000, '离线退回 spool 不得阻塞 15 分钟');

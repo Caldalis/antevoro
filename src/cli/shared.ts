@@ -19,8 +19,8 @@ export function openStore(): Store {
   return new Store(DB_PATH, { readonly: true });
 }
 
-// 经 socket 问 daemon；它不在跑就写 spool 等它起来（回执多半等不到，调用方自己说明）。live：daemon 不在就直接失败，不排队
-export async function ask<T>(req: Parameters<typeof askDaemon>[1], timeoutMs = 60_000, live = false): Promise<T | null> {
+// 经 socket 问 daemon；默认 live=true（daemon 不在就直接失败，不静默写 spool），允许离线排队的请求才传 live=false
+export async function ask<T>(req: Parameters<typeof askDaemon>[1], timeoutMs = 60_000, live = true): Promise<T | null> {
   const r = await askDaemon<T>(ANTEVORO_HOME, req, timeoutMs, { spool: !live });
   return r.reply;
 }

@@ -49,6 +49,11 @@ export interface TellRequest { kind: 'tell'; id: string; text: string; wait: boo
 
 export type SpoolRequest = ReactRequest | GoalAddRequest | UndoRequest | GoalPatchRequest | ConfirmRequest | ReplayRequest | GuardSetRequest | PerceptionGrantRequest | HaltRequest | ResumeRequest | TellRequest;
 
+// 只能在 daemon 在线时经 socket 同步执行的请求，禁止离线写入或从 spool 执行
+export const LIVE_ONLY_REQUEST_KINDS: ReadonlySet<SpoolRequest['kind']> = new Set([
+  'confirm', 'resume', 'perception_grant', 'undo', 'replay', 'tell',
+]);
+
 // 先写临时文件再改名，读的一方不会读到半截
 export function writeAtomic(path: string, body: string): void {
   const tmp = `${path}.${process.pid}.tmp`;
@@ -68,6 +73,9 @@ export function writeSpool(dir: string, s: SpoolSignal): string {
 }
 
 export function writeSpoolRequest(dir: string, req: Omit<ReactRequest, 'id'> | Omit<GoalAddRequest, 'id'> | Omit<UndoRequest, 'id'> | Omit<GoalPatchRequest, 'id'> | Omit<ConfirmRequest, 'id'> | Omit<ReplayRequest, 'id'> | Omit<GuardSetRequest, 'id'> | Omit<PerceptionGrantRequest, 'id'> | Omit<HaltRequest, 'id'> | Omit<ResumeRequest, 'id'> | Omit<TellRequest, 'id'>): string {
+  if (LIVE_ONLY_REQUEST_KINDS.has(req.kind)) {
+    throw new Error(`Request kind "${req.kind}" requires a live daemon and cannot be queued in spool/`);
+  }
   mkdirSync(dir, { recursive: true });
   const id = spoolName();
   writeAtomic(join(dir, `${id}.json`), JSON.stringify({ ...req, id }));
@@ -96,7 +104,12 @@ export class SpoolSource {
       try {
         const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
         if (raw && typeof raw.kind === 'string' && raw.kind in PARSERS) {
-          const req = PARSERS[raw.kind as keyof typeof PARSERS]!(raw);
+          const kind = raw.kind as SpoolRequest['kind'];
+          if (LIVE_ONLY_REQUEST_KINDS.has(kind)) {
+            console.warn(`[spool] 拒绝从离线队列执行仅在线请求 ${kind} (${f})`);
+            continue;
+          }
+          const req = PARSERS[kind]!(raw);
           if (req && this.onRequest) this.onRequest(req);
           else console.warn(`[spool] 丢弃无法处理的请求 ${f}`);
           n++;

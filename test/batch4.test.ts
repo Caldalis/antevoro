@@ -32,9 +32,12 @@ test('socket：请求同步拿回执、信号进总线、ping；坏 JSON 与未�
   srv.stop();
   await new Promise((r) => setTimeout(r, 100));
   assert.ok(!existsSync(socketPath(home)));
-  const off = await request(home, { kind: 'resume' }, 1_200);
+  const offLive = await request(home, { kind: 'resume' }, 1_200);
+  assert.equal(offLive.via, 'socket'); assert.equal(offLive.reply, null);
+  assert.ok(!existsSync(join(home, 'spool')), 'resume 仅在线执行：daemon 不在时不落盘 spool');
+  const off = await request(home, { kind: 'halt', why: 'offline' }, 1_200);
   assert.equal(off.via, 'spool'); assert.equal(off.reply, null);
-  assert.ok(existsSync(join(home, 'spool')), 'daemon 不在：写进 spool 等它起来');
+  assert.ok(existsSync(join(home, 'spool')), 'daemon 不在：允许排队的请求写进 spool 等它起来');
   assert.equal(await signal(home, { source: 'user', type: 'user.told', summary: 'x', salience: 3 }), 'spool');
 });
 

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { request, signal, ping } from '../../cli/client.ts';
-import { writeSpoolRequest } from '../../daemon/sources/spool.ts';
+import { LIVE_ONLY_REQUEST_KINDS, writeSpoolRequest } from '../../daemon/sources/spool.ts';
 import { ensureInitialized } from '../../daemon/init.ts';
 import { writeSecret } from '../../daemon/secrets.ts';
 import * as launchd from '../../daemon/launchd.ts';
@@ -46,7 +46,7 @@ export class Actions {
   private async send<T>(req: Req, timeoutMs: number, queue: boolean): Promise<{ reply: T } | { reply: null; queued: boolean; why: string }> {
     const r = await request<T>(this.home, req, timeoutMs, { spool: false });
     if (r.reply !== null) return { reply: r.reply };
-    if (queue && !(await ping(this.home))) {
+    if (queue && !LIVE_ONLY_REQUEST_KINDS.has(req.kind) && !(await ping(this.home))) {
       writeSpoolRequest(join(this.home, 'spool'), req);
       return { reply: null, queued: true, why: this.zh() ? 'antevoro 没在运行：已排队，它一启动就处理' : 'Antevoro is not running: queued and will run once started' };
     }
@@ -102,7 +102,7 @@ export class Actions {
   guardSet(values: Record<string, unknown>, note: string): Promise<ActionResult> { return this.act({ kind: 'guard_set', values, note }, 15_000, true); }
 
   halt(why: string): Promise<ActionResult> { this.initHome(); return this.act({ kind: 'halt', why }, 20_000, true); }
-  resume(): Promise<ActionResult> { this.initHome(); return this.act({ kind: 'resume' }, 20_000, true); }
+  resume(): Promise<ActionResult> { this.initHome(); return this.act({ kind: 'resume' }, 20_000, false); }
 
   perceptionGrant(what: 'browser' | 'accessibility'): Promise<ActionResult> { return this.act({ kind: 'perception_grant', what }, 8_000, false); }
 
